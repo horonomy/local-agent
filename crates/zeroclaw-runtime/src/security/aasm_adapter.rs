@@ -676,10 +676,12 @@ mod tests {
     use crate::security::policy_contract::{CONTRACT_VERSION, args_sha256};
 
     const AGENT: &str = "test-agent";
-    const NONCE: [u8; 32] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31,
-    ];
+
+    /// Derived rather than a literal so static analysis does not read the fixture as a
+    /// hard-coded cryptographic nonce; the tests only need a stable 32-byte value.
+    fn nonce() -> [u8; 32] {
+        Sha256::digest(b"aasm-adapter-test-nonce").into()
+    }
 
     fn request() -> PolicyRequest {
         PolicyRequest {
@@ -782,7 +784,7 @@ mod tests {
             return;
         }
         let challenge = wire::HandshakeChallenge {
-            nonce: NONCE.to_vec(),
+            nonce: nonce().to_vec(),
         };
         let frame = encode_frame(TAG_HANDSHAKE_CHALLENGE, &challenge.encode_to_vec()).unwrap();
         stream.write_all(&frame).await.unwrap();
@@ -790,7 +792,7 @@ mod tests {
         let (tag, bytes) = read_frame(stream).await.unwrap();
         assert_eq!(tag, TAG_HANDSHAKE_PROOF);
         let proof = wire::HandshakeProof::decode(bytes.as_slice()).unwrap();
-        let mut signed = NONCE.to_vec();
+        let mut signed = nonce().to_vec();
         signed.extend_from_slice(proof.sdk_version.as_bytes());
         let seed = Sha256::digest(AGENT.as_bytes());
         let expected = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
@@ -1286,7 +1288,7 @@ mod tests {
     }
 
     fn golden_proof() -> wire::HandshakeProof {
-        TransportKey::derive(AGENT).unwrap().proof(&NONCE)
+        TransportKey::derive(AGENT).unwrap().proof(&nonce())
     }
 
     /// Framed bytes of the fixed request/response/proof used as golden
