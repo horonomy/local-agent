@@ -29,6 +29,12 @@ class CatalogueTests(unittest.TestCase):
         for item in out["journeys"]:
             self.assertNotIn("pass", item["status"].lower())
 
+    def test_local_desktop_only_tests_declare_the_ci_gap(self) -> None:
+        for journey in cat.JOURNEYS:
+            if any(t.path == cat.COMPUTER for t in journey.rust_tests):
+                self.assertIn("--features local-desktop", journey.ci_gap)
+                self.assertIn("no CI job", journey.ci_gap)
+
     def test_missing_citation_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             self.assertTrue(cat.find_problems(Path(directory)))

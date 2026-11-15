@@ -43,6 +43,7 @@ class Journey:
     expected: tuple[str, ...]
     rust_tests: tuple[RustTest, ...] = ()
     owner_action: str = ""
+    ci_gap: str = ""
 
 
 def _t(path: str, *names: str) -> tuple[RustTest, ...]:
@@ -63,12 +64,13 @@ JOURNEYS: tuple[Journey, ...] = (
         "browser denied when no allowlist",
         RUNNABLE_HERMETIC,
         (
-            "Configure the local browser profile with an empty allowed_domains list, then with a wildcard.",
-            "Ask the browser tool to open a loopback URL.",
+            "Build the standard BrowserTool with an empty allowed_domains list and ask it to open a URL.",
+            "Under the strict local profile, repeat with an empty list and with a wildcard.",
+            "Under the strict local profile, configure a non-loopback endpoint and a loopback endpoint without a pinned port.",
         ),
         (
-            "Every open is denied before any agent-browser process starts.",
-            "Non-loopback or unpinned-port endpoints are refused.",
+            "Standard BrowserTool: the open is blocked (browser_tool_empty_allowlist_blocks, not the local profile).",
+            "Strict local profile: empty or wildcard allowlist denies open; non-loopback and unpinned-port endpoints are refused.",
         ),
         _t(
             BROWSER,
@@ -80,10 +82,10 @@ JOURNEYS: tuple[Journey, ...] = (
     ),
     Journey(
         "MVP4-H2",
-        "browser stays in allowed loopback domain and resets on leaving it",
+        "browser stays in the allowed domain and resets on leaving it",
         RUNNABLE_HERMETIC,
         (
-            "Allow one loopback host:port and open a fixture page on it.",
+            "Allow one fixture host (the tests use fixture.example names with a fake agent-browser, not loopback) and open a page on it.",
             "Click a link whose target is a different, denied host.",
         ),
         (
@@ -112,6 +114,12 @@ JOURNEYS: tuple[Journey, ...] = (
             COMPUTER,
             "empty_allowlist_denies_every_action_without_touching_the_backend",
             "platform_backend_is_honest_and_never_acts",
+        ),
+        ci_gap=(
+            "computer_use compiles only with feature local-desktop and no CI job builds it. "
+            "Run locally: cargo test -p zeroclaw-tools --lib --features local-desktop "
+            "empty_allowlist_denies_every_action_without_touching_the_backend "
+            "platform_backend_is_honest_and_never_acts"
         ),
     ),
     Journey(
@@ -146,10 +154,14 @@ JOURNEYS: tuple[Journey, ...] = (
     ),
     Journey(
         "MVP4-H6",
-        "capture enabled still needs Ask",
+        "a listed capture tool still needs Ask under Full",
         RUNNABLE_HERMETIC,
-        ("Enable [capture] and evaluate the policy engine at Full autonomy.",),
-        ("capture verdict is Ask; enabling the config never lowers it.",),
+        (
+            "Evaluate the policy engine for a profile that lists capture, at Full autonomy with an empty always_ask list.",
+        ),
+        (
+            "Verdict is Ask. The cited test does not load [capture] config; it checks only the policy-engine forced Ask for a listed tool.",
+        ),
         _t(POLICY, "capture_always_asks_even_under_full_with_empty_always_ask"),
     ),
     Journey(
