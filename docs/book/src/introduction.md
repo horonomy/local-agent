@@ -28,7 +28,7 @@ The gateway, ACP bridge, messaging channels, the daemon and its listeners, relay
 - Granting an MCP tool server or managing Skills: [MCP and Skills](./local-agent/mcp-skills.md)
 - Where data can leave the machine and what the agent may do: [Security and Privacy](./local-agent/security-privacy.md)
 - How the profile is composed: [Architecture](./local-agent/architecture.md) and [ADR-0001](./architecture/decisions/ADR-0001-upstream-foundation.md)
-- Planned, not implemented: [Browser and Computer Use](./local-agent/browser-computer-use.md)
+- Opt-in, not in the default build: [Browser, desktop control and capture](./local-agent/browser-computer-use.md)
 - Optional AASM governance, its lifecycle, setup and threat model: [AASM (optional)](./local-agent/aasm.md)
 
 Supported platform: the profile has been exercised on macOS (`aarch64-apple-darwin`) only. Linux and Windows are not verified for it.
