@@ -5,17 +5,21 @@ binary on your own machine. It is an independent derivative of
 [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and is not an official
 ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribution).
 
-> **Status: MVP 2.0 is released as a pre-release; MVP 3.0 is next (planned, not started).**
-> The `MVP-2.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
-> checksums for the `local-agent-minimal` profile (`MVP-1.0` remains available).
+> **Status: MVP 3.0 is released as a pre-release; MVP 4.0 is in development and is not released.**
+> The `MVP-3.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
+> checksums for the `local-agent-minimal` profile (`MVP-1.0` and `MVP-2.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
 > package-manager distribution. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
 > upstream names (`zeroclaw`, `~/.zeroclaw`). Only what is listed under
-> [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 adds MCP
+> [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 added MCP
 > stdio environment hardening, a Skills trust boundary and a compatibility
-> matrix (see its release notes); the WASM plugin host is not included in this
-> artifact.
+> matrix; MVP 3.0 adds a capability policy gate on every tool path (Allow, Ask,
+> Deny; the strictest outcome wins and unknown capabilities are denied) and a
+> digest-only local policy audit (see the release notes). The optional AASM
+> managed adapter is not part of the published artifact and has never been run
+> against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
+> the WASM plugin host is not included in this artifact.
 
 ## North star
 
@@ -73,7 +77,7 @@ design. The exact list and behavior is in the
 ## Supported platforms, providers and build
 
 - **Build:** from source with Rust 1.96.0 or newer (edition 2024), or the
-  MVP-2.0 pre-release tarball (macOS aarch64).
+  MVP-3.0 pre-release tarball (macOS aarch64).
 - **OS:** exercised on macOS (`aarch64-apple-darwin`) only. The golden-journey
   runner is POSIX-only and the egress probe uses macOS `sandbox-exec`. Linux and
   Windows are **not verified** for this profile.
