@@ -33,7 +33,10 @@ import threading
 import time
 from pathlib import Path
 
-import listener_probe as lp
+# `python3 -I` drops the script directory from sys.path; sibling modules need it.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import listener_probe as lp  # noqa: E402
 
 SANDBOX = "/usr/bin/sandbox-exec"
 PROFILE = (

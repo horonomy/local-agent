@@ -16,6 +16,10 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
+# `python3 -I` drops the script directory from sys.path; the lazily imported
+# governance_journey sibling needs it.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 # JSON protocol bodies have heterogeneous shapes; validate each field at the boundary.
 MARKER = "HORO-2378-STDIO-ROUNDTRIP"
 GRANTED_FINAL = "STDIO_GRANTED_FINAL"
