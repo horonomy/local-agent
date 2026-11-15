@@ -18,7 +18,7 @@
   - [MCP (Model Context Protocol)](./tools/mcp.md)
   - [Skills](./tools/skills.md)
   - [Skill bundles](./tools/skill-bundles.md)
-- [Browser and Computer Use (PLANNED)](./local-agent/browser-computer-use.md)
+- [Browser, desktop control and capture](./local-agent/browser-computer-use.md)
 - [AASM (optional)](./local-agent/aasm.md)
   - [Set up, disable and troubleshoot](./local-agent/aasm-setup.md)
   - [Policy decisions, IPC contract and audit](./local-agent/aasm-policy-ipc.md)
