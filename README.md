@@ -14,10 +14,11 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > upstream names (`zeroclaw`, `~/.zeroclaw`). Only what is listed under
 > [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 added MCP
 > stdio environment hardening, a Skills trust boundary and a compatibility
-> matrix; MVP 3.0 adds a capability policy gate on the agent's tool calls (Allow,
+> matrix; MVP 3.0 adds a capability policy gate on most agent tool calls (Allow,
 > Ask, Deny; the strictest outcome wins and unknown capabilities are denied) and a
 > digest-only local policy audit. The gate has documented gaps: scheduled cron
-> shell jobs and hardware dispatch are outside it (see the release notes). The optional AASM
+> shell jobs and hardware dispatch are outside it, pipeline steps are Allow-only and
+> provider-side tools were not reviewed (see the release notes). The optional AASM
 > managed adapter is not part of the published artifact and has never been run
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
