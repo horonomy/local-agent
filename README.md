@@ -5,7 +5,9 @@ binary on your own machine. It is an independent derivative of
 [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and is not an official
 ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribution).
 
-> **Status: MVP 2.0 is released as a pre-release; MVP 3.0 is next (planned, not started).**
+> **Status: MVP 2.0 is the latest published pre-release. MVP 3.0 (capability policy gate and the
+> optional AASM adapter) is merged to `master` but not yet released. MVP 4.0 (opt-in browser,
+> desktop control and screen capture) is in development on `release/mvp-4.0` and is not released.**
 > The `MVP-2.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
 > checksums for the `local-agent-minimal` profile (`MVP-1.0` remains available).
 > The tarball is not code-signed or notarized. There is no installer or
@@ -16,6 +18,10 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > stdio environment hardening, a Skills trust boundary and a compatibility
 > matrix (see its release notes); the WASM plugin host is not included in this
 > artifact.
+>
+> The opt-in browser, desktop-control and capture features are off in every published
+> artifact and are not part of `local-agent-minimal`. What they do, their limits and what has
+> not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
 
