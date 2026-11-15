@@ -210,6 +210,12 @@ impl AwsCredentials {
 
     /// Fetch credentials from EC2 IMDSv2 instance metadata service.
     async fn from_imds() -> anyhow::Result<Self> {
+        // Standard AWS SDK switch; also keeps tests off the link-local address, where a CI
+        // runner's own metadata service can answer with an undecodable body.
+        if env_optional("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            anyhow::bail!("EC2 instance metadata disabled by AWS_EC2_METADATA_DISABLED");
+        }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(3))
             .build()?;
@@ -2009,6 +2015,7 @@ mod tests {
         let _sk = EnvGuard::set("AWS_SECRET_ACCESS_KEY", None);
         let _bearer = EnvGuard::set("BEDROCK_API_KEY", None);
         let _config = EnvGuard::set("AWS_CONFIG_FILE", Some("/dev/null"));
+        let _imds = EnvGuard::set("AWS_EC2_METADATA_DISABLED", Some("true"));
         let model_provider = BedrockModelProvider {
             alias: "test".to_string(),
             auth: None,
@@ -2023,6 +2030,7 @@ mod tests {
         assert!(
             err.contains("credentials not set")
                 || err.contains("169.254.169.254")
+                || err.contains("metadata disabled")
                 || err.to_lowercase().contains("credential")
                 || err.to_lowercase().contains("builder error"),
             "Expected missing-credentials style error, got: {err}"
