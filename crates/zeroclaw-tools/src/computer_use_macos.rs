@@ -38,7 +38,7 @@ use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation::string::CFStringRef;
-use core_graphics::display::{CGPoint, CGRect};
+use core_graphics::display::{CGDisplay, CGPoint, CGRect};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
 };
@@ -227,6 +227,24 @@ fn frontmost() -> Result<WindowInfo, BackendError> {
     frontmost_with_pid().map(|(window, _)| window)
 }
 
+/// The Dock keeps one transparent window per display, exactly the display's
+/// size, above everything to catch desktop clicks. It draws nothing over the
+/// target, so it must not count as covering it; the Dock bar itself, which is
+/// smaller, still does.
+fn is_dock_display_overlay(owner_name: &str, layer: Option<i64>, rect: &CGRect) -> bool {
+    owner_name == "Dock"
+        && layer.is_some_and(|l| l > 0)
+        && CGDisplay::active_displays().is_ok_and(|ids| {
+            ids.into_iter().any(|id| {
+                let b = CGDisplay::new(id).bounds();
+                b.origin.x == rect.origin.x
+                    && b.origin.y == rect.origin.y
+                    && b.size.width == rect.size.width
+                    && b.size.height == rect.size.height
+            })
+        })
+}
+
 /// Pid of the top-most on-screen window (any layer: alerts, panels, menus)
 /// that contains the point. A click is only sent when this is the active
 /// application, so a window drawn over the target cannot receive it.
@@ -249,6 +267,14 @@ fn owner_at_point(point: CGPoint) -> Option<i64> {
         };
         if alpha <= 0.0 || rect.size.width < 1.0 || rect.size.height < 1.0 || !rect.contains(&point)
         {
+            continue;
+        }
+        let layer =
+            dict_value::<CFNumber>(&dict, unsafe { kCGWindowLayer } as _).and_then(|n| n.to_i64());
+        let owner_name = dict_value::<CFString>(&dict, unsafe { kCGWindowOwnerName } as _)
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        if is_dock_display_overlay(&owner_name, layer, &rect) {
             continue;
         }
         return dict_value::<CFNumber>(&dict, unsafe { kCGWindowOwnerPID } as _)
@@ -457,6 +483,17 @@ mod tests {
             assert!(key_code(&key.to_uppercase()).is_some(), "{key}");
         }
         assert!(key_code("cmd").is_none());
+    }
+
+    #[test]
+    fn only_a_display_sized_dock_window_is_ignored_by_the_cover_check() {
+        use core_graphics::display::CGSize;
+        let main = CGDisplay::main().bounds();
+        let small = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(40.0, 40.0));
+        assert!(is_dock_display_overlay("Dock", Some(20), &main));
+        assert!(!is_dock_display_overlay("Dock", Some(20), &small));
+        assert!(!is_dock_display_overlay("Safari", Some(20), &main));
+        assert!(!is_dock_display_overlay("Dock", Some(0), &main));
     }
 
     #[test]
