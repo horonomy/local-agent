@@ -5,7 +5,9 @@
 #
 #   sign_notarize_local.sh check
 #       Read-only: reports whether a "Developer ID Application" identity and a
-#       notarytool keychain profile exist. Exits non-zero naming what is missing.
+#       notarytool keychain profile exist. Writes nothing; with a profile it makes
+#       one read-only `notarytool history` call to Apple. Exits non-zero naming
+#       what is missing.
 #   sign_notarize_local.sh sign <binary> <keychain-profile>
 #       Signs <binary> in place (hardened runtime, secure timestamp), submits a
 #       zip of it to Apple and waits, then verifies the signature.
@@ -49,7 +51,12 @@ case "${1:-}" in
     codesign --force --options runtime --timestamp --sign "$id" "$binary"
     codesign --verify --strict --verbose=2 "$binary"
     ditto -c -k --keepParent "$binary" "$work/notarize.zip"
-    xcrun notarytool submit "$work/notarize.zip" --keychain-profile "$profile" --wait
+    result="$(xcrun notarytool submit "$work/notarize.zip" --keychain-profile "$profile" --wait --output-format json)"
+    status="$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')"
+    if [ "$status" != "Accepted" ]; then
+      echo "notarization status: ${status:-unknown} (not Accepted)" >&2
+      exit 1
+    fi
     codesign -dv --verbose=2 "$binary" 2>&1 | grep -E 'Authority|TeamIdentifier|flags'
     ;;
   *)
