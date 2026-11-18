@@ -8009,15 +8009,6 @@ permissions = ["http_client"]
             assert!(Instant::now() < deadline, "fixture never became ready");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let frame: Vec<i64> = state()
-            .split("frame=")
-            .nth(1)
-            .expect("frame in state")
-            .trim()
-            .split(',')
-            .map(|n| n.parse().unwrap())
-            .collect();
-        let (wx, wy, ww, wh) = (frame[0], frame[1], frame[2], frame[3]);
         fixture_pid.store(
             state()
                 .split("pid=")
@@ -8027,6 +8018,15 @@ permissions = ["http_client"]
                 .expect("pid in state"),
             std::sync::atomic::Ordering::SeqCst,
         );
+        let frame: Vec<i64> = state()
+            .split("frame=")
+            .nth(1)
+            .expect("frame in state")
+            .trim()
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let (wx, wy, ww, wh) = (frame[0], frame[1], frame[2], frame[3]);
 
         let mut cfg = test_config(&tmp);
         cfg.computer_use.enabled = true;
@@ -8079,13 +8079,9 @@ permissions = ["http_client"]
         let computer = find("computer_use");
         let capture = find("capture");
 
-        // Bring the fixture to the front the way a user would: click its title
-        // bar. This is test setup through the platform backend, not the tool.
+        // The fixture is a bundle opened through LaunchServices, so it becomes
+        // the active application on its own; wait for the backend to agree.
         let backend = zeroclaw_tools::computer_use::platform_backend();
-        backend
-            .click(wx + ww / 2, wy + 10)
-            .await
-            .expect("activate click");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match backend.frontmost_window().await {
