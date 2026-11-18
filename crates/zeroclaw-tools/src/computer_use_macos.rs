@@ -19,6 +19,12 @@
 //!   name;
 //! - the window title is empty unless the process also holds Screen Recording
 //!   permission, so a `App::Title` allowlist entry fails closed without it;
+//! - typing re-checks that the same application is still active every few
+//!   characters and stops if not; characters already sent stay sent;
+//! - a click is refused unless the top-most window at that point (any layer)
+//!   belongs to the active application;
+//! - posted events carry no modifier flags, so keys the user physically holds
+//!   do not combine with the agent's input;
 //! - typed characters go out as Unicode key events with the key code fixed at
 //!   0, so they do not depend on the keyboard layout; applications that read
 //!   physical key codes instead of text will not see them as typing.
@@ -33,7 +39,9 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation::string::CFStringRef;
 use core_graphics::display::{CGPoint, CGRect};
-use core_graphics::event::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, EventField};
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
+};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
@@ -58,6 +66,7 @@ unsafe extern "C" {
 const PERMISSION_MESSAGE: &str = "Accessibility permission is not granted to the process that launched this binary; enable it in System Settings > Privacy & Security > Accessibility. ZeroClaw does not request or grant it";
 const CLICK_HOLD: Duration = Duration::from_millis(30);
 const KEY_GAP: Duration = Duration::from_millis(8);
+const FOCUS_RECHECK_EVERY: usize = 8;
 
 pub struct MacosBackend;
 
@@ -143,7 +152,9 @@ fn is_frontmost_app(pid: i64) -> bool {
     }
 }
 
-fn frontmost() -> Result<WindowInfo, BackendError> {
+/// The chosen window plus the pid of its owner, so callers can keep checking
+/// that the same application stays active.
+fn frontmost_with_pid() -> Result<(WindowInfo, i64), BackendError> {
     let mut asked: std::collections::HashMap<i64, bool> = std::collections::HashMap::new();
     let windows = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -192,21 +203,58 @@ fn frontmost() -> Result<WindowInfo, BackendError> {
         let title = dict_value::<CFString>(&dict, unsafe { kCGWindowName } as _)
             .map(|s| s.to_string())
             .unwrap_or_default();
-        return Ok(WindowInfo {
-            app_name,
-            bundle_id: None,
-            title,
-            bounds: Bounds {
-                x: rect.origin.x.floor() as i64,
-                y: rect.origin.y.floor() as i64,
-                width: rect.size.width.floor() as i64,
-                height: rect.size.height.floor() as i64,
+        return Ok((
+            WindowInfo {
+                app_name,
+                bundle_id: None,
+                title,
+                bounds: Bounds {
+                    x: rect.origin.x.floor() as i64,
+                    y: rect.origin.y.floor() as i64,
+                    width: rect.size.width.floor() as i64,
+                    height: rect.size.height.floor() as i64,
+                },
             },
-        });
+            owner,
+        ));
     }
     Err(BackendError::Failed(
         "no on-screen application window".into(),
     ))
+}
+
+fn frontmost() -> Result<WindowInfo, BackendError> {
+    frontmost_with_pid().map(|(window, _)| window)
+}
+
+/// Pid of the top-most on-screen window (any layer: alerts, panels, menus)
+/// that contains the point. A click is only sent when this is the active
+/// application, so a window drawn over the target cannot receive it.
+fn owner_at_point(point: CGPoint) -> Option<i64> {
+    let windows = copy_window_info(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID,
+    )?;
+    for item in windows.iter() {
+        // SAFETY: each element of the window list is a CFDictionary.
+        let dict: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(*item as _) };
+        let alpha = dict_value::<CFNumber>(&dict, unsafe { kCGWindowAlpha } as _)
+            .and_then(|n| n.to_f64())
+            .unwrap_or(1.0);
+        let rect = dict_value::<CFDictionary>(&dict, unsafe { kCGWindowBounds } as _)
+            .and_then(|b| CGRect::from_dict_representation(&b));
+        let Some(rect) = rect else {
+            continue;
+        };
+        if alpha <= 0.0 || rect.size.width < 1.0 || rect.size.height < 1.0 || !rect.contains(&point)
+        {
+            continue;
+        }
+        return dict_value::<CFNumber>(&dict, unsafe { kCGWindowOwnerPID } as _)
+            .and_then(|n| n.to_i64());
+    }
+    None
 }
 
 fn mouse(kind: CGEventType, point: CGPoint) -> Result<CGEvent, BackendError> {
@@ -215,6 +263,9 @@ fn mouse(kind: CGEventType, point: CGPoint) -> Result<CGEvent, BackendError> {
     // A click-state of 0 is ignored by AppKit for activation and button
     // actions; a single click is state 1.
     event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
+    // Events inherit the modifiers the user is physically holding; clear them
+    // so a held Cmd or Ctrl cannot turn the agent's input into a shortcut.
+    event.set_flags(CGEventFlags::CGEventFlagNull);
     Ok(event)
 }
 
@@ -291,6 +342,7 @@ fn post_key(code: u16, text: Option<&str>) -> Result<(), BackendError> {
     for down in [true, false] {
         let event = CGEvent::new_keyboard_event(event_source()?, code, down)
             .map_err(|()| BackendError::Failed("could not create a key event".into()))?;
+        event.set_flags(CGEventFlags::CGEventFlagNull);
         if let Some(text) = text {
             event.set_string(text);
         }
@@ -310,13 +362,31 @@ impl DesktopBackend for MacosBackend {
 
     async fn click(&self, x: i64, y: i64) -> Result<(), BackendError> {
         require_accessibility()?;
-        let point = CGPoint::new(x as f64, y as f64);
-        mouse(CGEventType::MouseMoved, point)?.post(CGEventTapLocation::HID);
-        tokio::time::sleep(CLICK_HOLD).await;
-        mouse(CGEventType::LeftMouseDown, point)?.post(CGEventTapLocation::HID);
-        tokio::time::sleep(CLICK_HOLD).await;
-        mouse(CGEventType::LeftMouseUp, point)?.post(CGEventTapLocation::HID);
-        Ok(())
+        // Down and up run on a blocking thread, which a timeout cannot cancel
+        // half way: dropping this future between them would leave the user's
+        // button logically held down.
+        tokio::task::spawn_blocking(move || {
+            let point = CGPoint::new(x as f64, y as f64);
+            let (_, active) = frontmost_with_pid()?;
+            if owner_at_point(point) != Some(active) {
+                return Err(BackendError::Failed(
+                    "the point is covered by another window or application".into(),
+                ));
+            }
+            let (moved, down, up) = (
+                mouse(CGEventType::MouseMoved, point)?,
+                mouse(CGEventType::LeftMouseDown, point)?,
+                mouse(CGEventType::LeftMouseUp, point)?,
+            );
+            moved.post(CGEventTapLocation::HID);
+            std::thread::sleep(CLICK_HOLD);
+            down.post(CGEventTapLocation::HID);
+            std::thread::sleep(CLICK_HOLD);
+            up.post(CGEventTapLocation::HID);
+            Ok(())
+        })
+        .await
+        .map_err(|e| BackendError::Failed(format!("click task failed: {e}")))?
     }
 
     async fn type_text(&self, text: &str) -> Result<(), BackendError> {
@@ -325,9 +395,16 @@ impl DesktopBackend for MacosBackend {
         let _stop = CancelOnDrop(cancelled.clone());
         let text = text.to_owned();
         tokio::task::spawn_blocking(move || {
-            for ch in text.chars() {
+            let (_, active) = frontmost_with_pid()?;
+            for (i, ch) in text.chars().enumerate() {
                 if cancelled.load(Ordering::SeqCst) {
                     return Err(BackendError::Failed("typing was cancelled".into()));
+                }
+                // Typing takes seconds; stop if the user switched applications.
+                if i % FOCUS_RECHECK_EVERY == 0 && !is_frontmost_app(active) {
+                    return Err(BackendError::Failed(
+                        "the target application is no longer active; typing stopped".into(),
+                    ));
                 }
                 let mut buf = [0u8; 4];
                 post_key(0, Some(ch.encode_utf8(&mut buf)))?;

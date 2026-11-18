@@ -20,7 +20,10 @@
 //! tool; capture belongs to the screenshot lifecycle.
 //!
 //! Limits, stated plainly: the window check and the dispatch are two backend
-//! calls, so a window change in between is not observable here; coordinates
+//! calls, so a window change in between is not observable here (the macOS
+//! backend re-checks the active application at dispatch for clicks and
+//! periodically while typing, but text already typed cannot be recalled);
+//! coordinates
 //! are checked against the bounds the backend reported a moment earlier;
 //! typed text is passed to the backend verbatim and only kept out of results,
 //! errors and `Debug` output by this module.
