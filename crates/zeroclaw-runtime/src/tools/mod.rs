@@ -7956,6 +7956,213 @@ permissions = ["http_client"]
         .await
     }
 
+    /// Real-window acceptance for `computer_use` and `capture` (HORO-2572).
+    ///
+    /// Everything goes through the tool registry (`all_tools`), the same factory
+    /// the agent uses, against a harmless fixture window. It needs a desktop
+    /// session, the Accessibility and Screen Recording permissions of the
+    /// launching process, and a compiled fixture, so it only runs through
+    /// `scripts/local_agent/desktop_acceptance.sh`. The operator-approval Ask is
+    /// a policy-gate concern above the registry and is not exercised here.
+    #[cfg(all(feature = "local-desktop", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "drives a real window; run scripts/local_agent/desktop_acceptance.sh"]
+    async fn computer_use_drives_a_real_window_through_the_registry() {
+        use std::time::{Duration, Instant};
+
+        const TYPED: &str = "hello-gui";
+        let fixture = std::env::var("LA_GUI_FIXTURE").expect("LA_GUI_FIXTURE");
+        let state_path = std::env::var("LA_GUI_STATE").expect("LA_GUI_STATE");
+        let tmp = TempDir::new().unwrap();
+        let _ = std::fs::remove_file(&state_path);
+
+        // Stops the fixture by the pid it reports once it is up.
+        struct Kill(std::sync::Arc<std::sync::atomic::AtomicI64>);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let pid = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                if pid > 0 {
+                    let _ = std::process::Command::new("kill")
+                        .arg(pid.to_string())
+                        .status();
+                }
+            }
+        }
+        let fixture_pid = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let _fixture = Kill(fixture_pid.clone());
+        // LaunchServices (not a direct spawn) so the bundle becomes the active app.
+        assert!(
+            std::process::Command::new("open")
+                .args(["-n", "-a", &fixture, "--args", &state_path])
+                .status()
+                .expect("open the fixture app")
+                .success()
+        );
+        let app_name = std::path::Path::new(&fixture)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let state = || std::fs::read_to_string(&state_path).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !state().starts_with("ready") {
+            assert!(Instant::now() < deadline, "fixture never became ready");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let frame: Vec<i64> = state()
+            .split("frame=")
+            .nth(1)
+            .expect("frame in state")
+            .trim()
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let (wx, wy, ww, wh) = (frame[0], frame[1], frame[2], frame[3]);
+        fixture_pid.store(
+            state()
+                .split("pid=")
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(|n| n.parse().ok())
+                .expect("pid in state"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+
+        let mut cfg = test_config(&tmp);
+        cfg.computer_use.enabled = true;
+        cfg.computer_use.window_allowlist = vec![app_name.clone()];
+        cfg.capture.enabled = true;
+        assert!(
+            !cfg.capture.attach_images_to_provider,
+            "remote screenshots stay disabled"
+        );
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let security = Arc::new(SecurityPolicy::default());
+        let memory: Arc<dyn Memory> = Arc::from(
+            zeroclaw_memory::create_memory(
+                &MemoryConfig {
+                    backend: "markdown".into(),
+                    ..MemoryConfig::default()
+                },
+                tmp.path(),
+                None,
+            )
+            .unwrap(),
+        );
+        let tools = all_tools(
+            Arc::new(cfg.clone()),
+            &security,
+            &zeroclaw_config::schema::RiskProfileConfig::default(),
+            "test-agent",
+            memory,
+            None,
+            None,
+            &BrowserConfig::default(),
+            &zeroclaw_config::schema::HttpRequestConfig::default(),
+            &zeroclaw_config::schema::WebFetchConfig::default(),
+            tmp.path(),
+            &HashMap::new(),
+            None,
+            &cfg,
+            None,
+            false,
+            None,
+        )
+        .expect("tool registry builds")
+        .tools;
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name() == name)
+                .unwrap_or_else(|| panic!("{name} is registered"))
+        };
+        let computer = find("computer_use");
+        let capture = find("capture");
+
+        // Bring the fixture to the front the way a user would: click its title
+        // bar. This is test setup through the platform backend, not the tool.
+        let backend = zeroclaw_tools::computer_use::platform_backend();
+        backend
+            .click(wx + ww / 2, wy + 10)
+            .await
+            .expect("activate click");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match backend.frontmost_window().await {
+                Ok(w) if w.app_name == app_name => break,
+                other => assert!(
+                    Instant::now() < deadline,
+                    "fixture never became the frontmost window: {other:?}"
+                ),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        // The fixture's content view is 140 high; the rest of the frame is the
+        // title bar. The field and button centres are measured from its top.
+        let title_bar = wh - 140;
+        let field = (wx + 180, wy + title_bar + 48);
+        let button = (wx + 80, wy + title_bar + 104);
+        let mut outputs = Vec::new();
+        for args in [
+            serde_json::json!({"action": "click", "app": app_name, "x": field.0, "y": field.1}),
+            serde_json::json!({"action": "type", "app": app_name, "text": TYPED}),
+            serde_json::json!({"action": "click", "app": app_name, "x": button.0, "y": button.1}),
+        ] {
+            let r = computer.execute(args.clone()).await.unwrap();
+            assert!(r.success, "{args}: {:?}", r.error);
+            outputs.push(format!("{:?}", r));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(state().trim(), format!("clicks=1 text={TYPED}"));
+        assert!(
+            outputs.iter().all(|o| !o.contains(TYPED)),
+            "typed text must not appear in tool results"
+        );
+
+        // An app that is not the allowlisted frontmost window gets no events.
+        let before = state();
+        let r = computer
+            .execute(serde_json::json!({"action": "click", "app": "Finder", "x": button.0, "y": button.1}))
+            .await
+            .unwrap();
+        assert!(!r.success);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(state(), before, "a refused action must deliver no event");
+
+        // Local capture of the fixture's own region through the same registry.
+        let region = format!("{wx},{wy},{ww},{wh}");
+        let r = capture
+            .execute(serde_json::json!({"action": "screenshot", "region": region}))
+            .await
+            .unwrap();
+        assert!(r.success, "{:?}", r.error);
+        let png = walk_files(&cfg.data_dir.join("captures"))
+            .into_iter()
+            .find(|f| {
+                std::fs::read(f)
+                    .map(|b| b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() > 1000)
+                    .unwrap_or(false)
+            });
+        assert!(png.is_some(), "a local PNG capture exists");
+    }
+
+    #[cfg(all(feature = "local-desktop", target_os = "macos"))]
+    fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    out.extend(walk_files(&path));
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
     #[tokio::test]
     async fn every_registered_builtin_is_inventoried() {
         let tmp = TempDir::new().unwrap();
