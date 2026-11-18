@@ -13302,6 +13302,8 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "chrono",
+ "core-foundation 0.10.1",
+ "core-graphics",
  "directories",
  "fantoccini",
  "flate2",

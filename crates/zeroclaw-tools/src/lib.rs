@@ -36,6 +36,8 @@ pub mod coding_cli;
 pub mod composio;
 #[cfg(feature = "local-desktop")]
 pub mod computer_use;
+#[cfg(all(feature = "local-desktop", target_os = "macos"))]
+mod computer_use_macos;
 pub mod content_search;
 pub mod data_management;
 pub mod discord_search;

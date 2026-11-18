@@ -14,8 +14,8 @@
 //!
 //! The capability is `Desktop` and the runtime treats the tool as an Ask on
 //! every call, so an operator approves each action. This module never asks
-//! for, detects-and-grants or works around OS permissions. No backend with
-//! native input synthesis is shipped yet: the platform backend answers with an
+//! for, detects-and-grants or works around OS permissions. The macOS backend
+//! (`computer_use_macos`) posts native events; other systems answer with an
 //! honest error (see [`platform_backend`]). Screenshots are not part of this
 //! tool; capture belongs to the screenshot lifecycle.
 //!
@@ -112,8 +112,6 @@ pub struct UnavailableBackend {
     reason: &'static str,
 }
 
-#[cfg(target_os = "macos")]
-const PLATFORM_REASON: &str = "the macOS backend requires Accessibility permission and is not enabled in this build; ZeroClaw never requests or grants it";
 #[cfg(not(target_os = "macos"))]
 const PLATFORM_REASON: &str = "computer_use is unsupported on this OS (only macOS is planned; Windows and Linux have no backend)";
 
@@ -143,7 +141,14 @@ impl DesktopBackend for UnavailableBackend {
     }
 }
 
-/// The backend this build uses on this OS. Today always [`UnavailableBackend`].
+/// The backend this build uses on this OS: native input on macOS, otherwise
+/// [`UnavailableBackend`].
+#[cfg(target_os = "macos")]
+pub fn platform_backend() -> Arc<dyn DesktopBackend> {
+    Arc::new(crate::computer_use_macos::MacosBackend::new())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn platform_backend() -> Arc<dyn DesktopBackend> {
     Arc::new(UnavailableBackend::new(PLATFORM_REASON))
 }
@@ -747,16 +752,26 @@ mod tests {
         assert!(message.contains("does not request or grant"));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn platform_backend_is_honest_and_never_acts() {
         let t = ComputerUseTool::new(platform_backend(), &config(&["Notes"])).unwrap();
         let r = t.execute(click("Notes", 150, 150)).await.unwrap();
         let message = error_of(&r);
-        assert!(
-            message.contains("not enabled in this build")
-                || message.contains("unsupported on this OS"),
-            "{message}"
-        );
+        assert!(message.contains("unsupported on this OS"), "{message}");
+    }
+
+    /// The real backend must not act on an app that is not the frontmost
+    /// allowlisted window. No such app can be frontmost, so nothing is posted.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_backend_refuses_a_window_that_is_not_frontmost() {
+        let t = ComputerUseTool::new(platform_backend(), &config(&["NoSuchAppHORO2572"])).unwrap();
+        let r = t
+            .execute(click("NoSuchAppHORO2572", 10, 10))
+            .await
+            .unwrap();
+        assert!(!r.success);
     }
 
     #[tokio::test]
