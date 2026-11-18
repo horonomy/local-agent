@@ -26,7 +26,7 @@ script.
 |---|---|---|---|---|
 | Browser denied with no allowlist (standard `BrowserTool`, plus strict local profile) | MVP4-H1 | CI-verified (`browser.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
 | Browser stays in the allowed domain, reset on leaving (fixture.example hosts, fake agent-browser; not loopback) | MVP4-H2 | CI-verified (`browser.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
-| computer_use denied with empty `window_allowlist` | MVP4-H3 | hermetic, NOT covered by CI (`computer_use.rs`, fake backend; feature `local-desktop`) | Not run; CI gap open | Add a `local-desktop` CI lane (owner decision). Local: `cargo test -p zeroclaw-tools --lib --features local-desktop empty_allowlist_denies_every_action_without_touching_the_backend platform_backend_is_honest_and_never_acts` |
+| computer_use denied with empty `window_allowlist` | MVP4-H3 | hermetic (`computer_use.rs`, fake backend; feature `local-desktop`), CI job `test-local-desktop` | Job added; no hosted run yet. Run locally on the candidate | None. Local: `cargo test -p zeroclaw-tools --lib --features local-desktop -- computer_use capture` |
 | Listed computer_use and capture forced Ask under Full | MVP4-H4 | CI-verified (`policy_engine.rs`) | Cited, not yet recorded on candidate | None |
 | Capture disabled by default | MVP4-H5 | CI-verified (`scattered_types.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
 | Listed capture tool needs Ask (policy engine only; the test does not load `[capture]` config) | MVP4-H6 | CI-verified (`policy_engine.rs`) | Cited, not yet recorded on candidate | None |
@@ -36,7 +36,7 @@ script.
 | Catalogue citations resolve | all | hermetic-run (`test_mvp4_journeys`) | 8 Python tests pass locally; consistency only | None |
 | Real agent-browser on a loopback page | MVP4-N1 | defined-not-run | Not run | Install agent-browser; run on built candidate |
 | Screenshot with macOS Screen Recording consent | MVP4-N2 | defined-not-run | Not run | macOS Screen Recording consent at a real display |
-| computer_use against a real window | MVP4-N3 | defined-not-run | Not run; no native backend ships, so it errors by design | Native macOS backend dependency review; Accessibility consent |
+| computer_use against a real window | MVP4-N3 | local-run (`tools::tests::computer_use_drives_a_real_window_through_the_registry`, ignored; `scripts/local_agent/desktop_acceptance.sh`) | Passed on one machine (macOS 27.0.1, Apple silicon) | None; rerun on the final candidate |
 | Screenshot sent to a remote provider | MVP4-N4 | defined-not-run | Not run | Founder decision on remote-provider screenshots |
 | Signed app consent prompts | MVP4-N5 | defined-not-run | Not run | Developer-ID signing and notarization |
 
@@ -44,16 +44,17 @@ script.
 
 - Lane "Test (opt-in tools)" builds `tools-compat`, which includes
   `tools-external`; that compiles `browser`, `capture` and `CaptureConfig`.
-  `local-browser` and `local-desktop` are not enabled by any CI job.
-- **Open item:** `computer_use` (H3) compiles only under `local-desktop`, so no
-  CI job runs its tests. No workflow was changed here.
+  `local-browser` is not enabled by any CI job. `local-desktop` is built and
+  tested by job `test-local-desktop` (Ubuntu and macOS); the real-window test
+  is ignored there because hosted runners have no interactive desktop.
 - H9 runs in CI via `cargo test ... --features local-agent-minimal --test component -- minimal_profile`.
 
 ## What this gate does not say
 
 - The hermetic rows describe in-process guards tested with fakes. They say
   nothing about macOS behavior, real window geometry or a real agent-browser.
-- `computer_use` has no native input backend (see `computer-use.md`), so it
-  cannot be verified against a desktop regardless of consent.
+- The real-window result (N3) covers the macOS backend on one machine with
+  consents already granted; it says nothing about Windows, Linux, Intel, other
+  macOS versions or the consent prompts (see `computer-use.md`).
 - Journey outputs, screenshots and logs must not be committed or exported
   (see `export-policy.md`).

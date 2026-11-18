@@ -1,9 +1,11 @@
 # Scoped desktop control (`computer_use`)
 
-Status: guards, policy and config are implemented and tested with a fake
-backend. **No native input backend ships yet**: on every OS the tool answers
-with an explicit error and performs no input. Nothing here is verified against
-a real desktop.
+Status: guards, policy and config are tested with a fake backend. A native
+macOS backend (CoreGraphics window query and event posting) is built under
+`local-desktop` and was driven through the tool registry against a real window
+on one machine (macOS 27.0.1, Apple silicon): activation, click, typing, a
+refused non-allowlisted app and a local capture. Windows and Linux have no
+backend: the tool answers with an explicit error and performs no input.
 
 ## What it is
 
@@ -72,8 +74,15 @@ action_timeout_ms = 5000
 ## Owner-only actions
 
 - macOS needs Accessibility consent (System Settings, Privacy & Security) for
-  any future native backend. ZeroClaw never requests, detects-and-grants or
-  scripts it; the machine owner enables it.
-- Decide whether to ship a native macOS backend (new dependency review under
-  `deny.toml`) and run a manual check on a non-corporate machine.
+  the process that launches the binary. ZeroClaw only reads that state
+  (`AXIsProcessTrusted`); it never requests, grants or scripts it, and without
+  it every action fails with a permission message and sends no event.
+- The macOS backend reports no bundle id, so allowlist entries given as bundle
+  ids never match; use the app name. The window title is empty without Screen
+  Recording consent, so an `App::Title` entry then fails closed.
+- The window to act on is the front-most window of the application that
+  reports itself active through the Accessibility API. If none does, the call
+  fails instead of guessing.
+- Run the real-window check with `scripts/local_agent/desktop_acceptance.sh`
+  in a logged-in desktop session. It is an ignored test, not part of CI.
 - Windows and Linux have no backend and report "unsupported on this OS".

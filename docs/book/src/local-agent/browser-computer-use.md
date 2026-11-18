@@ -1,6 +1,6 @@
 # Browser, desktop control and capture
 
-These are opt-in Local Agent capabilities for MVP 4.0. None is in the default build, none is on by default, and none has been exercised on a real display or a real browser session in this repository's tests (see [Not verified](#not-verified)).
+These are opt-in Local Agent capabilities for MVP 4.0. None is in the default build, none is on by default, and only `computer_use` and `capture` on macOS have been exercised against a real window; nothing has been run against a real browser session (see [Not verified](#not-verified)).
 
 | Capability | Tool | Build feature | Config section |
 |---|---|---|---|
@@ -82,9 +82,9 @@ When the build has `local-browser` and not `tools-external`, `browser` runs unde
 - Limits: `max_actions_per_session` (default 20, 1 to 1000), `max_actions_per_minute` (default 10, 1 to 600), `action_timeout_ms` (default 5000, 100 to 60000).
 - **Every call is an Ask**, even under Full autonomy and with an empty `always_ask`. The approval is bound to that call's arguments and single use. Config cannot remove this for `computer_use` or `capture`.
 
-**No native input backend ships.** On every OS the tool returns an explicit error and performs no input. On macOS the message says the backend needs Accessibility permission and is not enabled; elsewhere it says the OS is unsupported.
+**macOS has a native backend; other systems do not.** On macOS the backend uses CoreGraphics for window discovery and input. It needs Accessibility consent for the process that launches the binary; without it every action fails with a permission message and sends no event. Elsewhere the tool returns an explicit error and performs no input. The backend reports no bundle id (use the app name in the allowlist), and the window title is empty without Screen Recording consent.
 
-Owner actions, never performed by the agent: macOS Accessibility consent (System Settings, Privacy & Security) for any future backend, and the decision to ship one. Local Agent never requests, detects-and-grants or scripts that consent.
+Owner actions, never performed by the agent: macOS Accessibility consent (System Settings, Privacy & Security). Local Agent only reads that state and never requests, grants or scripts it.
 
 ## capture: screenshots and recordings
 
@@ -118,16 +118,16 @@ Owner actions: grant Screen Recording to the host binary (System Settings, Priva
 | Capability | macOS (Apple silicon) | macOS (Intel) | Windows | Linux |
 |---|---|---|---|---|
 | `browser` (agent-browser) | Code paths exist; not run against a real browser here | Same | Code references `agent-browser.cmd`; not run | Not run |
-| `computer_use` | Guards and policy tested with a fake backend; no native backend | Same | No backend, reports unsupported | No backend, reports unsupported |
+| `computer_use` | Native backend; click, typing and refusal driven through the registry against a real window on one machine (macOS 27.0.1) | Same code; not run | No backend, reports unsupported | No backend, reports unsupported |
 | `capture` | Uses `screencapture` and a Screen Recording preflight; tested with argv and fake backends only | Same code; not separately checked | Registers when enabled; preflight always reports not supported | Registers when enabled; preflight always reports not supported |
 
-No capability in this table has been run against real hardware by these docs' authors. macOS on Apple silicon is the development target, but "code exists and fake-backend tests pass" is the strongest claim the code supports.
+Apart from `computer_use` and a region screenshot on that one Apple-silicon machine, no capability in this table has been run against real hardware by these docs' authors. For everything else, "code exists and fake-backend tests pass" is the strongest claim the code supports.
 
 ## Not verified
 
 - No real display capture: the `screencapture` flags (`-l`, `-R`, `-v`, `-V`), the Screen Recording preflight and the recording stop sequence are covered by argv and fake-backend tests, not by a real capture.
 - No real browser run: the strict profile is tested with a fake `agent-browser` binary. A real `agent-browser` and Chrome session, the profile isolation they actually achieve, and the real output format of `get url` were not observed. The code accepts a plain string, `{"url": ...}` or `{"output": ...}`, and treats anything unreadable as a denial.
-- No real desktop input: no native `computer_use` backend exists to test. Accessibility consent flows were never exercised.
+- Real desktop input was verified on one machine only, with Accessibility and Screen Recording already granted. The consent prompts themselves, other macOS versions, Intel, multiple displays and applications other than the test fixture were not exercised.
 - The approval prompt UX for forced Asks was not exercised end to end; the policy decision is unit tested.
 - A remote policy authority is not verified to preserve the forced Ask.
 - Windows and Linux behavior is stated from code and has not been run.
