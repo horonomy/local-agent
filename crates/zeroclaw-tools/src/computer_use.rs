@@ -770,10 +770,7 @@ mod tests {
     #[tokio::test]
     async fn macos_backend_refuses_a_window_that_is_not_frontmost() {
         let t = ComputerUseTool::new(platform_backend(), &config(&["NoSuchAppHORO2572"])).unwrap();
-        let r = t
-            .execute(click("NoSuchAppHORO2572", 10, 10))
-            .await
-            .unwrap();
+        let r = t.execute(click("NoSuchAppHORO2572", 10, 10)).await.unwrap();
         assert!(!r.success);
     }
 
