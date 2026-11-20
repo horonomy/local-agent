@@ -67,9 +67,12 @@ action_timeout_ms = 5000
   exhaustively.
 
 - The window check and the dispatch are separate backend calls. The macOS
-  backend re-checks, at dispatch, that the application is still active and that
-  the top-most window at the click point belongs to it, and while typing it
-  re-checks every few characters and stops if the user switched applications.
+  backend re-checks, just before a click, that the application that was active
+  is still active and that the top-most window at the click point belongs to it.
+  While typing it re-checks every few characters and stops if the active
+  application changed. These re-checks compare with the application that was
+  active when the action began, not with the allowlist entry. `press_key` has no
+  check at dispatch, and a click that times out may still be delivered.
   Characters already typed cannot be recalled, and other platforms do not
   re-check.
 - Posted events carry no modifier flags, so a key the user holds does not
