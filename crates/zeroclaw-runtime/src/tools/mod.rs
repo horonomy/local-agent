@@ -8159,8 +8159,10 @@ permissions = ["http_client"]
         out
     }
 
-    /// One-shot loopback HTTP server for the browser acceptance fixture: every
-    /// request gets `body` back. Returns the bound port.
+    /// Loopback HTTP server for the browser acceptance fixture: every request
+    /// gets `body` back. Each connection has its own thread and a read timeout
+    /// so a silent speculative socket cannot stall the real page. Returns the
+    /// bound port.
     #[cfg(all(feature = "local-browser", not(feature = "tools-external")))]
     fn serve_static_page(body: String) -> u16 {
         use std::io::{Read, Write};
@@ -8168,15 +8170,19 @@ permissions = ["http_client"]
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                });
             }
         });
         port
@@ -8254,36 +8260,58 @@ permissions = ["http_client"]
             r.as_ref().map(|t| !t.success).unwrap_or(true)
         };
 
-        let opened = run(serde_json::json!({"action": "open", "url": on_url})).await;
-        let opened = opened.expect("allowed loopback page opens");
-        assert!(opened.success, "{:?}", opened.error);
-        let snap = run(serde_json::json!({"action": "snapshot"}))
-            .await
-            .unwrap();
-        assert!(snap.success, "{:?}", snap.error);
-        assert!(
-            snap.output.contains("fixture-ok"),
-            "snapshot shows the page: {}",
-            snap.output
-        );
+        // Assertions run in one block so the browser session is always closed,
+        // even when one of them fails.
+        use futures_util::FutureExt;
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let opened = run(serde_json::json!({"action": "open", "url": on_url})).await;
+            let opened = opened.expect("allowed loopback page opens");
+            assert!(opened.success, "{:?}", opened.error);
+            let snap = run(serde_json::json!({"action": "snapshot"}))
+                .await
+                .unwrap();
+            assert!(snap.success, "{:?}", snap.error);
+            assert!(
+                snap.output.contains("fixture-ok"),
+                "snapshot shows the page: {}",
+                snap.output
+            );
+            // The click below targets @e2; prove that ref is the off-domain link
+            // so a wrong ref cannot make the refusal assertion pass vacuously.
+            assert!(
+                snap.output.contains("leave") && snap.output.contains("e2"),
+                "snapshot lists the off-domain link as e2: {}",
+                snap.output
+            );
 
-        // A host that was never allowed: refused up front, no navigation.
-        let off_url = format!("http://127.0.0.1:{off_port}/off");
-        let refused = run(serde_json::json!({"action": "open", "url": off_url})).await;
-        assert!(denied(&refused), "an unlisted loopback port is refused");
+            // A host that was never allowed: a policy refusal, returned as `Err`.
+            let off_url = format!("http://127.0.0.1:{off_port}/off");
+            let refused = run(serde_json::json!({"action": "open", "url": off_url})).await;
+            assert!(
+                refused.is_err(),
+                "an unlisted loopback port is refused by policy: {refused:?}"
+            );
 
-        // Following a link off the allowed host is detected after the click and
-        // the page is reset; the model is told only that it was denied.
-        let clicked = run(serde_json::json!({"action": "click", "selector": "@e2"})).await;
-        assert!(denied(&clicked), "off-domain navigation is refused");
-        let url = run(serde_json::json!({"action": "get_url"})).await;
-        let shown = format!("{url:?}");
-        assert!(
-            !shown.contains(&format!(":{off_port}/off")),
-            "the off-domain page is not left loaded: {shown}"
-        );
-
+            // Following a link off the allowed host is detected after the click
+            // and the page is reset; the model is told only that it was denied.
+            let clicked = run(serde_json::json!({"action": "click", "selector": "@e2"})).await;
+            assert!(
+                denied(&clicked),
+                "off-domain navigation is refused: {clicked:?}"
+            );
+            let url = run(serde_json::json!({"action": "get_url"})).await;
+            let shown = format!("{url:?}");
+            assert!(
+                !shown.contains(&format!(":{off_port}/off")),
+                "the off-domain page is not left loaded: {shown}"
+            );
+        })
+        .catch_unwind()
+        .await;
         let _ = run(serde_json::json!({"action": "close"})).await;
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     #[tokio::test]
