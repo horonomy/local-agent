@@ -1,9 +1,11 @@
 # Scoped desktop control (`computer_use`)
 
-Status: guards, policy and config are implemented and tested with a fake
-backend. **No native input backend ships yet**: on every OS the tool answers
-with an explicit error and performs no input. Nothing here is verified against
-a real desktop.
+Status: guards, policy and config are tested with a fake backend. A native
+macOS backend (CoreGraphics window query and event posting) is built under
+`local-desktop` and was driven through the tool registry against a real window
+on one machine (macOS 27.0.1, Apple silicon): activation, click, typing, a
+refused non-allowlisted app and a local capture. Windows and Linux have no
+backend: the tool answers with an explicit error and performs no input.
 
 ## What it is
 
@@ -64,16 +66,32 @@ action_timeout_ms = 5000
   transcripts may carry, and other logging paths were not checked
   exhaustively.
 
-- The window check and the dispatch are separate backend calls; a window change
-  between them is not detected.
+- The window check and the dispatch are separate backend calls. The macOS
+  backend re-checks, just before a click, that the application that was active
+  is still active and that the top-most window at the click point belongs to it.
+  While typing it re-checks every few characters and stops if the active
+  application changed. These re-checks compare with the application that was
+  active when the action began, not with the allowlist entry. `press_key` has no
+  check at dispatch, and a click that times out may still be delivered.
+  Characters already typed cannot be recalled, and other platforms do not
+  re-check.
+- Posted events carry no modifier flags, so a key the user holds does not
+  combine with the agent's input.
 - The Ask is enforced by the local policy engine. A remote policy authority is
   not verified to preserve it.
 
 ## Owner-only actions
 
 - macOS needs Accessibility consent (System Settings, Privacy & Security) for
-  any future native backend. ZeroClaw never requests, detects-and-grants or
-  scripts it; the machine owner enables it.
-- Decide whether to ship a native macOS backend (new dependency review under
-  `deny.toml`) and run a manual check on a non-corporate machine.
+  the process that launches the binary. ZeroClaw only reads that state
+  (`AXIsProcessTrusted`); it never requests, grants or scripts it, and without
+  it every action fails with a permission message and sends no event.
+- The macOS backend reports no bundle id, so allowlist entries given as bundle
+  ids never match; use the app name. The window title is empty without Screen
+  Recording consent, so an `App::Title` entry then fails closed.
+- The window to act on is the front-most window of the application that
+  reports itself active through the Accessibility API. If none does, the call
+  fails instead of guessing.
+- Run the real-window check with `scripts/local_agent/desktop_acceptance.sh`
+  in a logged-in desktop session. It is an ignored test, not part of CI.
 - Windows and Linux have no backend and report "unsupported on this OS".

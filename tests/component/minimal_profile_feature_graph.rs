@@ -184,7 +184,15 @@ fn capture_module_is_gated_by_tools_external_or_local_desktop_only() {
         "#[cfg(any(feature = \"tools-external\", feature = \"local-desktop\"))]\npub mod capture;"
     ));
     let tools = include_str!("../../crates/zeroclaw-tools/Cargo.toml");
-    assert!(tools.contains("local-desktop = [\"zeroclaw-config/local-desktop\"]"));
+    // The feature may also pull optional platform deps (macOS CoreGraphics), but
+    // never `tools-external`: that would drag the external tool set into the
+    // local-desktop build.
+    let feature = tools
+        .lines()
+        .find(|l| l.starts_with("local-desktop = ["))
+        .expect("zeroclaw-tools declares a local-desktop feature");
+    assert!(feature.contains("\"zeroclaw-config/local-desktop\""));
+    assert!(!feature.contains("tools-external"));
 }
 
 #[test]
