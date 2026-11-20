@@ -8159,6 +8159,161 @@ permissions = ["http_client"]
         out
     }
 
+    /// Loopback HTTP server for the browser acceptance fixture: every request
+    /// gets `body` back. Each connection has its own thread and a read timeout
+    /// so a silent speculative socket cannot stall the real page. Returns the
+    /// bound port.
+    #[cfg(all(feature = "local-browser", not(feature = "tools-external")))]
+    fn serve_static_page(body: String) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    /// Real-browser acceptance for the strict local `browser` profile
+    /// (MVP4-N1, HORO-2403): a real `agent-browser` CLI and Chrome, driven
+    /// through the tool registry against loopback pages served by this test.
+    /// Needs `agent-browser` on PATH, so it only runs through
+    /// `scripts/local_agent/browser_acceptance.sh`.
+    #[cfg(all(feature = "local-browser", not(feature = "tools-external")))]
+    #[tokio::test]
+    #[ignore = "drives a real browser; run scripts/local_agent/browser_acceptance.sh"]
+    async fn browser_drives_a_real_agent_browser_through_the_registry() {
+        let tmp = TempDir::new().unwrap();
+        let off_port = serve_static_page("<html><body><h1>off-domain</h1></body></html>".into());
+        let on_port = serve_static_page(format!(
+            "<html><head><title>fixture-ok</title></head><body><h1>fixture-ok</h1>\
+             <a href=\"http://127.0.0.1:{off_port}/off\">leave</a></body></html>"
+        ));
+        let on_url = format!("http://127.0.0.1:{on_port}/");
+
+        let cfg = test_config(&tmp);
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let browser_cfg = BrowserConfig {
+            enabled: true,
+            automation_enabled: true,
+            allowed_domains: vec![],
+            allowed_private_hosts: vec![format!("127.0.0.1:{on_port}")],
+            session_name: Some(format!("la-accept-{}", std::process::id())),
+            ..BrowserConfig::default()
+        };
+        let security = Arc::new(SecurityPolicy::default());
+        let memory: Arc<dyn Memory> = Arc::from(
+            zeroclaw_memory::create_memory(
+                &MemoryConfig {
+                    backend: "markdown".into(),
+                    ..MemoryConfig::default()
+                },
+                tmp.path(),
+                None,
+            )
+            .unwrap(),
+        );
+        let tools = all_tools(
+            Arc::new(cfg.clone()),
+            &security,
+            &zeroclaw_config::schema::RiskProfileConfig::default(),
+            "test-agent",
+            memory,
+            None,
+            None,
+            &browser_cfg,
+            &zeroclaw_config::schema::HttpRequestConfig::default(),
+            &zeroclaw_config::schema::WebFetchConfig::default(),
+            tmp.path(),
+            &HashMap::new(),
+            None,
+            &cfg,
+            None,
+            false,
+            None,
+        )
+        .expect("tool registry builds")
+        .tools;
+        let browser = tools
+            .iter()
+            .find(|t| t.name() == "browser")
+            .expect("browser is registered");
+
+        // A policy refusal comes back as an `Err`, a failed page action as an
+        // unsuccessful result; both mean the action was not carried out.
+        let run = |args: serde_json::Value| async move { browser.execute(args).await };
+        let denied = |r: &anyhow::Result<zeroclaw_api::tool::ToolResult>| {
+            r.as_ref().map(|t| !t.success).unwrap_or(true)
+        };
+
+        // Assertions run in one block so the browser session is always closed,
+        // even when one of them fails.
+        use futures_util::FutureExt;
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let opened = run(serde_json::json!({"action": "open", "url": on_url})).await;
+            let opened = opened.expect("allowed loopback page opens");
+            assert!(opened.success, "{:?}", opened.error);
+            let snap = run(serde_json::json!({"action": "snapshot"}))
+                .await
+                .unwrap();
+            assert!(snap.success, "{:?}", snap.error);
+            assert!(
+                snap.output.contains("fixture-ok"),
+                "snapshot shows the page: {}",
+                snap.output
+            );
+            // The click below targets @e2; prove that ref is the off-domain link
+            // so a wrong ref cannot make the refusal assertion pass vacuously.
+            assert!(
+                snap.output.contains("leave") && snap.output.contains("e2"),
+                "snapshot lists the off-domain link as e2: {}",
+                snap.output
+            );
+
+            // A host that was never allowed: a policy refusal, returned as `Err`.
+            let off_url = format!("http://127.0.0.1:{off_port}/off");
+            let refused = run(serde_json::json!({"action": "open", "url": off_url})).await;
+            assert!(
+                refused.is_err(),
+                "an unlisted loopback port is refused by policy: {refused:?}"
+            );
+
+            // Following a link off the allowed host is detected after the click
+            // and the page is reset; the model is told only that it was denied.
+            let clicked = run(serde_json::json!({"action": "click", "selector": "@e2"})).await;
+            assert!(
+                denied(&clicked),
+                "off-domain navigation is refused: {clicked:?}"
+            );
+            let url = run(serde_json::json!({"action": "get_url"})).await;
+            let shown = format!("{url:?}");
+            assert!(
+                !shown.contains(&format!(":{off_port}/off")),
+                "the off-domain page is not left loaded: {shown}"
+            );
+        })
+        .catch_unwind()
+        .await;
+        let _ = run(serde_json::json!({"action": "close"})).await;
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     #[tokio::test]
     async fn every_registered_builtin_is_inventoried() {
         let tmp = TempDir::new().unwrap();
