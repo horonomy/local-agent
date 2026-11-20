@@ -8205,7 +8205,7 @@ permissions = ["http_client"]
         ));
         let on_url = format!("http://127.0.0.1:{on_port}/");
 
-        let mut cfg = test_config(&tmp);
+        let cfg = test_config(&tmp);
         std::fs::create_dir_all(&cfg.data_dir).unwrap();
         let browser_cfg = BrowserConfig {
             enabled: true,
