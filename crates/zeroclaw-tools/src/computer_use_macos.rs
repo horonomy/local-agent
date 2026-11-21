@@ -234,18 +234,21 @@ fn frontmost() -> Result<WindowInfo, BackendError> {
 /// the Dock bar itself is smaller than the display and still does.
 ///
 /// The owner name is only a label any app can choose, so the owning process
-/// must also run from `/System/`, which System Integrity Protection keeps
-/// unwritable. A look-alike window from another app still counts as covering.
+/// must also run from the sealed system volume under `/System/`, which System
+/// Integrity Protection keeps unwritable. `/System/Volumes/` is excluded: it
+/// mounts the writable Data volume, so a path there proves nothing. A look-alike
+/// window from another app still counts as covering.
 const SYSTEM_DISPLAY_OVERLAY_OWNERS: [&str; 2] = ["Dock", "Notification Center"];
 
 fn is_system_executable_path(path: &str) -> bool {
-    path.starts_with("/System/") && !path.contains("/../")
+    path.starts_with("/System/") && !path.starts_with("/System/Volumes/") && !path.contains("/../")
 }
 
 fn executable_path(pid: i64) -> Option<String> {
+    let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
     let mut buf = vec![0u8; 4096];
     // SAFETY: the buffer is valid for the stated length; proc_pidpath writes at most that many bytes.
-    let len = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     if len <= 0 {
         return None;
     }
@@ -548,6 +551,13 @@ mod tests {
         ));
         assert!(!is_system_executable_path("/tmp/System/Dock"));
         assert!(!is_system_executable_path("/System/../tmp/evil"));
+        assert!(!is_system_executable_path(
+            "/System/Volumes/Data/Users/x/Dock"
+        ));
+        assert_eq!(executable_path(-1), None);
+        assert_eq!(executable_path(0), None);
+        assert_eq!(executable_path(i64::MAX), None);
+        assert_eq!(executable_path(i64::from(i32::MAX)), None);
         assert!(
             executable_path(i64::from(std::process::id()))
                 .is_some_and(|p| !is_system_executable_path(&p))
