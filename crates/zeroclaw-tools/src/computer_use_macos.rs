@@ -232,7 +232,26 @@ fn frontmost() -> Result<WindowInfo, BackendError> {
 /// Notification Center does it to host banners and widgets. Neither draws
 /// anything over the target, so neither may count as covering it. A banner or
 /// the Dock bar itself is smaller than the display and still does.
+///
+/// The owner name is only a label any app can choose, so the owning process
+/// must also run from `/System/`, which System Integrity Protection keeps
+/// unwritable. A look-alike window from another app still counts as covering.
 const SYSTEM_DISPLAY_OVERLAY_OWNERS: [&str; 2] = ["Dock", "Notification Center"];
+
+fn is_system_executable_path(path: &str) -> bool {
+    path.starts_with("/System/") && !path.contains("/../")
+}
+
+fn executable_path(pid: i64) -> Option<String> {
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: the buffer is valid for the stated length; proc_pidpath writes at most that many bytes.
+    let len = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    String::from_utf8(buf).ok()
+}
 
 fn is_system_display_overlay(owner_name: &str, layer: Option<i64>, rect: &CGRect) -> bool {
     SYSTEM_DISPLAY_OVERLAY_OWNERS.contains(&owner_name)
@@ -277,11 +296,16 @@ fn owner_at_point(point: CGPoint) -> Option<i64> {
         let owner_name = dict_value::<CFString>(&dict, unsafe { kCGWindowOwnerName } as _)
             .map(|n| n.to_string())
             .unwrap_or_default();
-        if is_system_display_overlay(&owner_name, layer, &rect) {
+        let pid = dict_value::<CFNumber>(&dict, unsafe { kCGWindowOwnerPID } as _)
+            .and_then(|n| n.to_i64());
+        if is_system_display_overlay(&owner_name, layer, &rect)
+            && pid
+                .and_then(executable_path)
+                .is_some_and(|p| is_system_executable_path(&p))
+        {
             continue;
         }
-        return dict_value::<CFNumber>(&dict, unsafe { kCGWindowOwnerPID } as _)
-            .and_then(|n| n.to_i64());
+        return pid;
     }
     None
 }
@@ -512,6 +536,22 @@ mod tests {
             Some(0),
             &main
         ));
+    }
+
+    #[test]
+    fn only_a_sip_protected_executable_counts_as_a_system_overlay() {
+        assert!(is_system_executable_path(
+            "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
+        ));
+        assert!(!is_system_executable_path(
+            "/Applications/Evil.app/Contents/MacOS/Dock"
+        ));
+        assert!(!is_system_executable_path("/tmp/System/Dock"));
+        assert!(!is_system_executable_path("/System/../tmp/evil"));
+        assert!(
+            executable_path(i64::from(std::process::id()))
+                .is_some_and(|p| !is_system_executable_path(&p))
+        );
     }
 
     #[test]
