@@ -227,12 +227,15 @@ fn frontmost() -> Result<WindowInfo, BackendError> {
     frontmost_with_pid().map(|(window, _)| window)
 }
 
-/// The Dock keeps one transparent window per display, exactly the display's
-/// size, above everything to catch desktop clicks. It draws nothing over the
-/// target, so it must not count as covering it; the Dock bar itself, which is
-/// smaller, still does.
-fn is_dock_display_overlay(owner_name: &str, layer: Option<i64>, rect: &CGRect) -> bool {
-    owner_name == "Dock"
+/// System processes that keep one transparent window per display, exactly the
+/// display's size, above everything. The Dock does it to catch desktop clicks;
+/// Notification Center does it to host banners and widgets. Neither draws
+/// anything over the target, so neither may count as covering it. A banner or
+/// the Dock bar itself is smaller than the display and still does.
+const SYSTEM_DISPLAY_OVERLAY_OWNERS: [&str; 2] = ["Dock", "Notification Center"];
+
+fn is_system_display_overlay(owner_name: &str, layer: Option<i64>, rect: &CGRect) -> bool {
+    SYSTEM_DISPLAY_OVERLAY_OWNERS.contains(&owner_name)
         && layer.is_some_and(|l| l > 0)
         && CGDisplay::active_displays().is_ok_and(|ids| {
             ids.into_iter().any(|id| {
@@ -274,7 +277,7 @@ fn owner_at_point(point: CGPoint) -> Option<i64> {
         let owner_name = dict_value::<CFString>(&dict, unsafe { kCGWindowOwnerName } as _)
             .map(|n| n.to_string())
             .unwrap_or_default();
-        if is_dock_display_overlay(&owner_name, layer, &rect) {
+        if is_system_display_overlay(&owner_name, layer, &rect) {
             continue;
         }
         return dict_value::<CFNumber>(&dict, unsafe { kCGWindowOwnerPID } as _)
@@ -486,14 +489,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_display_sized_dock_window_is_ignored_by_the_cover_check() {
+    fn only_a_display_sized_system_window_is_ignored_by_the_cover_check() {
         use core_graphics::display::CGSize;
         let main = CGDisplay::main().bounds();
         let small = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(40.0, 40.0));
-        assert!(is_dock_display_overlay("Dock", Some(20), &main));
-        assert!(!is_dock_display_overlay("Dock", Some(20), &small));
-        assert!(!is_dock_display_overlay("Safari", Some(20), &main));
-        assert!(!is_dock_display_overlay("Dock", Some(0), &main));
+        assert!(is_system_display_overlay("Dock", Some(20), &main));
+        assert!(is_system_display_overlay(
+            "Notification Center",
+            Some(21),
+            &main
+        ));
+        assert!(!is_system_display_overlay("Dock", Some(20), &small));
+        assert!(!is_system_display_overlay(
+            "Notification Center",
+            Some(21),
+            &small
+        ));
+        assert!(!is_system_display_overlay("Safari", Some(20), &main));
+        assert!(!is_system_display_overlay("Dock", Some(0), &main));
+        assert!(!is_system_display_overlay(
+            "Notification Center",
+            Some(0),
+            &main
+        ));
     }
 
     #[test]
