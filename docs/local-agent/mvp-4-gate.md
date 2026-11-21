@@ -24,17 +24,17 @@ script.
 
 | Criterion | Journey | Evidence type | Status | Owner action needed |
 |---|---|---|---|---|
-| Browser denied with no allowlist (standard `BrowserTool`, plus strict local profile) | MVP4-H1 | CI-verified (`browser.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
-| Browser stays in the allowed domain, reset on leaving (fixture.example hosts, fake agent-browser; not loopback) | MVP4-H2 | CI-verified (`browser.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
-| computer_use denied with empty `window_allowlist` | MVP4-H3 | hermetic (`computer_use.rs`, fake backend; feature `local-desktop`), CI job `test-local-desktop` | Job added; no hosted run yet. Run locally on the candidate | None. Local: `cargo test -p zeroclaw-tools --lib --features local-desktop -- computer_use capture` |
-| Listed computer_use and capture forced Ask under Full | MVP4-H4 | CI-verified (`policy_engine.rs`) | Cited, not yet recorded on candidate | None |
-| Capture disabled by default | MVP4-H5 | CI-verified (`scattered_types.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
-| Listed capture tool needs Ask (policy engine only; the test does not load `[capture]` config) | MVP4-H6 | CI-verified (`policy_engine.rs`) | Cited, not yet recorded on candidate | None |
-| No Image attachment by default | MVP4-H7 | CI-verified (`capture/tests.rs`, opt-in tools lane) | Cited, not yet recorded on candidate | None |
-| On-demand MCP: no child until first call, reaped on idle | MVP4-H8 | CI-verified (`mcp_lazy_tests.rs`) | Cited, not yet recorded on candidate | None |
-| `local-agent-minimal` is exactly `agent-core` | MVP4-H9 | CI-verified (`tests/component/minimal_profile_feature_graph.rs`) | Cited, not yet recorded on candidate | None |
+| Browser denied with no allowlist (standard `BrowserTool`, plus strict local profile) | MVP4-H1 | CI-verified (`browser.rs`, opt-in tools lane) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `tools_ext`: exit 0, 177 passed, 0 failed); not required-CI PASS | None |
+| Browser stays in the allowed domain, reset on leaving (fixture.example hosts, fake agent-browser; not loopback) | MVP4-H2 | CI-verified (`browser.rs`, opt-in tools lane) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `tools_ext`: exit 0, 177 passed, 0 failed); not required-CI PASS | None |
+| computer_use denied with empty `window_allowlist` | MVP4-H3 | hermetic (`computer_use.rs`, fake backend; feature `local-desktop`), CI job `test-local-desktop` | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `tools_desktop`: exit 0, 48 passed, 0 failed); not required-CI PASS | None. Local: `cargo test -p zeroclaw-tools --lib --features local-desktop -- computer_use capture` |
+| Listed computer_use and capture forced Ask under Full | MVP4-H4 | CI-verified (`policy_engine.rs`) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `runtime_policy`: exit 0, 23 passed, 0 failed); not required-CI PASS | None |
+| Capture disabled by default | MVP4-H5 | CI-verified (`scattered_types.rs`, opt-in tools lane) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `config_h5`: exit 0, 13 passed, 0 failed); not required-CI PASS | None |
+| Listed capture tool needs Ask (policy engine only; the test does not load `[capture]` config) | MVP4-H6 | CI-verified (`policy_engine.rs`) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `runtime_policy`: exit 0, 23 passed, 0 failed); not required-CI PASS | None |
+| No Image attachment by default | MVP4-H7 | CI-verified (`capture/tests.rs`, opt-in tools lane) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `tools_desktop`: exit 0, 48 passed, 0 failed); not required-CI PASS | None |
+| On-demand MCP: no child until first call, reaped on idle | MVP4-H8 | CI-verified (`mcp_lazy_tests.rs`) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `tools_ext`: exit 0, 177 passed, 0 failed); not required-CI PASS | None |
+| `local-agent-minimal` is exactly `agent-core` | MVP4-H9 | CI-verified (`tests/component/minimal_profile_feature_graph.rs`) | LOCAL-EQUIVALENT PASS at e7eb3d46e (set `minimal`: exit 0, 16 passed, 0 failed); not required-CI PASS | None |
 | Catalogue citations resolve | all | hermetic-run (`test_mvp4_journeys`) | 8 Python tests pass locally; consistency only | None |
-| Real agent-browser on a loopback page | MVP4-N1 | defined-not-run | Not run | Install agent-browser; run on built candidate |
+| Real agent-browser on a loopback page | MVP4-N1 | local-run (`tools::tests::browser_drives_a_real_agent_browser_through_the_registry`, ignored; `scripts/local_agent/browser_acceptance.sh`) | LOCAL-RUN PASS at head 1762c7981 plus unused-mut fix ad4993d9e (merged as e7eb3d46e); agent-browser 0.43.0 | None |
 | Screenshot with macOS Screen Recording consent | MVP4-N2 | defined-not-run | Not run | macOS Screen Recording consent at a real display |
 | computer_use against a real window | MVP4-N3 | local-run (`tools::tests::computer_use_drives_a_real_window_through_the_registry`, ignored; `scripts/local_agent/desktop_acceptance.sh`) | Passed on one machine (macOS 27.0.1, Apple silicon) | None; rerun on the final candidate |
 | Screenshot sent to a remote provider | MVP4-N4 | defined-not-run | Not run | Founder decision on remote-provider screenshots |
