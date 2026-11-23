@@ -702,6 +702,9 @@ pub async fn run_due(config: &Config) -> Result<()> {
         zeroclaw_runtime::cron::scheduler::RunDueOutcome::AnotherRunnerActive => {
             println!("{}", get_required_cli_string("cli-cron-run-due-busy"));
         }
+        zeroclaw_runtime::cron::scheduler::RunDueOutcome::SchedulerDisabled => {
+            println!("{}", get_required_cli_string("cli-cron-run-due-disabled"));
+        }
     }
     Ok(())
 }

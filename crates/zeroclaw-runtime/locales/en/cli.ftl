@@ -687,6 +687,7 @@ cli-cron-paused = ⏸️  Paused cron job {$id}
 cli-cron-resumed = ▶️  Resumed cron job {$id}
 cli-cron-run-due-done = ✅ Ran all overdue cron jobs
 cli-cron-run-due-busy = ⏳ Another cron run-due is already active; nothing was run
+cli-cron-run-due-disabled = 🚫 The scheduler is disabled (scheduler.enabled = false); no jobs were run
 cli-cron-expr = {"  "}Expr  : {$v}
 cli-cron-expr2 = {"  "}Expr: {$v}
 cli-cron-next = {"  "}Next  : {$v}

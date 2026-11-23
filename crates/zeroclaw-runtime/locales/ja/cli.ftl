@@ -546,6 +546,7 @@ cli-cron-paused = ⏸️  cronジョブ {$id} を一時停止しました
 cli-cron-resumed = ▶️  cronジョブ {$id} を再開しました
 cli-cron-run-due-done = ✅ 期限を過ぎたすべての cron ジョブを実行しました
 cli-cron-run-due-busy = ⏳ 別の cron run-due がすでに実行中のため、何も実行しませんでした
+cli-cron-run-due-disabled = 🚫 スケジューラーが無効です（scheduler.enabled = false）。ジョブは実行されませんでした
 cli-cron-expr = {"  "}Expr  : {$v}
 cli-cron-expr2 = {"  "}Expr: {$v}
 cli-cron-next = {"  "}Next  : {$v}

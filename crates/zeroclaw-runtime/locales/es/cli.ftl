@@ -548,6 +548,7 @@ cli-cron-paused = ⏸️  Tarea cron pausada {$id}
 cli-cron-resumed = ▶️  Tarea cron reanudada {$id}
 cli-cron-run-due-done = ✅ Se ejecutaron todas las tareas cron vencidas
 cli-cron-run-due-busy = ⏳ Ya hay otra ejecución de cron run-due activa; no se ejecutó nada
+cli-cron-run-due-disabled = 🚫 El planificador está desactivado (scheduler.enabled = false); no se ejecutó ningún trabajo
 cli-cron-expr = {"  "}Expr  : {$v}
 cli-cron-expr2 = {"  "}Expr: {$v}
 cli-cron-next = {"  "}Siguiente  : {$v}

@@ -642,25 +642,35 @@ pub enum RunDueOutcome {
     Completed,
     /// Another `run_due_once` holds the lock; nothing was run here.
     AnotherRunnerActive,
+    /// `scheduler.enabled` is false, so no job may run.
+    SchedulerDisabled,
 }
 
 /// Run every overdue job once and return: the scheduler pass for profiles that
 /// refuse the daemon, so scheduled jobs run only when the operator asks. No
-/// listener is opened.
+/// listener is opened. `scheduler.enabled = false` is honored: nothing runs.
 ///
-/// An exclusive file lock beside the cron database admits one runner at a
-/// time. While it is held, an in-flight claim still in the database was made
-/// by a run that died, so clearing it cannot disturb a live job. Do not run
-/// this next to the daemon's own scheduler, which does not take the lock.
+/// An exclusive file lock beside the cron database admits one `run-due` runner
+/// at a time. That excludes other `run-due` runners only. While it is held,
+/// an in-flight claim still in the database is assumed to belong to a run that
+/// died, so it is cleared; that assumption fails if any other process using
+/// this data directory is running jobs (the daemon's scheduler, or an agent
+/// calling `cron_run`), because `clear_stale_locks` spares only claims of its
+/// own process. Such a job could then run twice. Do not run `run-due` while
+/// another zeroclaw process may be running cron jobs from the same data dir.
 pub async fn run_due_once(
     config: &Config,
     execution_capability: Option<AgentExecutionCapability>,
 ) -> Result<RunDueOutcome> {
+    if !config.scheduler.enabled {
+        return Ok(RunDueOutcome::SchedulerDisabled);
+    }
     let lock_dir = config.data_dir.join("cron");
     std::fs::create_dir_all(&lock_dir)?;
     let lock_file = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .truncate(false)
+        .write(true)
         .open(lock_dir.join("run-due.lock"))?;
     match lock_file.try_lock() {
         Ok(()) => {}
@@ -5017,7 +5027,8 @@ mod tests {
         std::fs::create_dir_all(&lock_dir).unwrap();
         let holder = std::fs::OpenOptions::new()
             .create(true)
-            .append(true)
+            .truncate(false)
+            .write(true)
             .open(lock_dir.join("run-due.lock"))
             .unwrap();
         holder.try_lock().unwrap();
@@ -5032,6 +5043,30 @@ mod tests {
         );
 
         drop(holder);
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::Completed
+        );
+        assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_due_once_honors_the_scheduler_kill_switch() {
+        let tmp = TempDir::new().unwrap();
+        let mut config = test_config(&tmp).await;
+        let job_id = overdue_echo_job(&config, "disabled-marker");
+        config.scheduler.enabled = false;
+
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::SchedulerDisabled
+        );
+        assert!(
+            cron::list_runs(&config, &job_id, 10).unwrap().is_empty(),
+            "a disabled scheduler must not run jobs"
+        );
+
+        config.scheduler.enabled = true;
         assert_eq!(
             run_due_once(&config, None).await.unwrap(),
             RunDueOutcome::Completed

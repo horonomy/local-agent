@@ -547,6 +547,7 @@ cli-cron-paused = ⏸️  已暂停 cron 任务 {$id}
 cli-cron-resumed = ▶️  已恢复 cron 任务 {$id}
 cli-cron-run-due-done = ✅ 已运行所有到期的 cron 任务
 cli-cron-run-due-busy = ⏳ 另一个 cron run-due 正在运行，未执行任何任务
+cli-cron-run-due-disabled = 🚫 调度器已禁用（scheduler.enabled = false）；未运行任何任务
 cli-cron-expr = {"  "}表达式  : {$v}
 cli-cron-expr2 = {"  "}表达式: {$v}
 cli-cron-next = {"  "}下次  : {$v}
