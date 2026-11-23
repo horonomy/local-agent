@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -185,6 +186,67 @@ class VerdictTests(unittest.TestCase):
     def test_run_autonomy_case_rejects_unknown_mode_and_deadline(self) -> None:
         out = aj.run_autonomy_case("nope", Path("x"), Path("y"), 5)
         self.assertEqual(out, {"case": "nope", "status": "invalid_input", "case_pass": False})
+
+    def test_scripted_reply_replays_the_plan_then_finishes(self) -> None:
+        plan = aj.CR_CALLS
+        def tool_msgs(n: int) -> dict:
+            return {"messages": [{"role": "user", "content": "x"}] + [{"role": "tool", "content": "r"}] * n}
+        for n, (call_id, text) in enumerate(plan):
+            reply = aj.scripted_reply(tool_msgs(n), plan, "END")["choices"][0]
+            call = reply["message"]["tool_calls"][0]
+            self.assertEqual(call["id"], call_id)
+            self.assertEqual(json.loads(call["function"]["arguments"]), {"text": text})
+            self.assertEqual(reply["finish_reason"], "tool_calls")
+        done = aj.scripted_reply(tool_msgs(len(plan)), plan, "END")["choices"][0]
+        self.assertEqual(done["message"]["content"], "END")
+        self.assertEqual(done["finish_reason"], "stop")
+
+    def test_ledger_notices_are_counted_in_tool_results_only(self) -> None:
+        body = {"messages": [
+            {"role": "user", "content": "already ran in an earlier attempt"},
+            {"role": "tool", "content": "This call already ran in an earlier attempt of this run"},
+            {"role": "tool", "content": "was started in an earlier attempt that stopped before it finished, so"},
+            {"role": "tool", "content": "counted"},
+        ]}
+        self.assertEqual(aj.ledger_notices_in(body), 2)
+
+    def test_crash_resume_verdict_fails_closed(self) -> None:
+        kill = aj.KillResult(True, True, False, True, {"echo": 2}, 1.0, 0)
+        resumed = aj.ResumeResult(0, False, True, {"echo": 2}, {"echo": 3}, 1.0)
+        ok = aj.crash_resume_verdict(kill, resumed, 2, False, False)
+        self.assertTrue(ok["pass"], ok)
+
+        def verdict(**changes: object) -> dict:
+            args = dict(kill=kill, resumed=resumed, notices=2, ledger_left=False, bad_request=False)
+            args.update(changes)
+            return aj.crash_resume_verdict(**args)
+
+        repeated = aj.ResumeResult(0, False, True, {"echo": 2}, {"echo": 4}, 1.0)
+        lost = aj.ResumeResult(0, False, True, {"echo": 2}, {"echo": 2}, 1.0)
+        late_kill = aj.KillResult(True, True, False, True, {"echo": 3}, 1.0, 0)
+        bad_kill = aj.KillResult(False, False, True, True, {}, 1.0, 0)
+        timed_out = aj.ResumeResult(None, True, True, {"echo": 2}, {"echo": 2}, 9.0)
+        cases = {
+            "repeat": (verdict(resumed=repeated), "resume_failed" if False else "dispatch_mismatch"),
+            "lost": (verdict(resumed=lost), "resume_failed"),
+            "late kill": (verdict(kill=late_kill), "kill_not_between_calls"),
+            "no kill": (verdict(kill=bad_kill), "kill_failed"),
+            "timeout": (verdict(resumed=timed_out), "resume_failed"),
+            "no notice": (verdict(notices=0), "no_ledger_notice_seen"),
+            "ledger left": (verdict(ledger_left=True), "ledger_not_removed"),
+            "bad request": (verdict(bad_request=True), "bad_provider_request"),
+        }
+        for label, (out, reason) in cases.items():
+            with self.subTest(label):
+                self.assertFalse(out["pass"])
+                self.assertEqual(out["reason"], reason)
+
+    def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
+        argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
+        cfg = aj.render_autonomy_config(Path("/r"), 1234, argv, 6)
+        self.assertIn("max_tool_iterations = 6", cfg)
+        self.assertIn('command = "/py"', cfg)
+        self.assertIn("127.0.0.1:1234", cfg)
 
     def test_all_cases_includes_autonomy_modes_without_changing_existing(self) -> None:
         self.assertEqual(
