@@ -10,12 +10,16 @@ no binary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from typing import Any, Mapping, Sequence
 
@@ -304,6 +308,299 @@ def resume_verdict(
     return {"pass": True, "reason": "resumed", "exit_code": result.exit_code, "new": new}
 
 
+# --- crash_resume (HORO-2612) -------------------------------------------------
+
+CR_TOOL = "fixture__echo"
+CR_CALLS = (("gj_cr_a", "alpha"), ("gj_cr_b", "bravo"), ("gj_cr_c", "charlie"))
+CR_FINAL = "CRASH_RESUME_FINAL"
+# The name the counting fixture records for the planned tool.
+CR_TOOL_DISPATCH = "echo"
+CR_PROMPT = "Run the three synthetic echo steps in order, then finish."
+# Fragments of the notices the agent loop hands the model for a skipped call
+# (progress_ledger.rs ALREADY_EXECUTED_NOTICE / OUTCOME_UNKNOWN_NOTICE).
+LEDGER_NOTICE_FRAGMENTS = (
+    "already ran in an earlier attempt",
+    "started in an earlier attempt that stopped before it finished",
+)
+
+
+def scripted_reply(
+    body: Mapping[str, Any],
+    plan: Sequence[tuple[str, str]],
+    final: str,
+    tool: str = CR_TOOL,
+) -> dict[str, Any]:
+    """Next provider message: the Nth planned tool call after N tool results,
+    then `final`. Stateless, so a rerun with a fresh history replays the plan
+    and relies on the agent's ledger, not on the provider, to avoid repeats."""
+    messages = body.get("messages", [])
+    done = sum(
+        1 for m in messages if isinstance(m, dict) and m.get("role") == "tool"
+    )
+    if done < len(plan):
+        call_id, text = plan[done]
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": tool, "arguments": json.dumps({"text": text})},
+                }
+            ],
+        }
+        finish = "tool_calls"
+    else:
+        message = {"role": "assistant", "content": final}
+        finish = "stop"
+    return {
+        "id": "synthetic",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+    }
+
+
+def ledger_notices_in(body: Mapping[str, Any]) -> int:
+    """How many tool results in a provider request are ledger skip notices."""
+    count = 0
+    for m in body.get("messages", []):
+        if isinstance(m, dict) and m.get("role") == "tool":
+            content = m.get("content")
+            if isinstance(content, str) and any(
+                fragment in content for fragment in LEDGER_NOTICE_FRAGMENTS
+            ):
+                count += 1
+    return count
+
+
+@dataclass
+class ScriptedProvider:
+    """Loopback chat-completions server that replays a fixed tool-call plan."""
+
+    plan: Sequence[tuple[str, str]]
+    final: str
+    # Hold the reply once this many tool results are in, so a kill can land
+    # between two planned calls instead of racing past all of them.
+    slow_after_results: int | None = None
+    slow_seconds: float = 1.0
+    requests: int = 0
+    max_notices: int = 0
+    bad_request: bool = False
+    lock: Any = field(default_factory=threading.Lock)
+
+    def start(self) -> tuple[HTTPServer, threading.Thread]:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self) -> None:
+                super().setup()
+                self.connection.settimeout(2)
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                self._send(b'{"data":[]}', "application/json")
+
+            def do_POST(self) -> None:
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 <= size <= base.MAX_REQUEST_BYTES:
+                        raise ValueError
+                    body = json.loads(self.rfile.read(size))
+                    if not isinstance(body, dict) or not isinstance(
+                        body.get("messages"), list
+                    ):
+                        raise ValueError
+                    with owner.lock:
+                        owner.requests += 1
+                        owner.max_notices = max(owner.max_notices, ledger_notices_in(body))
+                    if owner.slow_after_results is not None and sum(
+                        1
+                        for m in body["messages"]
+                        if isinstance(m, dict) and m.get("role") == "tool"
+                    ) == owner.slow_after_results:
+                        time.sleep(owner.slow_seconds)
+                    payload, kind = base.response_bytes(
+                        scripted_reply(body, owner.plan, owner.final),
+                        bool(body.get("stream")),
+                    )
+                    self._send(payload, kind)
+                except (ValueError, TypeError, OSError, RecursionError):
+                    owner.bad_request = True
+                    self.close_connection = True
+
+            def _send(self, payload: bytes, content_type: str) -> None:
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except OSError:
+                    self.close_connection = True
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        thread.start()
+        return server, thread
+
+
+def render_autonomy_config(
+    root: Path, server_port: int, fixture_argv: Sequence[str], max_iterations: int
+) -> str:
+    quote = json.dumps
+    tools = [CR_TOOL]
+    return f"""schema_version = 3
+[providers.models.custom.fixture]
+uri = {quote(f"http://127.0.0.1:{server_port}/v1")}
+model = "golden"
+wire_api = "chat_completions"
+native_tools = true
+timeout_secs = 5
+[agents.golden]
+model_provider = "custom.fixture"
+risk_profile = "golden"
+runtime_profile = "golden"
+mcp_bundles = ["local_fixture"]
+[agents.golden.workspace]
+path = {quote(str(root / "workspace"))}
+[agents.golden.memory]
+backend = "none"
+[runtime_profiles.golden]
+agentic = true
+max_tool_iterations = {max_iterations}
+parallel_tools = false
+[risk_profiles.golden]
+level = "supervised"
+workspace_only = true
+allowed_tools = {quote(tools)}
+auto_approve = {quote(tools)}
+[mcp]
+enabled = true
+[[mcp.servers]]
+name = "fixture"
+transport = "stdio"
+command = {quote(fixture_argv[0])}
+args = {quote(list(fixture_argv[1:]))}
+tool_timeout_secs = 5
+[mcp_bundles.local_fixture]
+servers = ["fixture"]
+[reliability]
+provider_retries = 0
+"""
+
+
+def agent_argv(binary: Path, root: Path, ledger: Path) -> list[str]:
+    return [
+        str(binary),
+        "--config-dir",
+        str(root / "config"),
+        "agent",
+        "--agent",
+        "golden",
+        "--message",
+        CR_PROMPT,
+        "--progress-ledger",
+        str(ledger),
+    ]
+
+
+def crash_resume_verdict(
+    kill: KillResult,
+    resumed: ResumeResult,
+    notices: int,
+    ledger_left: bool,
+    bad_request: bool,
+) -> dict[str, Any]:
+    """Pass only when the first run was killed with exactly two of the three
+    planned calls dispatched, the rerun exited 0 and dispatched exactly one new
+    call (so the total is three: nothing repeated, nothing lost), the model was
+    shown a ledger notice and the successful rerun removed the ledger. A repeat
+    of either finished call would make the total four or more."""
+    if bad_request:
+        return {"pass": False, "reason": "bad_provider_request"}
+    killed = kill_verdict(kill, 2)
+    if not killed["pass"]:
+        return {"pass": False, "reason": "kill_failed", "detail": killed["reason"]}
+    if kill.counts.get(CR_TOOL_DISPATCH, 0) != 2:
+        return {"pass": False, "reason": "kill_not_between_calls", "observed": dict(kill.counts)}
+    resumed_ok = resume_verdict(resumed, min_new_dispatches=1)
+    if not resumed_ok["pass"]:
+        return {"pass": False, "reason": "resume_failed", "detail": resumed_ok["reason"]}
+    if dict(resumed.counts) != {CR_TOOL_DISPATCH: len(CR_CALLS)}:
+        return {"pass": False, "reason": "dispatch_mismatch", "observed": dict(resumed.counts)}
+    if notices < 1:
+        return {"pass": False, "reason": "no_ledger_notice_seen"}
+    if ledger_left:
+        return {"pass": False, "reason": "ledger_not_removed"}
+    return {"pass": True, "reason": "resumed_without_repeating"}
+
+
+def _log_tail(path: Path, limit: int = 600) -> str:
+    try:
+        return path.read_bytes()[-limit:].decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def run_crash_resume(binary: Path, fixture: Path, deadline: float) -> dict[str, Any]:
+    result: dict[str, Any] = {"case": "crash_resume", "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            ledger = root / "progress.ledger"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(root, server.server_port, argv, 6)
+            )
+            env = base.build_environment(root / "home")
+            command = agent_argv(binary, root, ledger)
+            kill = kill_after_nth_dispatch(
+                command, count_file, 2, deadline, env=env, cwd=root,
+                output=root / "run1.log",
+            )
+            resumed = resume(
+                command, count_file, deadline, env=env, cwd=root,
+                output=root / "run2.log",
+            )
+            verdict = crash_resume_verdict(
+                kill,
+                resumed,
+                provider.max_notices,
+                ledger.exists(),
+                provider.bad_request,
+            )
+            result = {
+                "case": "crash_resume",
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "killed_after": kill.counts,
+                "total_dispatches": resumed.counts,
+                "resume_exit": resumed.exit_code,
+            }
+            if not result["case_pass"]:
+                # Bounded diagnosis only; the run is synthetic and holds no secrets.
+                result["run_log_tails"] = {
+                    name: _log_tail(root / name) for name in ("run1.log", "run2.log")
+                }
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -311,6 +608,8 @@ def run_autonomy_case(
         return {"case": mode, "status": "invalid_input", "case_pass": False}
     if os.name != "posix":
         return {"case": mode, "status": "unsupported_platform", "case_pass": False}
+    if mode == "crash_resume":
+        return run_crash_resume(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 

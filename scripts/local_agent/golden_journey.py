@@ -33,7 +33,7 @@ GOVERNANCE_MODES = (
     "managed_unavailable",
 )
 # Autonomy journeys (HORO-2609) live in autonomy_journey.py.
-AUTONOMY_MODES: tuple[str, ...] = ()
+AUTONOMY_MODES: tuple[str, ...] = ("crash_resume",)
 ALL_CASES = MODES + GOVERNANCE_MODES + AUTONOMY_MODES
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
