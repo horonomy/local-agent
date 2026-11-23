@@ -1402,6 +1402,9 @@ pub struct AgentRunOverrides {
     /// killed run can resume without repeating completed side effects. `None`
     /// keeps the run stateless.
     pub progress_ledger_path: Option<PathBuf>,
+    /// Leave the ledger in place when the run succeeds. The caller then owns
+    /// its removal (the scheduler removes it only after the run is recorded).
+    pub keep_progress_ledger: bool,
     /// A root execution-tree budget shared by several `run` calls that make up
     /// one logical job (scheduler retries). When `Some`, the run spends from it
     /// instead of opening its own, so retries cannot multiply the cap.
@@ -1530,8 +1533,70 @@ fn project_cli_terminal_completion_error(error: anyhow::Error) -> anyhow::Error 
     anyhow::Error::msg(user_message)
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+/// Run one agent turn. A thin wrapper that owns the progress ledger and boxes
+/// the (very large) turn future, so the ledger code adds nothing to its stack
+/// frame: a debug build of the cron tests overflows its stack otherwise.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
+    config: Config,
+    agent_alias: &str,
+    message: Option<String>,
+    provider_override: Option<String>,
+    model_override: Option<String>,
+    temperature: Option<f64>,
+    peripheral_overrides: Vec<String>,
+    interactive: bool,
+    session_state_file: Option<PathBuf>,
+    allowed_tools: Option<Vec<String>>,
+    origin: TurnOrigin,
+    overrides: AgentRunOverrides,
+) -> Result<String> {
+    let keep_progress_ledger = overrides.keep_progress_ledger;
+    let progress_ledger = match (
+        overrides.progress_ledger_path.as_deref(),
+        message.as_deref(),
+    ) {
+        (Some(path), Some(prompt)) if !interactive => Some(Arc::new(
+            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
+        )),
+        (Some(_), _) => {
+            anyhow::bail!(
+                "a progress ledger needs a single-shot --message run, not an interactive one"
+            )
+        }
+        (None, _) => None,
+    };
+    let turn = Box::pin(run_turn(
+        config,
+        agent_alias,
+        message,
+        provider_override,
+        model_override,
+        temperature,
+        peripheral_overrides,
+        interactive,
+        session_state_file,
+        allowed_tools,
+        origin,
+        overrides,
+    ));
+    // `None` shadows any enclosing run's ledger: a nested run never shares it.
+    let result = crate::agent::progress_ledger::ProgressLedger::scope(
+        progress_ledger.clone(),
+        turn,
+    )
+    .await;
+    if let Some(ledger) = progress_ledger
+        && result.is_ok()
+        && !keep_progress_ledger
+    {
+        ledger.finish();
+    }
+    result
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn run_turn(
     mut config: Config,
     agent_alias: &str,
     message: Option<String>,
@@ -1547,20 +1612,6 @@ pub async fn run(
 ) -> Result<String> {
     use ::zeroclaw_log::Instrument;
     let execution_tree_budget_override = overrides.execution_tree_budget.clone();
-    let progress_ledger = match (
-        overrides.progress_ledger_path.as_deref(),
-        message.as_deref(),
-    ) {
-        (Some(path), Some(prompt)) if !interactive => Some(Arc::new(
-            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
-        )),
-        (Some(_), _) => {
-            anyhow::bail!(
-                "a progress ledger needs a single-shot --message run, not an interactive one"
-            )
-        }
-        (None, _) => None,
-    };
     let execution_admission = if let Some(admission) = overrides.execution_admission.take() {
         Some(admission)
     } else if let Some(capability) = overrides.execution_capability.as_ref() {
@@ -3436,24 +3487,10 @@ pub async fn run(
 
         Ok(final_output)
     };
-    let body = __zc_body
+    __zc_body
         .instrument(__zc_scope_span)
-        .instrument(__zc_attribution_span);
-    match progress_ledger {
-        // Shadow any enclosing run's ledger: a nested run never shares it.
-        None => crate::agent::progress_ledger::ProgressLedger::scope(None, body).await,
-        Some(ledger) => {
-            let result = crate::agent::progress_ledger::ProgressLedger::scope(
-                Some(Arc::clone(&ledger)),
-                body,
-            )
-            .await;
-            if result.is_ok() {
-                ledger.finish();
-            }
-            result
-        }
-    }
+        .instrument(__zc_attribution_span)
+        .await
 }
 
 /// Process a single message through the full agent (with tools, peripherals, memory).

@@ -902,8 +902,35 @@ async fn execute_job_with_retry(
         approved,
         execution_admission,
         Duration::from_secs(AGENT_JOB_TIMEOUT_SECS),
+        None,
     ))
     .await
+}
+
+/// Where a scheduled agent job keeps its digest-only progress ledger: one file
+/// per job and due slot (`next_run`), so a runner that died mid-job resumes the
+/// same slot without repeating a finished side effect, and the next slot starts
+/// clean.
+fn scheduled_resume_ledger_path(config: &Config, job: &CronJob) -> Option<std::path::PathBuf> {
+    matches!(job.job_type, JobType::Agent).then(|| {
+        // The id becomes part of a file name, so keep it to safe characters.
+        let id: String = job
+            .id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        config
+            .data_dir
+            .join("cron")
+            .join("resume")
+            .join(format!("{id}-{}.ledger", job.next_run.timestamp()))
+    })
 }
 
 /// `agent_timeout` bounds all attempts of one agent job together, so retries
@@ -918,6 +945,7 @@ async fn execute_job_with_retry_within(
     approved: bool,
     execution_admission: Option<AgentExecutionAdmission>,
     agent_timeout: Duration,
+    resume_ledger: Option<std::path::PathBuf>,
 ) -> (bool, String) {
     if let Some(admission) = execution_admission.as_ref()
         && let Err(error) = admission.revalidate()
@@ -985,6 +1013,7 @@ async fn execute_job_with_retry_within(
                         job,
                         execution_admission.clone(),
                         tree_budget.clone(),
+                        resume_ledger.clone(),
                     ))
                     .await;
                     (outcome.success, outcome.output, outcome.retryable)
@@ -1161,7 +1190,8 @@ async fn execute_and_persist_job(
 
     let started_at = Utc::now();
     let span = zeroclaw_log::attribution_span!(job);
-    let (success, output) = Box::pin(execute_job_with_retry(
+    let resume_ledger = scheduled_resume_ledger_path(&effective_config, job);
+    let (success, output) = Box::pin(execute_job_with_retry_within(
         &effective_config,
         security,
         agent_alias,
@@ -1169,11 +1199,13 @@ async fn execute_and_persist_job(
         None,
         false,
         execution_admission.clone(),
+        Duration::from_secs(AGENT_JOB_TIMEOUT_SECS),
+        resume_ledger.clone(),
     ))
     .instrument(span)
     .await;
     let finished_at = Utc::now();
-    let success = Box::pin(persist_job_result(
+    let (success, durable) = Box::pin(persist_job_result_durable(
         &effective_config,
         job,
         agent_alias,
@@ -1183,6 +1215,23 @@ async fn execute_and_persist_job(
         finished_at,
     ))
     .await;
+    // Only a durably recorded run settles the slot. If recording failed,
+    // `next_run` is unchanged and the slot runs again, so the ledger must
+    // still be there to stop it repeating a finished side effect. A crash
+    // before this point leaves the file for the next run-due to resume from.
+    if durable && let Some(path) = resume_ledger {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => ::zeroclaw_log::record!(
+                WARN,
+                ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
+                    .with_outcome(::zeroclaw_log::EventOutcome::Unknown)
+                    .with_attrs(::serde_json::json!({"job_id": job.id, "error": error.to_string()})),
+                "Cron job: failed to remove the resume ledger of a settled slot"
+            ),
+        }
+    }
 
     // Release the in-flight lock claimed during selection (`claim_due_jobs`) now
     // that the run (and its reschedule/disable/delete in `persist_job_result`) is
@@ -1267,6 +1316,7 @@ async fn run_agent_job(
         job,
         execution_admission,
         None,
+        None,
     )
     .await;
     (outcome.success, outcome.output)
@@ -1279,6 +1329,7 @@ async fn run_agent_job_inner(
     job: &CronJob,
     execution_admission: Option<AgentExecutionAdmission>,
     execution_tree_budget: Option<ExecutionTreeBudget>,
+    progress_ledger_path: Option<std::path::PathBuf>,
 ) -> AgentJobOutcome {
     if !security.can_act() {
         return AgentJobOutcome::blocked("blocked by security policy: autonomy is read-only");
@@ -1343,6 +1394,11 @@ async fn run_agent_job_inner(
         // are a separate surface driven by the SOP maintenance tick.
         sop_step_scope: None,
         execution_tree_budget,
+        // The scheduler removes the ledger itself, only once the slot's result
+        // is durably recorded; `run` deleting it on Ok would leave a window in
+        // which a crash repeats the job's side effects.
+        keep_progress_ledger: progress_ledger_path.is_some(),
+        progress_ledger_path,
         ..crate::agent::loop_::AgentRunOverrides::default()
     };
     let run_result = match job.session_target {
@@ -1431,6 +1487,7 @@ async fn run_agent_job_inner(
     }
 }
 
+#[cfg(test)]
 async fn persist_job_result(
     config: &Config,
     job: &CronJob,
@@ -1440,6 +1497,32 @@ async fn persist_job_result(
     started_at: DateTime<Utc>,
     finished_at: DateTime<Utc>,
 ) -> bool {
+    persist_job_result_durable(
+        config,
+        job,
+        executing_agent,
+        success,
+        output,
+        started_at,
+        finished_at,
+    )
+    .await
+    .0
+}
+
+/// Like [`persist_job_result`], also reporting whether the run's state was
+/// durably recorded. Only then is the slot settled: until it is, `next_run` is
+/// unchanged and the same slot will run again.
+async fn persist_job_result_durable(
+    config: &Config,
+    job: &CronJob,
+    executing_agent: &str,
+    success: bool,
+    output: &str,
+    started_at: DateTime<Utc>,
+    finished_at: DateTime<Utc>,
+) -> (bool, bool) {
+    let mut durable = true;
     let duration_ms = (finished_at - started_at).num_milliseconds();
     let outcome = deliver_and_classify_run_result(
         config,
@@ -1491,6 +1574,7 @@ async fn persist_job_result(
         duration_ms,
         action,
     ) {
+        durable = false;
         ::zeroclaw_log::record!(
             WARN,
             ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
@@ -1519,6 +1603,8 @@ async fn persist_job_result(
                         .with_attrs(::serde_json::json!({"disable_err": disable_err.to_string()})),
                     "Failed to disable one-shot cron job after history persistence failure: "
                 );
+            } else {
+                durable = true;
             }
         } else {
             // For recurring jobs and non-delete one-shots, keep the scheduler
@@ -1538,11 +1624,13 @@ async fn persist_job_result(
                         .with_attrs(::serde_json::json!({"state_err": state_err.to_string()})),
                     "Failed to update cron job state after history persistence failure: "
                 );
+            } else {
+                durable = true;
             }
         }
     }
 
-    outcome.success
+    (outcome.success, durable)
 }
 
 fn is_one_shot_auto_delete(job: &CronJob) -> bool {
@@ -1974,6 +2062,40 @@ mod tests {
             last_status: None,
             last_output: None,
         }
+    }
+
+    #[tokio::test]
+    async fn scheduled_resume_ledger_is_per_job_and_due_slot_and_agent_only() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let mut job = test_job("echo hi");
+        assert!(
+            scheduled_resume_ledger_path(&config, &job).is_none(),
+            "shell jobs have no ledger"
+        );
+
+        job.job_type = JobType::Agent;
+        let first = scheduled_resume_ledger_path(&config, &job).expect("agent job has a ledger");
+        assert_eq!(
+            first,
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            "the same slot always maps to the same ledger"
+        );
+        assert!(first.starts_with(config.data_dir.join("cron").join("resume")));
+
+        job.next_run += chrono::Duration::minutes(1);
+        assert_ne!(
+            first,
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            "the next slot starts clean"
+        );
+
+        let mut other = job.clone();
+        other.id = "another-job".into();
+        assert_ne!(
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            scheduled_resume_ledger_path(&config, &other).unwrap()
+        );
     }
 
     #[test]
@@ -3297,6 +3419,47 @@ mod tests {
         assert_eq!(runs.len(), 1);
         let updated = cron::get_job(&config, &job.id).unwrap();
         assert_eq!(updated.last_status.as_deref(), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn a_durably_recorded_run_reports_its_slot_as_settled() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let job = cron::add_job(&config, "test-agent", "*/5 * * * *", "echo ok").unwrap();
+        let started = Utc::now();
+
+        let (success, durable) = persist_job_result_durable(
+            &config,
+            &job,
+            &job.agent_alias,
+            true,
+            "ok",
+            started,
+            started + ChronoDuration::milliseconds(10),
+        )
+        .await;
+
+        assert!(success);
+        assert!(durable, "a recorded run must report its slot as settled");
+        assert_eq!(cron::list_runs(&config, &job.id, 10).unwrap().len(), 1);
+        let updated = cron::get_job(&config, &job.id).unwrap();
+        assert_eq!(updated.last_status.as_deref(), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn the_resume_ledger_file_name_cannot_escape_its_directory() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let mut job = test_job("echo hi");
+        job.job_type = JobType::Agent;
+        job.id = "../../etc/evil id".into();
+
+        let path = scheduled_resume_ledger_path(&config, &job).unwrap();
+        assert_eq!(
+            path.parent().unwrap(),
+            config.data_dir.join("cron").join("resume")
+        );
+        assert!(!path.to_string_lossy().contains(".."));
     }
 
     #[tokio::test]
@@ -4935,6 +5098,7 @@ mod tests {
             false,
             None,
             Duration::from_millis(400),
+            None,
         ))
         .await;
 
