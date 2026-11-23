@@ -621,6 +621,34 @@ def run_due_argv(binary: Path, root: Path) -> list[str]:
     return [str(binary), "--config-dir", str(root / "config"), "cron", "run-due"]
 
 
+def add_due_job(
+    binary: Path, root: Path, env: Mapping[str, str], due: datetime
+) -> tuple[bool, str]:
+    """Create the due agent job; (False, detail) on failure or a hung CLI."""
+    try:
+        added = subprocess.run(
+            cron_add_argv(binary, root, due), env=dict(env), cwd=root,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=ADD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "cron add-at timed out"
+    if added.returncode != 0:
+        return False, added.stderr[-300:].decode("utf-8", "replace")
+    return True, ""
+
+
+def sample_tree_while_alive(
+    process: subprocess.Popen[bytes], inspect: Any
+) -> tuple[bool, dict[str, list[str]]]:
+    """Inspect the process tree once and report whether the sample counts: it
+    only does if the root was still alive both before and after the inspection,
+    since a tree that exited meanwhile reads as a clean one."""
+    if process.poll() is not None:
+        return False, {}
+    listeners = inspect(process.pid)
+    return process.poll() is None, dict(listeners)
+
+
 def resume_ledgers(root: Path) -> list[Path]:
     """Scheduled-job resume ledgers still on disk under `root`."""
     return sorted(root.glob("**/cron/resume/*.ledger"))
@@ -646,15 +674,9 @@ def run_scheduled_crash_resume(
             )
             env = base.build_environment(root / "home")
             due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
-            added = subprocess.run(
-                cron_add_argv(binary, root, due), env=env, cwd=root,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=ADD_TIMEOUT,
-            )
-            if added.returncode != 0:
-                result.update(
-                    status="setup_failed",
-                    detail=added.stderr[-300:].decode("utf-8", "replace"),
-                )
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
                 return result
             # The job is only picked up once its slot has arrived.
             while datetime.now(timezone.utc) < due + timedelta(seconds=1):
@@ -674,7 +696,7 @@ def run_scheduled_crash_resume(
                 bool(resume_ledgers(root)), provider.bad_request,
             )
             if verdict["pass"] and ledger_after_kill != 1:
-                verdict = {"pass": False, "reason": "no_ledger_left_by_killed_runner",
+                verdict = {"pass": False, "reason": "ledger_count_after_kill_not_one",
                            "ledgers": ledger_after_kill}
             result = {
                 "case": case,
@@ -706,6 +728,7 @@ def scheduled_due_verdict(
     *,
     control_seen: bool,
     sampled: bool,
+    ledger_seen_mid_run: bool,
     listeners: Mapping[str, Sequence[str]],
     exit_code: int | None,
     timed_out: bool,
@@ -726,6 +749,8 @@ def scheduled_due_verdict(
         return {"pass": False, "reason": "tree_not_sampled_mid_run"}
     if listeners:
         return {"pass": False, "reason": "listener_found", "listeners": dict(listeners)}
+    if not ledger_seen_mid_run:
+        return {"pass": False, "reason": "no_ledger_during_run"}
     if timed_out or exit_code is None:
         return {"pass": False, "reason": "run_due_timed_out"}
     if exit_code != 0:
@@ -759,15 +784,9 @@ def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str,
             )
             env = base.build_environment(root / "home")
             due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
-            added = subprocess.run(
-                cron_add_argv(binary, root, due), env=env, cwd=root,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=ADD_TIMEOUT,
-            )
-            if added.returncode != 0:
-                result.update(
-                    status="setup_failed",
-                    detail=added.stderr[-300:].decode("utf-8", "replace"),
-                )
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
                 return result
             while datetime.now(timezone.utc) < due + timedelta(seconds=1):
                 time.sleep(0.1)
@@ -775,6 +794,7 @@ def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str,
             start = time.monotonic()
             process = _spawn(run_due_argv(binary, root), env, root, root / "run.log")
             sampled, listeners, timed_out = False, {}, False
+            ledger_seen_mid_run = False
             try:
                 while process.poll() is None:
                     if time.monotonic() - start >= deadline:
@@ -783,14 +803,17 @@ def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str,
                     if not sampled and len(read_dispatches(count_file)) >= 2:
                         # The provider holds its next reply, so the tree is
                         # alive and mid-job while it is inspected.
-                        listeners = listener_probe.inspect_tree(process.pid)
-                        sampled = True
+                        ledger_seen_mid_run = bool(resume_ledgers(root))
+                        sampled, listeners = sample_tree_while_alive(
+                            process, listener_probe.inspect_tree
+                        )
                     time.sleep(POLL_INTERVAL)
             finally:
                 _, clean = _sigkill_group(process)
             verdict = scheduled_due_verdict(
                 control_seen=control_seen,
                 sampled=sampled,
+                ledger_seen_mid_run=ledger_seen_mid_run,
                 listeners=listeners,
                 exit_code=None if timed_out else process.returncode,
                 timed_out=timed_out,
