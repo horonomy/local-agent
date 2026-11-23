@@ -1189,6 +1189,11 @@ Examples:
         #[arg(long)]
         session_state_file: Option<PathBuf>,
 
+        /// With --message: keep a digest-only progress ledger here so a killed
+        /// run can be rerun with the same prompt and not repeat completed calls
+        #[arg(long, requires = "message")]
+        progress_ledger: Option<PathBuf>,
+
         /// Model provider to use (openrouter, anthropic, openai, openai-codex)
         #[arg(short = 'p', long = "model-provider", alias = "provider")]
         model_provider: Option<String>,
@@ -10320,6 +10325,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
             agent: agent_alias,
             message,
             session_state_file,
+            progress_ledger,
             model_provider,
             model,
             temperature,
@@ -10383,6 +10389,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     execution_capability: standalone_authority
                         .as_ref()
                         .map(|authority| authority.execution_capability()),
+                    progress_ledger_path: progress_ledger,
                     ..Default::default()
                 },
             ))

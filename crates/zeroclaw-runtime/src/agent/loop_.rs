@@ -1398,6 +1398,10 @@ pub fn apply_text_tool_prompt_policy(
 
 #[derive(Default)]
 pub struct AgentRunOverrides {
+    /// Where to keep the digest-only progress ledger of a single-shot run, so a
+    /// killed run can resume without repeating completed side effects. `None`
+    /// keeps the run stateless.
+    pub progress_ledger_path: Option<PathBuf>,
     /// A root execution-tree budget shared by several `run` calls that make up
     /// one logical job (scheduler retries). When `Some`, the run spends from it
     /// instead of opening its own, so retries cannot multiply the cap.
@@ -1543,6 +1547,20 @@ pub async fn run(
 ) -> Result<String> {
     use ::zeroclaw_log::Instrument;
     let execution_tree_budget_override = overrides.execution_tree_budget.clone();
+    let progress_ledger = match (
+        overrides.progress_ledger_path.as_deref(),
+        message.as_deref(),
+    ) {
+        (Some(path), Some(prompt)) if !interactive => Some(Arc::new(
+            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
+        )),
+        (Some(_), _) => {
+            anyhow::bail!(
+                "a progress ledger needs a single-shot --message run, not an interactive one"
+            )
+        }
+        (None, _) => None,
+    };
     let execution_admission = if let Some(admission) = overrides.execution_admission.take() {
         Some(admission)
     } else if let Some(capability) = overrides.execution_capability.as_ref() {
@@ -3418,10 +3436,21 @@ pub async fn run(
 
         Ok(final_output)
     };
-    __zc_body
+    let body = __zc_body
         .instrument(__zc_scope_span)
-        .instrument(__zc_attribution_span)
-        .await
+        .instrument(__zc_attribution_span);
+    match progress_ledger {
+        None => body.await,
+        Some(ledger) => {
+            let result =
+                crate::agent::progress_ledger::ProgressLedger::scope(Arc::clone(&ledger), body)
+                    .await;
+            if result.is_ok() {
+                ledger.finish();
+            }
+            result
+        }
+    }
 }
 
 /// Process a single message through the full agent (with tools, peripherals, memory).

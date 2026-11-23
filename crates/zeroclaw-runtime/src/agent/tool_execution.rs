@@ -376,6 +376,49 @@ async fn execute_one_tool_with_provenance(
         });
     }
 
+    // Resume support, after the policy gate so a denied call stays denied: a
+    // call that already completed, or started and never finished, in an earlier
+    // attempt of this run is not executed again. A ledger that cannot record
+    // the start fails closed rather than risk an unrecorded side effect.
+    let ledger_call = match crate::agent::progress_ledger::ProgressLedger::current() {
+        None => None,
+        Some(ledger) => match ledger.begin(call_name, &call_arguments) {
+            Ok(crate::agent::progress_ledger::LedgerDecision::Execute(handle)) => {
+                Some((ledger, handle))
+            }
+            Ok(decision) => {
+                let (message, success) = match decision {
+                    crate::agent::progress_ledger::LedgerDecision::AlreadyExecuted => {
+                        (crate::agent::progress_ledger::ALREADY_EXECUTED_NOTICE, true)
+                    }
+                    _ => (crate::agent::progress_ledger::OUTCOME_UNKNOWN_NOTICE, false),
+                };
+                return Ok(ledger_skip_outcome(
+                    message,
+                    success,
+                    call_name,
+                    tool_call_id_owned,
+                    full_args,
+                    meta,
+                    observer,
+                    start.elapsed(),
+                ));
+            }
+            Err(_) => {
+                return Ok(ledger_skip_outcome(
+                    "The progress ledger could not record this call, so it was not run.",
+                    false,
+                    call_name,
+                    tool_call_id_owned,
+                    full_args,
+                    meta,
+                    observer,
+                    start.elapsed(),
+                ));
+            }
+        },
+    };
+
     use ::zeroclaw_log::Instrument;
     let tool_span = ::zeroclaw_log::info_span!(
         target: "zeroclaw_log_internal_scope",
@@ -633,10 +676,54 @@ async fn execute_one_tool_with_provenance(
         let _ = tx.send(plan_event).await;
     }
 
+    if let (Some((ledger, handle)), Ok(out)) = (&ledger_call, &outcome) {
+        // Best effort: a failed write leaves the call "unfinished", which on
+        // resume means "not run again", the safe side.
+        let _ = ledger.complete(handle, &out.output);
+    }
+
     outcome.map(|outcome| CompletedToolExecution {
         outcome,
         executed_tool_name: Some(tool.name().to_owned()),
     })
+}
+
+/// The result handed to the model for a call the progress ledger skipped.
+#[allow(clippy::too_many_arguments)]
+fn ledger_skip_outcome(
+    message: &str,
+    success: bool,
+    call_name: &str,
+    tool_call_id: Option<String>,
+    full_args: String,
+    meta: &TurnMeta<'_>,
+    observer: &dyn Observer,
+    duration: std::time::Duration,
+) -> CompletedToolExecution {
+    observer.record_event(&ObserverEvent::ToolCall {
+        tool: call_name.to_string(),
+        tool_call_id,
+        duration,
+        success,
+        arguments: Some(full_args),
+        result: Some(message.to_string()),
+        channel: Some(meta.channel_name.to_string()),
+        agent_alias: meta.agent_alias.map(|s| s.to_string()),
+        parent_agent_alias: meta.parent_agent_alias.map(|s| s.to_string()),
+        turn_id: Some(meta.turn_id.to_string()),
+    });
+    CompletedToolExecution {
+        executed_tool_name: None,
+        outcome: ToolExecutionOutcome {
+            output: message.to_string(),
+            success,
+            error_reason: (!success).then(|| message.to_string()),
+            duration,
+            receipt: None,
+            output_data: None,
+            attachments: Vec::new(),
+        },
+    }
 }
 
 // ── Parallel / sequential decision ───────────────────────────────────────
@@ -3095,6 +3182,156 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    /// A tool that counts how many times it really ran.
+    struct LedgerCountingTool {
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl zeroclaw_api::attribution::Attributable for LedgerCountingTool {
+        fn role(&self) -> zeroclaw_api::attribution::Role {
+            zeroclaw_api::attribution::Role::System
+        }
+        fn alias(&self) -> &str {
+            "test-counting-tool"
+        }
+    }
+
+    #[async_trait]
+    impl Tool for LedgerCountingTool {
+        fn name(&self) -> &str {
+            "counting_tool"
+        }
+
+        fn description(&self) -> &str {
+            "Counts its real executions, for progress-ledger tests"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {}, "required": []})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+        ) -> anyhow::Result<crate::tools::ToolResult> {
+            self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::tools::ToolResult {
+                success: true,
+                output: "counted".into(),
+                error: None,
+            })
+        }
+    }
+
+    async fn run_counting_call(
+        tools: &[Box<dyn Tool>],
+        ledger: Option<Arc<crate::agent::progress_ledger::ProgressLedger>>,
+        arguments: serde_json::Value,
+    ) -> ToolExecutionOutcome {
+        let meta = test_turn_meta();
+        let call = execute_one_tool(
+            "counting_tool",
+            arguments,
+            None,
+            ToolDispatchContext {
+                policy: crate::security::policy_gate::test_permit_all(),
+                tools_registry: tools,
+                activated_tools: None,
+                excluded_tools: &[],
+                model_switch_callback: None,
+            },
+            &meta,
+            &NoopObserver,
+            None,
+            None,
+            None,
+        );
+        let outcome = match ledger {
+            Some(ledger) => {
+                crate::agent::progress_ledger::ProgressLedger::scope(ledger, call).await
+            }
+            None => call.await,
+        };
+        outcome.expect("counting tool should return an outcome")
+    }
+
+    #[tokio::test]
+    async fn a_resumed_run_does_not_repeat_a_completed_side_effect() {
+        use crate::agent::progress_ledger::{ALREADY_EXECUTED_NOTICE, ProgressLedger};
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.ledger");
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(LedgerCountingTool { runs: runs.clone() })];
+
+        // First attempt: the call runs once and is recorded as completed.
+        let first = Arc::new(ProgressLedger::open(&path, "the prompt").unwrap());
+        let ran = run_counting_call(&tools, Some(first), serde_json::json!({"n": 1})).await;
+        assert!(ran.success);
+        assert_eq!(ran.output, "counted");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // The run died; a rerun of the same prompt resumes from the ledger.
+        let resumed = Arc::new(ProgressLedger::open(&path, "the prompt").unwrap());
+        let skipped =
+            run_counting_call(&tools, Some(resumed.clone()), serde_json::json!({"n": 1})).await;
+        assert!(skipped.success);
+        assert_eq!(skipped.output, ALREADY_EXECUTED_NOTICE);
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "a completed call must not run a second time"
+        );
+
+        // A call the first attempt never made still runs.
+        let fresh = run_counting_call(&tools, Some(resumed), serde_json::json!({"n": 2})).await;
+        assert_eq!(fresh.output, "counted");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        // Without a ledger nothing changes.
+        let plain = run_counting_call(&tools, None, serde_json::json!({"n": 1})).await;
+        assert_eq!(plain.output, "counted");
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_started_but_never_finished_is_not_run_again() {
+        use crate::agent::progress_ledger::{
+            LedgerDecision, OUTCOME_UNKNOWN_NOTICE, ProgressLedger,
+        };
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.ledger");
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(LedgerCountingTool { runs: runs.clone() })];
+
+        // The earlier attempt recorded the start and died before completing.
+        let first = ProgressLedger::open(&path, "the prompt").unwrap();
+        assert!(matches!(
+            first
+                .begin("counting_tool", &serde_json::json!({"n": 1}))
+                .unwrap(),
+            LedgerDecision::Execute(_)
+        ));
+        drop(first);
+
+        let resumed = Arc::new(ProgressLedger::open(&path, "the prompt").unwrap());
+        let skipped = run_counting_call(&tools, Some(resumed), serde_json::json!({"n": 1})).await;
+        assert!(
+            !skipped.success,
+            "the model must see that the effect is unknown"
+        );
+        assert_eq!(skipped.output, OUTCOME_UNKNOWN_NOTICE);
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "an unfinished call is never re-run"
+        );
     }
 }
 
