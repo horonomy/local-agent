@@ -334,6 +334,29 @@ class VerdictTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("timed out", detail)
 
+    def test_concurrent_once_verdict_fails_closed(self) -> None:
+        done, busy = aj.RUN_DUE_DONE_TEXT, aj.RUN_DUE_BUSY_TEXT
+        good = dict(
+            exit_codes=[0, 0], outputs=[f"x {done}", f"y {busy}"], group_clean=True,
+            counts={"echo": 3}, ledger_left=False, bad_request=False,
+        )
+        self.assertTrue(aj.concurrent_once_verdict(**good)["pass"])
+        cases = {
+            "both ran": ({"outputs": [done, done], "counts": {"echo": 6}}, "not_one_runner_and_one_refusal"),
+            "both refused": ({"outputs": [busy, busy], "counts": {}}, "not_one_runner_and_one_refusal"),
+            "double dispatch": ({"counts": {"echo": 6}}, "dispatch_mismatch"),
+            "bad exit": ({"exit_codes": [0, 1]}, "unexpected_exit"),
+            "timeout": ({"exit_codes": [None, 0]}, "unexpected_exit"),
+            "dirty group": ({"group_clean": False}, "group_not_clean"),
+            "ledger left": ({"ledger_left": True}, "ledger_not_removed"),
+            "bad request": ({"bad_request": True}, "bad_provider_request"),
+        }
+        for label, (change, reason) in cases.items():
+            with self.subTest(label):
+                out = aj.concurrent_once_verdict(**{**good, **change})
+                self.assertFalse(out["pass"])
+                self.assertEqual(out["reason"], reason)
+
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
         cfg = aj.render_autonomy_config(Path("/r"), 1234, argv, 6)
