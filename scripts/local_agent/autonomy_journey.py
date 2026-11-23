@@ -61,6 +61,8 @@ def read_dispatches(count_file: Path) -> list[tuple[str, str]]:
     records = []
     for line in data.decode("utf-8", "replace").split("\n")[:-1]:
         name, _, call_id = line.partition("\t")
+        if not name:
+            continue  # an unnamed record is not an observed dispatch
         records.append((name, call_id))
     return records
 
@@ -82,12 +84,13 @@ def read_counts_by_call_id(count_file: Path) -> dict[str, int]:
 
 @dataclass(frozen=True)
 class KillResult:
-    observed: bool  # the Nth dispatch was recorded before the deadline
+    observed: bool  # baseline + nth NEW dispatches were recorded before the deadline
     killed: bool  # SIGKILL was delivered to the group
     exited_early: bool  # the child ended before the Nth dispatch
     group_clean: bool  # no live member of the group remains
     counts: dict[str, int]
     elapsed: float
+    baseline: int = 0  # records already in the count file before spawn
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,9 @@ def _spawn(
 def _sigkill_group(process: subprocess.Popen[bytes]) -> tuple[bool, bool]:
     """SIGKILL the group, reap the leader with a bound; return (sent, clean)."""
     sent = False
+    # Theoretical pid reuse after the leader is reaped is accepted: the group id
+    # equals the leader pid and members keep the group alive, so reuse needs an
+    # empty group first, which is the state being confirmed.
     try:
         os.killpg(process.pid, 9)
         sent = True
@@ -158,23 +164,32 @@ def kill_after_nth_dispatch(
     output: Path | None = None,
 ) -> KillResult:
     """Start `argv` in its own group, SIGKILL the group once `nth` dispatches
-    are recorded, and confirm the group is empty. Never waits past `deadline`
-    (plus bounded cleanup)."""
+    NEW records (beyond those already in `count_file`) are seen, and confirm the
+    group is empty. Never waits past `deadline` (plus bounded cleanup).
+
+    The count file is baselined before spawn, so a stale or pre-seeded file
+    cannot satisfy the wait; `resume` deliberately reuses the same file.
+
+    Precision: the kill is poll-driven (20 ms) and checks `>= nth`, so
+    dispatches landing within one poll can overshoot. The record is written
+    before the tool executes, so the kill may land mid-call."""
     if os.name != "posix":
         raise NotImplementedError("owned process groups require POSIX")
     if nth < 1 or not _valid_deadline(deadline):
         return KillResult(False, False, False, True, {}, 0.0)
+    baseline = len(read_dispatches(count_file))
+    target = baseline + nth
     start = time.monotonic()
     process = _spawn(argv, env, cwd, output)
     observed = exited_early = False
     try:
         while time.monotonic() - start < deadline:
-            if len(read_dispatches(count_file)) >= nth:
+            if len(read_dispatches(count_file)) >= target:
                 observed = True
                 break
             if process.poll() is not None:
                 # Re-read once: the final dispatch may land just before exit.
-                observed = len(read_dispatches(count_file)) >= nth
+                observed = len(read_dispatches(count_file)) >= target
                 exited_early = not observed
                 break
             time.sleep(POLL_INTERVAL)
@@ -187,6 +202,7 @@ def kill_after_nth_dispatch(
         clean,
         read_counts(count_file),
         time.monotonic() - start,
+        baseline,
     )
 
 
@@ -249,25 +265,43 @@ def call_count_verdict(
 
 
 def kill_verdict(result: KillResult, nth: int) -> dict[str, Any]:
+    """Pass only if `nth` NEW dispatches were observed and the group was killed
+    and is empty. Poll-driven: the count may exceed `nth` by dispatches landing
+    within one 20 ms poll, and the Nth record precedes tool execution, so the
+    kill may land mid-call; callers must not assume the Nth call completed."""
     if not result.observed:
         return {"pass": False, "reason": "dispatch_not_observed"}
     if not result.killed:
         return {"pass": False, "reason": "kill_not_delivered"}
     if not result.group_clean:
         return {"pass": False, "reason": "group_not_clean"}
-    if sum(result.counts.values()) < nth:
+    if sum(result.counts.values()) - result.baseline < nth:
         return {"pass": False, "reason": "count_below_nth"}
     return {"pass": True, "reason": "killed_at_dispatch"}
 
 
-def resume_verdict(result: ResumeResult) -> dict[str, Any]:
+def resume_verdict(
+    result: ResumeResult,
+    *,
+    expect_exit: int = 0,
+    min_new_dispatches: int = 1,
+) -> dict[str, Any]:
+    """Fail closed: needs no timeout, `expect_exit`, a clean group, preserved
+    state and at least `min_new_dispatches` new dispatches. Pass
+    `min_new_dispatches=0` only for a case where the resumed run is expected to
+    replay everything from a ledger and dispatch nothing new."""
     if result.timed_out or result.exit_code is None:
         return {"pass": False, "reason": "resume_timed_out"}
+    if result.exit_code != expect_exit:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": result.exit_code}
     if not result.group_clean:
         return {"pass": False, "reason": "group_not_clean"}
     if sum(result.preserved.values()) == 0:
         return {"pass": False, "reason": "nothing_preserved"}
-    return {"pass": True, "reason": "resumed", "exit_code": result.exit_code}
+    new = sum(result.counts.values()) - sum(result.preserved.values())
+    if new < min_new_dispatches:
+        return {"pass": False, "reason": "too_few_new_dispatches", "new": new}
+    return {"pass": True, "reason": "resumed", "exit_code": result.exit_code, "new": new}
 
 
 def run_autonomy_case(
