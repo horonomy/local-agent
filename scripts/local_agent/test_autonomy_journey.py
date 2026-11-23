@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+import autonomy_journey as aj
+import golden_journey as runner
+
+FIXTURE = Path(__file__).with_name("mcp_fixture.py")
+
+# Stub "binary": spawns the counting fixture as a grandchild and sends `calls`
+# echo dispatches `gap` seconds apart, then exits (or hangs when asked).
+DRIVER = r"""
+import json, subprocess, sys, time
+launcher, fixture, count, calls, gap, hang = sys.argv[1:7]
+child = subprocess.Popen([sys.executable, "-c", launcher, fixture, count],
+                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+for i in range(int(calls)):
+    req = {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+           "params": {"name": "echo", "arguments": {"text": "x"}}}
+    child.stdin.write((json.dumps(req) + "\n").encode()); child.stdin.flush()
+    time.sleep(float(gap))
+if hang == "1":
+    time.sleep(60)
+child.stdin.close(); child.wait(timeout=5)
+"""
+
+
+class AutonomyHarnessTests(unittest.TestCase):
+    """Synthetic harness checks with a stub child, not product-binary evidence."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory(prefix="local-agent-aj-")
+        self.addCleanup(self._dir.cleanup)
+        self.root = Path(self._dir.name)
+        self.count = self.root / "count.log"
+        self.driver = self.root / "driver.py"
+        self.driver.write_text(DRIVER)
+
+    def argv(self, calls: int, gap: float = 0.15, hang: bool = False) -> list[str]:
+        return [
+            sys.executable,
+            str(self.driver),
+            aj.COUNTING_LAUNCHER,
+            str(FIXTURE),
+            str(self.count),
+            str(calls),
+            str(gap),
+            "1" if hang else "0",
+        ]
+
+    def test_counter_records_name_and_id_and_survives_sigkill(self) -> None:
+        result = aj.kill_after_nth_dispatch(self.argv(5, hang=True), self.count, 2, 10)
+        self.assertTrue(result.observed)
+        self.assertEqual(aj.read_counts(self.count), {"echo": result.counts["echo"]})
+        self.assertEqual(aj.read_counts_by_call_id(self.count)["1"], 1)
+
+    def test_kill_stops_at_nth_dispatch_and_leaves_no_group_member(self) -> None:
+        result = aj.kill_after_nth_dispatch(self.argv(6, gap=0.4), self.count, 3, 10)
+        self.assertTrue(result.observed and result.killed)
+        self.assertTrue(result.group_clean)
+        self.assertEqual(result.counts, {"echo": 3})
+        time.sleep(0.6)  # a survivor would have dispatched more by now
+        self.assertEqual(aj.read_counts(self.count), {"echo": 3})
+        self.assertTrue(aj.kill_verdict(result, 3)["pass"])
+
+    def test_group_is_empty_after_kill(self) -> None:
+        proc_argv = self.argv(3, hang=True)
+        result = aj.kill_after_nth_dispatch(proc_argv, self.count, 1, 10)
+        self.assertTrue(result.group_clean)
+
+    def test_resume_reads_preserved_count_and_reports_exit_code(self) -> None:
+        killed = aj.kill_after_nth_dispatch(self.argv(6, gap=0.4), self.count, 2, 10)
+        self.assertEqual(killed.counts, {"echo": 2})
+        result = aj.resume(self.argv(2, gap=0.05), self.count, 10)
+        self.assertEqual(result.preserved, {"echo": 2})
+        self.assertEqual(result.counts, {"echo": 4})
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(result.group_clean)
+        self.assertTrue(aj.resume_verdict(result)["pass"])
+
+    def test_kill_before_nth_dispatch_when_child_exits_early_is_not_observed(self) -> None:
+        result = aj.kill_after_nth_dispatch(self.argv(1, gap=0.05), self.count, 3, 10)
+        self.assertFalse(result.observed)
+        self.assertTrue(result.exited_early)
+        self.assertFalse(aj.kill_verdict(result, 3)["pass"])
+
+    def test_kill_respects_deadline(self) -> None:
+        start = time.monotonic()
+        result = aj.kill_after_nth_dispatch(self.argv(1, hang=True), self.count, 5, 0.5)
+        elapsed = time.monotonic() - start
+        self.assertFalse(result.observed)
+        self.assertFalse(result.killed)
+        self.assertLess(elapsed, 0.5 + 4)
+        self.assertTrue(result.group_clean)
+
+    def test_resume_respects_deadline(self) -> None:
+        start = time.monotonic()
+        result = aj.resume(self.argv(1, hang=True), self.count, 0.5)
+        self.assertTrue(result.timed_out)
+        self.assertIsNone(result.exit_code)
+        self.assertLess(time.monotonic() - start, 0.5 + 4)
+        self.assertTrue(result.group_clean)
+        self.assertFalse(aj.resume_verdict(result)["pass"])
+
+    def test_invalid_deadline_or_nth_does_no_work(self) -> None:
+        for bad in (0, -1, float("nan"), float("inf")):
+            self.assertFalse(aj.kill_after_nth_dispatch(self.argv(1), self.count, 1, bad).observed)
+            self.assertIsNone(aj.resume(self.argv(1), self.count, bad).exit_code)
+        self.assertFalse(aj.kill_after_nth_dispatch(self.argv(1), self.count, 0, 5).observed)
+        self.assertFalse(self.count.exists())
+
+    def test_torn_final_record_is_ignored(self) -> None:
+        self.count.write_bytes(b"echo\t1\necho\t2\necho\t")
+        self.assertEqual(aj.read_counts(self.count), {"echo": 2})
+        self.assertEqual(aj.read_counts(self.root / "missing"), {})
+
+
+class VerdictTests(unittest.TestCase):
+    def test_call_count_verdict_fails_closed_without_observation(self) -> None:
+        for expected in ({"echo": 1}, {"echo": 0}, {}):
+            self.assertFalse(aj.call_count_verdict({}, expected)["pass"])
+        self.assertEqual(aj.call_count_verdict({}, {"echo": 0})["reason"], "no_observation")
+
+    def test_call_count_verdict_requires_exact_match(self) -> None:
+        self.assertTrue(aj.call_count_verdict({"echo": 2}, {"echo": 2})["pass"])
+        self.assertFalse(aj.call_count_verdict({"echo": 3}, {"echo": 2})["pass"])
+        self.assertFalse(aj.call_count_verdict({"echo": 2, "fail": 1}, {"echo": 2})["pass"])
+        self.assertTrue(aj.call_count_verdict({"echo": 2}, {"echo": 2, "fail": 0})["pass"])
+
+    def test_kill_and_resume_verdicts_fail_closed(self) -> None:
+        empty = aj.KillResult(False, False, False, True, {}, 0.0)
+        self.assertFalse(aj.kill_verdict(empty, 1)["pass"])
+        dirty = aj.KillResult(True, True, False, False, {"echo": 1}, 0.0)
+        self.assertFalse(aj.kill_verdict(dirty, 1)["pass"])
+        none_kept = aj.ResumeResult(0, False, True, {}, {"echo": 1}, 0.0)
+        self.assertFalse(aj.resume_verdict(none_kept)["pass"])
+
+    def test_run_autonomy_case_rejects_unknown_mode_and_deadline(self) -> None:
+        out = aj.run_autonomy_case("nope", Path("x"), Path("y"), 5)
+        self.assertEqual(out, {"case": "nope", "status": "invalid_input", "case_pass": False})
+
+    def test_all_cases_includes_autonomy_modes_without_changing_existing(self) -> None:
+        self.assertEqual(
+            runner.ALL_CASES,
+            runner.MODES + runner.GOVERNANCE_MODES + runner.AUTONOMY_MODES,
+        )
+        self.assertEqual(len(runner.MODES + runner.GOVERNANCE_MODES), 9)
+
+    def test_isolated_import_and_help(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", str(Path(__file__).with_name("golden_journey.py")), "--help"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
