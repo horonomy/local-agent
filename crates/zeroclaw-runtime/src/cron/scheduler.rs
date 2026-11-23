@@ -880,11 +880,18 @@ async fn execute_job_with_retry_within(
     let retries = config.reliability.scheduler_retries;
     // One budget for the whole job: each attempt spends from the same
     // execution-tree counter, so retries cannot multiply the configured cap.
+    // A manual run started from inside a budgeted agent turn (the `cron_run`
+    // tool) spends from that turn's cap as a child of it, never from a fresh
+    // root that would escape it.
     let tree_budget = matches!(job.job_type, JobType::Agent)
         .then(|| {
-            ExecutionTreeBudget::from_limit(
-                config.effective_max_execution_tree_iterations(agent_alias),
-            )
+            ExecutionTreeBudget::current()
+                .map(|ambient| ambient.child())
+                .or_else(|| {
+                    ExecutionTreeBudget::from_limit(
+                        config.effective_max_execution_tree_iterations(agent_alias),
+                    )
+                })
         })
         .flatten();
 
@@ -4880,6 +4887,42 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the cap covers every attempt, not each one"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_job_started_inside_a_budgeted_turn_spends_the_callers_cap() {
+        use std::sync::atomic::Ordering;
+
+        let (address, requests, server) = failing_provider(None).await;
+        let tmp = TempDir::new().unwrap();
+        let mut config = retry_test_config(&tmp, address).await;
+        // The job's own configuration would allow many iterations; only the
+        // caller's cap of 2 may apply.
+        config
+            .runtime_profiles
+            .get_mut(TEST_AGENT)
+            .unwrap()
+            .max_execution_tree_iterations = Some(50);
+        let security = test_security(&config);
+        let job = retry_test_job();
+        let caller_cap = ExecutionTreeBudget::root(2);
+
+        let (success, _output) = ExecutionTreeBudget::scope(
+            caller_cap.clone(),
+            Box::pin(execute_job_with_retry(
+                &config, &security, TEST_AGENT, &job, None, false, None,
+            )),
+        )
+        .await;
+
+        assert!(!success);
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "a child of a cap of 2 can make one request, never a fresh root's worth"
+        );
+        assert_eq!(caller_cap.remaining(), 1);
         server.abort();
     }
 }
