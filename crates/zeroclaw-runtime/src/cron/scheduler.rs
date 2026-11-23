@@ -902,8 +902,23 @@ async fn execute_job_with_retry(
         approved,
         execution_admission,
         Duration::from_secs(AGENT_JOB_TIMEOUT_SECS),
+        None,
     ))
     .await
+}
+
+/// Where a scheduled agent job keeps its digest-only progress ledger: one file
+/// per job and due slot (`next_run`), so a runner that died mid-job resumes the
+/// same slot without repeating a finished side effect, and the next slot starts
+/// clean.
+fn scheduled_resume_ledger_path(config: &Config, job: &CronJob) -> Option<std::path::PathBuf> {
+    matches!(job.job_type, JobType::Agent).then(|| {
+        config.data_dir.join("cron").join("resume").join(format!(
+            "{}-{}.ledger",
+            job.id,
+            job.next_run.timestamp()
+        ))
+    })
 }
 
 /// `agent_timeout` bounds all attempts of one agent job together, so retries
@@ -918,6 +933,7 @@ async fn execute_job_with_retry_within(
     approved: bool,
     execution_admission: Option<AgentExecutionAdmission>,
     agent_timeout: Duration,
+    resume_ledger: Option<std::path::PathBuf>,
 ) -> (bool, String) {
     if let Some(admission) = execution_admission.as_ref()
         && let Err(error) = admission.revalidate()
@@ -985,6 +1001,7 @@ async fn execute_job_with_retry_within(
                         job,
                         execution_admission.clone(),
                         tree_budget.clone(),
+                        resume_ledger.clone(),
                     ))
                     .await;
                     (outcome.success, outcome.output, outcome.retryable)
@@ -1161,7 +1178,8 @@ async fn execute_and_persist_job(
 
     let started_at = Utc::now();
     let span = zeroclaw_log::attribution_span!(job);
-    let (success, output) = Box::pin(execute_job_with_retry(
+    let resume_ledger = scheduled_resume_ledger_path(&effective_config, job);
+    let (success, output) = Box::pin(execute_job_with_retry_within(
         &effective_config,
         security,
         agent_alias,
@@ -1169,9 +1187,16 @@ async fn execute_and_persist_job(
         None,
         false,
         execution_admission.clone(),
+        Duration::from_secs(AGENT_JOB_TIMEOUT_SECS),
+        resume_ledger.clone(),
     ))
     .instrument(span)
     .await;
+    // The slot has a terminal result, so its ledger has done its job. A crash
+    // before this point leaves the file for the next run-due to resume from.
+    if let Some(path) = resume_ledger {
+        let _ = std::fs::remove_file(path);
+    }
     let finished_at = Utc::now();
     let success = Box::pin(persist_job_result(
         &effective_config,
@@ -1267,6 +1292,7 @@ async fn run_agent_job(
         job,
         execution_admission,
         None,
+        None,
     )
     .await;
     (outcome.success, outcome.output)
@@ -1279,6 +1305,7 @@ async fn run_agent_job_inner(
     job: &CronJob,
     execution_admission: Option<AgentExecutionAdmission>,
     execution_tree_budget: Option<ExecutionTreeBudget>,
+    progress_ledger_path: Option<std::path::PathBuf>,
 ) -> AgentJobOutcome {
     if !security.can_act() {
         return AgentJobOutcome::blocked("blocked by security policy: autonomy is read-only");
@@ -1343,6 +1370,7 @@ async fn run_agent_job_inner(
         // are a separate surface driven by the SOP maintenance tick.
         sop_step_scope: None,
         execution_tree_budget,
+        progress_ledger_path,
         ..crate::agent::loop_::AgentRunOverrides::default()
     };
     let run_result = match job.session_target {
@@ -1974,6 +2002,40 @@ mod tests {
             last_status: None,
             last_output: None,
         }
+    }
+
+    #[tokio::test]
+    async fn scheduled_resume_ledger_is_per_job_and_due_slot_and_agent_only() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let mut job = test_job("echo hi");
+        assert!(
+            scheduled_resume_ledger_path(&config, &job).is_none(),
+            "shell jobs have no ledger"
+        );
+
+        job.job_type = JobType::Agent;
+        let first = scheduled_resume_ledger_path(&config, &job).expect("agent job has a ledger");
+        assert_eq!(
+            first,
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            "the same slot always maps to the same ledger"
+        );
+        assert!(first.starts_with(config.data_dir.join("cron").join("resume")));
+
+        job.next_run += chrono::Duration::minutes(1);
+        assert_ne!(
+            first,
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            "the next slot starts clean"
+        );
+
+        let mut other = job.clone();
+        other.id = "another-job".into();
+        assert_ne!(
+            scheduled_resume_ledger_path(&config, &job).unwrap(),
+            scheduled_resume_ledger_path(&config, &other).unwrap()
+        );
     }
 
     #[test]
@@ -4935,6 +4997,7 @@ mod tests {
             false,
             None,
             Duration::from_millis(400),
+            None,
         ))
         .await;
 
