@@ -8,7 +8,7 @@ use zeroclaw_api::tool_attribution;
 
 use crate::ask_user::AskUserTool;
 use crate::backup_tool::BackupTool;
-#[cfg(feature = "tools-external")]
+#[cfg(any(feature = "tools-external", feature = "local-browser"))]
 use crate::browser::BrowserTool;
 #[cfg(feature = "tools-external")]
 use crate::browser_delegate::BrowserDelegateTool;
@@ -16,6 +16,8 @@ use crate::browser_delegate::BrowserDelegateTool;
 use crate::browser_open::BrowserOpenTool;
 use crate::calculator::CalculatorTool;
 use crate::canvas::CanvasTool;
+#[cfg(any(feature = "tools-external", feature = "local-desktop"))]
+use crate::capture::CaptureTool;
 use crate::channel_room::ChannelRoomTool;
 #[cfg(feature = "tool-claude-code")]
 use crate::claude_code::ClaudeCodeTool;
@@ -27,6 +29,8 @@ use crate::cloud_patterns::CloudPatternsTool;
 use crate::codex_cli::CodexCliTool;
 #[cfg(feature = "tool-composio")]
 use crate::composio::ComposioTool;
+#[cfg(feature = "local-desktop")]
+use crate::computer_use::ComputerUseTool;
 use crate::content_search::ContentSearchTool;
 use crate::data_management::DataManagementTool;
 use crate::discord_search::DiscordSearchTool;
@@ -97,13 +101,17 @@ use crate::web_search_tool::WebSearchTool;
 
 tool_attribution!(AskUserTool, ToolKind::Wait);
 tool_attribution!(BackupTool, ToolKind::Plugin);
-#[cfg(feature = "tools-external")]
+#[cfg(any(feature = "tools-external", feature = "local-browser"))]
 tool_attribution!(BrowserTool, ToolKind::Plugin);
+#[cfg(feature = "local-desktop")]
+tool_attribution!(ComputerUseTool, ToolKind::Plugin);
 #[cfg(feature = "tools-external")]
 tool_attribution!(BrowserDelegateTool, ToolKind::Plugin);
 #[cfg(feature = "tools-external")]
 tool_attribution!(BrowserOpenTool, ToolKind::Plugin);
 tool_attribution!(CalculatorTool, ToolKind::Plugin);
+#[cfg(any(feature = "tools-external", feature = "local-desktop"))]
+tool_attribution!(CaptureTool, ToolKind::Plugin);
 tool_attribution!(CanvasTool, ToolKind::Plugin);
 tool_attribution!(ChannelRoomTool, ToolKind::Plugin);
 #[cfg(feature = "tool-claude-code")]

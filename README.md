@@ -22,6 +22,10 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > managed adapter is not part of the published artifact and has never been run
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
+>
+> The opt-in browser, desktop-control and capture features of MVP 4.0 are off in every
+> published artifact and are not part of `local-agent-minimal`. What they do, their limits and
+> what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
 

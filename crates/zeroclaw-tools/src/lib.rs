@@ -11,7 +11,7 @@ pub mod util_helpers;
 pub mod a2a_client;
 pub mod ask_user;
 pub mod backup_tool;
-#[cfg(feature = "tools-external")]
+#[cfg(any(feature = "tools-external", feature = "local-browser"))]
 pub mod browser;
 #[cfg(feature = "tools-external")]
 pub mod browser_delegate;
@@ -19,6 +19,8 @@ pub mod browser_delegate;
 pub mod browser_open;
 pub mod calculator;
 pub mod canvas;
+#[cfg(any(feature = "tools-external", feature = "local-desktop"))]
+pub mod capture;
 pub mod channel_room;
 #[cfg(feature = "tool-claude-code")]
 pub mod claude_code;
@@ -32,6 +34,10 @@ pub mod codex_cli;
 pub mod coding_cli;
 #[cfg(feature = "tool-composio")]
 pub mod composio;
+#[cfg(feature = "local-desktop")]
+pub mod computer_use;
+#[cfg(all(feature = "local-desktop", target_os = "macos"))]
+mod computer_use_macos;
 pub mod content_search;
 pub mod data_management;
 pub mod discord_search;
@@ -73,6 +79,7 @@ pub mod llm_task;
 pub mod mcp_client;
 pub mod mcp_context;
 pub mod mcp_deferred;
+mod mcp_lazy;
 pub mod mcp_prompt;
 pub mod mcp_prompts_tool;
 pub mod mcp_protocol;

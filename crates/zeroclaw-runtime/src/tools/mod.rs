@@ -50,7 +50,7 @@ pub use zeroclaw_tools::a2a_client::{
 pub use zeroclaw_tools::ask_user::AskUserTool;
 pub use zeroclaw_tools::ask_user::ChannelMapHandle;
 pub use zeroclaw_tools::backup_tool::BackupTool;
-#[cfg(feature = "tools-external")]
+#[cfg(any(feature = "tools-external", feature = "local-browser"))]
 pub use zeroclaw_tools::browser::{BrowserTool, ComputerUseConfig};
 #[cfg(feature = "tools-external")]
 pub use zeroclaw_tools::browser_delegate::BrowserDelegateTool;
@@ -59,6 +59,8 @@ pub use zeroclaw_tools::browser_open::BrowserOpenTool;
 pub use zeroclaw_tools::calculator::CalculatorTool;
 pub use zeroclaw_tools::canvas::{ALLOWED_CONTENT_TYPES, MAX_CONTENT_SIZE};
 pub use zeroclaw_tools::canvas::{CanvasStore, CanvasTool};
+#[cfg(any(feature = "tools-external", feature = "local-desktop"))]
+pub use zeroclaw_tools::capture::{CaptureTool, ScreencaptureBackend};
 pub use zeroclaw_tools::channel_room::ChannelRoomTool;
 #[cfg(feature = "tool-claude-code")]
 pub use zeroclaw_tools::claude_code::ClaudeCodeTool;
@@ -1574,7 +1576,7 @@ fn all_tools_with_runtime_on_thread(
     execution_capability: Option<AgentExecutionCapability>,
     acp_sessions: Option<AcpSessionReadView>,
 ) -> anyhow::Result<AllToolsResult> {
-    #[cfg(feature = "tools-external")]
+    #[cfg(any(feature = "tools-external", feature = "local-browser"))]
     let browser_config = _browser_config;
     let has_shell_access = runtime.has_shell_access();
     let persistent_writes = runtime.has_filesystem_access();
@@ -1965,7 +1967,7 @@ fn all_tools_with_runtime_on_thread(
     // Full browser automation (pluggable backend) is a separate opt-in from
     // `browser_open`: it drives a real Chrome/Chromium session that may
     // already be logged in, so `[browser] enabled` alone must not grant it.
-    #[cfg(feature = "tools-external")]
+    #[cfg(any(feature = "tools-external", feature = "local-browser"))]
     if browser_config.automation_enabled && select_tool!("browser") {
         match BrowserTool::new_with_backend(
             security.clone(),
@@ -1986,7 +1988,29 @@ fn all_tools_with_runtime_on_thread(
                 max_coordinate_y: browser_config.computer_use.max_coordinate_y,
             },
             browser_config.allowed_private_hosts.clone(),
-        ) {
+        )
+        .and_then(|tool| {
+            // Builds without `tools-external` are the local profile: agent-owned profile
+            // under the state dir (no config key can point the tool at the user's own
+            // browser profile), no wildcard domains, no production sign-in pages, no
+            // credential entry, loopback-only endpoints, guarded page URL. Standard
+            // builds keep their existing behaviour.
+            if cfg!(feature = "tools-external") {
+                Ok(tool)
+            } else {
+                tool.with_profile_dir(
+                    root_config
+                        .data_dir
+                        .join("browser-profile")
+                        .join(zeroclaw_tools::browser::profile_component(agent_alias)),
+                )
+                .map(BrowserTool::with_strict_local_policy)
+            }
+        })
+        // One operator switch governs every screenshot producer; default is path-only.
+        .map(|tool| {
+            tool.with_screenshot_attachments(root_config.capture.attach_images_to_provider)
+        }) {
             Ok(tool) => {
                 tool_arcs.push(Arc::new(RateLimitedTool::new(tool, security.clone())));
             }
@@ -1997,6 +2021,57 @@ fn all_tools_with_runtime_on_thread(
                         .with_outcome(::zeroclaw_log::EventOutcome::Unknown)
                         .with_attrs(::serde_json::json!({"error": format!("{}", e)})),
                     "browser: failed to construct tool, skipping registration"
+                );
+            }
+        }
+    }
+
+    // Scoped desktop control: its own opt-in (`[computer_use] enabled`), its
+    // own build feature, and the `Desktop` capability, so it also needs an
+    // explicit `allowed_tools` listing and is an Ask on every call. The
+    // `browser` tool's legacy computer_use backend stays refused under the
+    // local profile; this is the only desktop-input surface there.
+    #[cfg(feature = "local-desktop")]
+    if root_config.computer_use.enabled && select_tool!("computer_use") {
+        match zeroclaw_tools::computer_use::ComputerUseTool::new(
+            zeroclaw_tools::computer_use::platform_backend(),
+            &root_config.computer_use,
+        ) {
+            Ok(tool) => {
+                tool_arcs.push(Arc::new(RateLimitedTool::new(tool, security.clone())));
+            }
+            Err(e) => {
+                ::zeroclaw_log::record!(
+                    WARN,
+                    ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
+                        .with_outcome(::zeroclaw_log::EventOutcome::Unknown)
+                        .with_attrs(::serde_json::json!({"error": format!("{}", e)})),
+                    "computer_use: failed to construct tool, skipping registration"
+                );
+            }
+        }
+    }
+
+    // Local screenshot/recording lifecycle: disabled by default, stores only under
+    // `<data_dir>/captures`, and every call asks the operator (see the policy engine).
+    #[cfg(any(feature = "tools-external", feature = "local-desktop"))]
+    if root_config.capture.enabled && select_tool!("capture") {
+        match CaptureTool::from_config(
+            security.clone(),
+            &root_config.capture,
+            &root_config.data_dir,
+            Arc::new(ScreencaptureBackend),
+        ) {
+            Ok(tool) => {
+                tool_arcs.push(Arc::new(RateLimitedTool::new(tool, security.clone())));
+            }
+            Err(e) => {
+                ::zeroclaw_log::record!(
+                    WARN,
+                    ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
+                        .with_outcome(::zeroclaw_log::EventOutcome::Unknown)
+                        .with_attrs(::serde_json::json!({"error": format!("{}", e)})),
+                    "capture: failed to construct tool, skipping registration"
                 );
             }
         }
@@ -2525,7 +2600,10 @@ fn all_tools_with_runtime_on_thread(
     #[cfg(feature = "tools-external")]
     register_tool!(
         "screenshot",
-        Arc::new(ScreenshotTool::new(security.clone()))
+        Arc::new(
+            ScreenshotTool::new(security.clone())
+                .with_attachments(root_config.capture.attach_images_to_provider)
+        )
     );
     register_tool!(
         "image_info",
@@ -7722,6 +7800,8 @@ permissions = ["http_client"]
         cfg.skills.prompt_injection_mode = SkillsPromptInjectionMode::Compact;
         cfg.sop.procedural_memory_enabled = true;
         cfg.browser_delegate.enabled = true;
+        cfg.computer_use.enabled = true;
+        cfg.capture.enabled = true;
         cfg.text_browser.enabled = true;
         cfg.web_search.enabled = true;
         cfg.notion.enabled = true;
@@ -7876,6 +7956,364 @@ permissions = ["http_client"]
         .await
     }
 
+    /// Real-window acceptance for `computer_use` and `capture` (HORO-2572).
+    ///
+    /// Everything goes through the tool registry (`all_tools`), the same factory
+    /// the agent uses, against a harmless fixture window. It needs a desktop
+    /// session, the Accessibility and Screen Recording permissions of the
+    /// launching process, and a compiled fixture, so it only runs through
+    /// `scripts/local_agent/desktop_acceptance.sh`. The operator-approval Ask is
+    /// a policy-gate concern above the registry and is not exercised here.
+    #[cfg(all(feature = "local-desktop", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "drives a real window; run scripts/local_agent/desktop_acceptance.sh"]
+    async fn computer_use_drives_a_real_window_through_the_registry() {
+        use std::time::{Duration, Instant};
+
+        const TYPED: &str = "hello-gui";
+        let fixture = std::env::var("LA_GUI_FIXTURE").expect("LA_GUI_FIXTURE");
+        let state_path = std::env::var("LA_GUI_STATE").expect("LA_GUI_STATE");
+        let tmp = TempDir::new().unwrap();
+        let _ = std::fs::remove_file(&state_path);
+
+        // Stops the fixture by the pid it reports once it is up.
+        struct Kill(std::sync::Arc<std::sync::atomic::AtomicI64>);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let pid = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                if pid > 0 {
+                    let _ = std::process::Command::new("kill")
+                        .arg(pid.to_string())
+                        .status();
+                }
+            }
+        }
+        let fixture_pid = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let _fixture = Kill(fixture_pid.clone());
+        // LaunchServices (not a direct spawn) so the bundle becomes the active app.
+        assert!(
+            std::process::Command::new("open")
+                .args(["-n", "-a", &fixture, "--args", &state_path])
+                .status()
+                .expect("open the fixture app")
+                .success()
+        );
+        let app_name = std::path::Path::new(&fixture)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let state = || std::fs::read_to_string(&state_path).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !state().starts_with("ready") {
+            assert!(Instant::now() < deadline, "fixture never became ready");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        fixture_pid.store(
+            state()
+                .split("pid=")
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(|n| n.parse().ok())
+                .expect("pid in state"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let frame: Vec<i64> = state()
+            .split("frame=")
+            .nth(1)
+            .expect("frame in state")
+            .trim()
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let (wx, wy, ww, wh) = (frame[0], frame[1], frame[2], frame[3]);
+
+        let mut cfg = test_config(&tmp);
+        cfg.computer_use.enabled = true;
+        cfg.computer_use.window_allowlist = vec![app_name.clone()];
+        cfg.capture.enabled = true;
+        assert!(
+            !cfg.capture.attach_images_to_provider,
+            "remote screenshots stay disabled"
+        );
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let security = Arc::new(SecurityPolicy::default());
+        let memory: Arc<dyn Memory> = Arc::from(
+            zeroclaw_memory::create_memory(
+                &MemoryConfig {
+                    backend: "markdown".into(),
+                    ..MemoryConfig::default()
+                },
+                tmp.path(),
+                None,
+            )
+            .unwrap(),
+        );
+        let tools = all_tools(
+            Arc::new(cfg.clone()),
+            &security,
+            &zeroclaw_config::schema::RiskProfileConfig::default(),
+            "test-agent",
+            memory,
+            None,
+            None,
+            &BrowserConfig::default(),
+            &zeroclaw_config::schema::HttpRequestConfig::default(),
+            &zeroclaw_config::schema::WebFetchConfig::default(),
+            tmp.path(),
+            &HashMap::new(),
+            None,
+            &cfg,
+            None,
+            false,
+            None,
+        )
+        .expect("tool registry builds")
+        .tools;
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name() == name)
+                .unwrap_or_else(|| panic!("{name} is registered"))
+        };
+        let computer = find("computer_use");
+        let capture = find("capture");
+
+        // The fixture is a bundle opened through LaunchServices, so it becomes
+        // the active application on its own; wait for the backend to agree.
+        let backend = zeroclaw_tools::computer_use::platform_backend();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match backend.frontmost_window().await {
+                Ok(w) if w.app_name == app_name => break,
+                other => assert!(
+                    Instant::now() < deadline,
+                    "fixture never became the frontmost window: {other:?}"
+                ),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        // The fixture's content view is 140 high; the rest of the frame is the
+        // title bar. The field and button centres are measured from its top.
+        let title_bar = wh - 140;
+        let field = (wx + 180, wy + title_bar + 48);
+        let button = (wx + 80, wy + title_bar + 104);
+        let mut outputs = Vec::new();
+        for args in [
+            serde_json::json!({"action": "click", "app": app_name, "x": field.0, "y": field.1}),
+            serde_json::json!({"action": "type", "app": app_name, "text": TYPED}),
+            serde_json::json!({"action": "click", "app": app_name, "x": button.0, "y": button.1}),
+        ] {
+            let r = computer.execute(args.clone()).await.unwrap();
+            assert!(r.success, "{args}: {:?}", r.error);
+            outputs.push(format!("{:?}", r));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(state().trim(), format!("clicks=1 text={TYPED}"));
+        assert!(
+            outputs.iter().all(|o| !o.contains(TYPED)),
+            "typed text must not appear in tool results"
+        );
+
+        // An app that is not the allowlisted frontmost window gets no events.
+        let before = state();
+        let r = computer
+            .execute(serde_json::json!({"action": "click", "app": "Finder", "x": button.0, "y": button.1}))
+            .await
+            .unwrap();
+        assert!(!r.success);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(state(), before, "a refused action must deliver no event");
+
+        // Local capture of the fixture's own region through the same registry.
+        let region = format!("{wx},{wy},{ww},{wh}");
+        let r = capture
+            .execute(serde_json::json!({"action": "screenshot", "region": region}))
+            .await
+            .unwrap();
+        assert!(r.success, "{:?}", r.error);
+        let png = walk_files(&cfg.data_dir.join("captures"))
+            .into_iter()
+            .find(|f| {
+                std::fs::read(f)
+                    .map(|b| b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() > 1000)
+                    .unwrap_or(false)
+            });
+        assert!(png.is_some(), "a local PNG capture exists");
+    }
+
+    #[cfg(all(feature = "local-desktop", target_os = "macos"))]
+    fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    out.extend(walk_files(&path));
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
+    /// Loopback HTTP server for the browser acceptance fixture: every request
+    /// gets `body` back. Each connection has its own thread and a read timeout
+    /// so a silent speculative socket cannot stall the real page. Returns the
+    /// bound port.
+    #[cfg(all(feature = "local-browser", not(feature = "tools-external")))]
+    fn serve_static_page(body: String) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    /// Real-browser acceptance for the strict local `browser` profile
+    /// (MVP4-N1, HORO-2403): a real `agent-browser` CLI and Chrome, driven
+    /// through the tool registry against loopback pages served by this test.
+    /// Needs `agent-browser` on PATH, so it only runs through
+    /// `scripts/local_agent/browser_acceptance.sh`.
+    #[cfg(all(feature = "local-browser", not(feature = "tools-external")))]
+    #[tokio::test]
+    #[ignore = "drives a real browser; run scripts/local_agent/browser_acceptance.sh"]
+    async fn browser_drives_a_real_agent_browser_through_the_registry() {
+        let tmp = TempDir::new().unwrap();
+        let off_port = serve_static_page("<html><body><h1>off-domain</h1></body></html>".into());
+        let on_port = serve_static_page(format!(
+            "<html><head><title>fixture-ok</title></head><body><h1>fixture-ok</h1>\
+             <a href=\"http://127.0.0.1:{off_port}/off\">leave</a></body></html>"
+        ));
+        let on_url = format!("http://127.0.0.1:{on_port}/");
+
+        let cfg = test_config(&tmp);
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let browser_cfg = BrowserConfig {
+            enabled: true,
+            automation_enabled: true,
+            allowed_domains: vec![],
+            allowed_private_hosts: vec![format!("127.0.0.1:{on_port}")],
+            session_name: Some(format!("la-accept-{}", std::process::id())),
+            ..BrowserConfig::default()
+        };
+        let security = Arc::new(SecurityPolicy::default());
+        let memory: Arc<dyn Memory> = Arc::from(
+            zeroclaw_memory::create_memory(
+                &MemoryConfig {
+                    backend: "markdown".into(),
+                    ..MemoryConfig::default()
+                },
+                tmp.path(),
+                None,
+            )
+            .unwrap(),
+        );
+        let tools = all_tools(
+            Arc::new(cfg.clone()),
+            &security,
+            &zeroclaw_config::schema::RiskProfileConfig::default(),
+            "test-agent",
+            memory,
+            None,
+            None,
+            &browser_cfg,
+            &zeroclaw_config::schema::HttpRequestConfig::default(),
+            &zeroclaw_config::schema::WebFetchConfig::default(),
+            tmp.path(),
+            &HashMap::new(),
+            None,
+            &cfg,
+            None,
+            false,
+            None,
+        )
+        .expect("tool registry builds")
+        .tools;
+        let browser = tools
+            .iter()
+            .find(|t| t.name() == "browser")
+            .expect("browser is registered");
+
+        // A policy refusal comes back as an `Err`, a failed page action as an
+        // unsuccessful result; both mean the action was not carried out.
+        let run = |args: serde_json::Value| async move { browser.execute(args).await };
+        let denied = |r: &anyhow::Result<zeroclaw_api::tool::ToolResult>| {
+            r.as_ref().map(|t| !t.success).unwrap_or(true)
+        };
+
+        // Assertions run in one block so the browser session is always closed,
+        // even when one of them fails.
+        use futures_util::FutureExt;
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let opened = run(serde_json::json!({"action": "open", "url": on_url})).await;
+            let opened = opened.expect("allowed loopback page opens");
+            assert!(opened.success, "{:?}", opened.error);
+            let snap = run(serde_json::json!({"action": "snapshot"}))
+                .await
+                .unwrap();
+            assert!(snap.success, "{:?}", snap.error);
+            assert!(
+                snap.output.contains("fixture-ok"),
+                "snapshot shows the page: {}",
+                snap.output
+            );
+            // The click below targets @e2; prove that ref is the off-domain link
+            // so a wrong ref cannot make the refusal assertion pass vacuously.
+            assert!(
+                snap.output.contains("leave") && snap.output.contains("e2"),
+                "snapshot lists the off-domain link as e2: {}",
+                snap.output
+            );
+
+            // A host that was never allowed: a policy refusal, returned as `Err`.
+            let off_url = format!("http://127.0.0.1:{off_port}/off");
+            let refused = run(serde_json::json!({"action": "open", "url": off_url})).await;
+            assert!(
+                refused.is_err(),
+                "an unlisted loopback port is refused by policy: {refused:?}"
+            );
+
+            // Following a link off the allowed host is detected after the click
+            // and the page is reset; the model is told only that it was denied.
+            let clicked = run(serde_json::json!({"action": "click", "selector": "@e2"})).await;
+            assert!(
+                denied(&clicked),
+                "off-domain navigation is refused: {clicked:?}"
+            );
+            let url = run(serde_json::json!({"action": "get_url"})).await;
+            let shown = format!("{url:?}");
+            assert!(
+                !shown.contains(&format!(":{off_port}/off")),
+                "the off-domain page is not left loaded: {shown}"
+            );
+        })
+        .catch_unwind()
+        .await;
+        let _ = run(serde_json::json!({"action": "close"})).await;
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     #[tokio::test]
     async fn every_registered_builtin_is_inventoried() {
         let tmp = TempDir::new().unwrap();
@@ -7959,7 +8397,7 @@ permissions = ["http_client"]
 
     fn capability_rows() -> (CapabilityRows, CapabilityRows) {
         use zeroclaw_api::policy::ToolCapability::{
-            AgentInternal, Browser, FsRead, FsWrite, Memory, Network, Shell, Subagent,
+            AgentInternal, Browser, Desktop, FsRead, FsWrite, Memory, Network, Shell, Subagent,
         };
         let required = vec![
             ("shell", Shell),
@@ -7983,6 +8421,8 @@ permissions = ["http_client"]
             ("ask_user", AgentInternal),
             ("browser_open", Browser),
             ("browser", Browser),
+            ("computer_use", Desktop),
+            ("capture", Desktop),
             ("deliver_file", FsRead),
             ("content_search", FsRead),
             ("glob_search", FsRead),

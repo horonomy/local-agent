@@ -525,6 +525,22 @@ pub struct Config {
     #[group = "Tools"]
     pub browser_delegate: crate::scattered_types::BrowserDelegateConfig,
 
+    /// Local screenshot and screen-recording lifecycle (`[capture]`). Disabled by
+    /// default; captures stay under `<data_dir>/captures/` and are never attached
+    /// to model requests unless `attach_images_to_provider` is set.
+    #[serde(default)]
+    #[nested]
+    #[group = "Tools"]
+    pub capture: crate::scattered_types::CaptureConfig,
+
+    /// Scoped desktop control (`[computer_use]`, HORO-2400). Disabled by
+    /// default; additive. Remove the section or keep `enabled = false` to
+    /// disable.
+    #[serde(default)]
+    #[nested]
+    #[group = "Tools"]
+    pub computer_use: crate::computer_use::ComputerUseConfig,
+
     /// HTTP request tool configuration (`[http_request]`).
     #[serde(default)]
     #[nested]
@@ -5818,6 +5834,24 @@ pub enum McpTransport {
     Sse,
 }
 
+/// When a stdio MCP server's child process is started.
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, zeroclaw_macros::ConfigEnum,
+)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum McpSpawnMode {
+    /// Spawn the child when the agent is assembled (legacy behavior).
+    #[default]
+    Eager,
+    /// Spawn the child only when one of its declared tools is first called,
+    /// and reap it after `idle_timeout_secs` without in-flight calls.
+    OnDemand,
+}
+
+/// Default idle window before an on-demand MCP child is reaped.
+pub const DEFAULT_MCP_IDLE_TIMEOUT_SECS: u64 = 60;
+
 impl McpTransport {
     /// Wire token for this transport, matching the `rename_all = "lowercase"`
     /// serde representation (`stdio`/`http`/`sse`). The exhaustive match makes
@@ -5961,6 +5995,20 @@ pub struct McpServerConfig {
     /// plaintext URLs and downgrade redirects are rejected. Ignored by stdio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_ca_cert_path: Option<String>,
+    /// Child start policy for stdio servers. `eager` (default) spawns at agent
+    /// assembly; `on_demand` defers the spawn to the first call of a declared
+    /// tool. Requires `transport = "stdio"` and a non-empty `declared_tools`.
+    #[serde(default)]
+    pub spawn: McpSpawnMode,
+    /// Tool names an `on_demand` server is allowed to expose. Registered
+    /// without starting the child; a tool the server later advertises that is
+    /// not listed here is never callable. Ignored when `spawn = "eager"`.
+    #[serde(default)]
+    pub declared_tools: Vec<String>,
+    /// Seconds without an in-flight call before an `on_demand` child is
+    /// reaped (default 60; 0 reaps as soon as the last call finishes).
+    #[serde(default)]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 /// External MCP client configuration (`[mcp]` section).
@@ -11570,6 +11618,22 @@ fn validate_mcp_config(config: &McpConfig) -> Result<()> {
                         );
                     }
                 }
+            }
+        }
+
+        if server.spawn == McpSpawnMode::OnDemand {
+            if server.transport != McpTransport::Stdio {
+                anyhow::bail!("mcp.servers[{i}].spawn = on_demand requires transport=stdio");
+            }
+            if !server.declared_tools.iter().any(|t| !t.trim().is_empty()) {
+                anyhow::bail!(
+                    "mcp.servers[{i}].spawn = on_demand requires non-empty declared_tools"
+                );
+            }
+            if !server.pinned_resources.is_empty() {
+                anyhow::bail!(
+                    "mcp.servers[{i}].spawn = on_demand cannot use pinned_resources (they would start the server at startup)"
+                );
             }
         }
     }
@@ -20936,6 +21000,8 @@ impl Default for Config {
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
             browser_delegate: crate::scattered_types::BrowserDelegateConfig::default(),
+            capture: crate::scattered_types::CaptureConfig::default(),
+            computer_use: crate::computer_use::ComputerUseConfig::default(),
             http_request: HttpRequestConfig::default(),
             multimodal: MultimodalConfig::default(),
             media_pipeline: MediaPipelineConfig::default(),
@@ -23288,6 +23354,14 @@ impl Config {
             // Only a named adapter is reported. Full selects what this build
             // carries, so the wildcard, and with it the default, stays quiet.
             for name in crate::builtin_tools::EXTERNAL_TOOL_NAMES {
+                // `local-browser` compiles the `browser` tool without `tools-external`.
+                if *name == "browser" && cfg!(feature = "local-browser") {
+                    continue;
+                }
+                // `local-desktop` compiles the `capture` tool without `tools-external`.
+                if *name == "capture" && cfg!(feature = "local-desktop") {
+                    continue;
+                }
                 if self.tools.optional.iter().any(|entry| entry == name) {
                     warnings.push(crate::validation_warnings::ValidationWarning::new(
                         crate::validation_warnings::TOOL_COMPILED_OUT,
@@ -23300,6 +23374,16 @@ impl Config {
                     ));
                 }
             }
+        }
+        if self.capture.enabled && !cfg!(any(feature = "tools-external", feature = "local-desktop"))
+        {
+            warnings.push(crate::validation_warnings::ValidationWarning::new(
+                crate::validation_warnings::TOOL_COMPILED_OUT,
+                "[capture] is enabled, but this build lacks `local-desktop`; the capture tool is \
+                 not compiled in and runtime config cannot add it."
+                    .to_string(),
+                "capture.enabled".to_string(),
+            ));
         }
         for tool in crate::opt_in_tools::OptInTool::ALL {
             if tool.compiled() || !tool.enabled_in(self) {
@@ -23987,6 +24071,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         validate_memory_rerank_config(&self.memory)?;
         self.cost.rates.validate()?;
+        self.capture.validate()?;
         self.governance.validate()?;
 
         for (profile_alias, profile) in &self.runtime_profiles {
@@ -24224,6 +24309,12 @@ impl Config {
                     Some(url) => validate_http_base_url(&path, url)?,
                 }
             }
+        }
+
+        if self.computer_use.enabled
+            && let Some((path, message)) = self.computer_use.validation_error()
+        {
+            validation_bail!(InvalidFormat, path, "{path}: {message}");
         }
 
         for name in self.http_request.secrets.keys() {
@@ -33566,6 +33657,8 @@ auto_save = true
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
             browser_delegate: crate::scattered_types::BrowserDelegateConfig::default(),
+            capture: crate::scattered_types::CaptureConfig::default(),
+            computer_use: crate::computer_use::ComputerUseConfig::default(),
             http_request: HttpRequestConfig::default(),
             multimodal: MultimodalConfig::default(),
             media_pipeline: MediaPipelineConfig::default(),
@@ -35004,6 +35097,8 @@ default_temperature = 0.7
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
             browser_delegate: crate::scattered_types::BrowserDelegateConfig::default(),
+            capture: crate::scattered_types::CaptureConfig::default(),
+            computer_use: crate::computer_use::ComputerUseConfig::default(),
             http_request: HttpRequestConfig::default(),
             multimodal: MultimodalConfig::default(),
             media_pipeline: MediaPipelineConfig::default(),
@@ -42234,6 +42329,43 @@ high_entropy_tokens = false
             ..Default::default()
         };
         assert!(validate_mcp_config(&cfg).is_ok());
+    }
+
+    #[test]
+    async fn validate_mcp_config_on_demand_requires_stdio_tools_and_no_pins() {
+        let on_demand = |mut s: McpServerConfig| {
+            s.spawn = McpSpawnMode::OnDemand;
+            s
+        };
+        let check = |s: McpServerConfig| {
+            validate_mcp_config(&McpConfig {
+                enabled: true,
+                servers: vec![s],
+                ..Default::default()
+            })
+        };
+        let mut ok = on_demand(stdio_server("fs", "/usr/bin/mcp-fs"));
+        ok.declared_tools = vec!["read".into()];
+        assert!(check(ok.clone()).is_ok());
+
+        let mut no_tools = ok.clone();
+        no_tools.declared_tools = vec![" ".into()];
+        assert!(check(no_tools).is_err());
+
+        let mut pinned = ok.clone();
+        pinned.pinned_resources = vec!["file:///x".into()];
+        assert!(check(pinned).is_err());
+
+        let mut http = on_demand(http_server("svc", "http://localhost:8080/mcp"));
+        http.declared_tools = vec!["read".into()];
+        assert!(check(http).is_err());
+
+        let mut no_command = ok.clone();
+        no_command.command = " ".into();
+        assert!(check(no_command).is_err());
+
+        // Eager servers ignore the on-demand fields.
+        assert!(check(stdio_server("fs", "/usr/bin/mcp-fs")).is_ok());
     }
 
     #[test]

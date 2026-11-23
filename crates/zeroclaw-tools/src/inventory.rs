@@ -59,6 +59,14 @@ pub enum BuiltinToolCompilation {
     Always,
     /// Native adapters compiled by `tools-external`.
     External,
+    /// The `browser` automation tool: compiled by `tools-external` or the
+    /// narrower `local-browser` opt-in.
+    Browser,
+    /// The `computer_use` tool: compiled only by the `local-desktop` opt-in.
+    Desktop,
+    /// The `capture` tool: compiled by `tools-external` or the narrower
+    /// `local-desktop` opt-in.
+    DesktopCapture,
     /// An existing SaaS or coding-CLI compilation group.
     OptIn(OptInTool),
 }
@@ -69,6 +77,11 @@ impl BuiltinToolCompilation {
         match self {
             Self::Always => true,
             Self::External => cfg!(feature = "tools-external"),
+            Self::Browser => cfg!(any(feature = "tools-external", feature = "local-browser")),
+            Self::Desktop => cfg!(feature = "local-desktop"),
+            Self::DesktopCapture => {
+                cfg!(any(feature = "tools-external", feature = "local-desktop"))
+            }
             Self::OptIn(tool) => {
                 // A consumer can enable config features without compiling the concrete owner.
                 let owner_compiled = match tool {
@@ -457,6 +470,11 @@ pub const BUILTIN_TOOLS: &[BuiltinToolSpec] = &[
         compilation: BuiltinToolCompilation::External,
     },
     BuiltinToolSpec {
+        name: "capture",
+        tier: ToolTier::Optional,
+        compilation: BuiltinToolCompilation::DesktopCapture,
+    },
+    BuiltinToolSpec {
         name: "image_info",
         tier: ToolTier::Optional,
         compilation: BuiltinToolCompilation::Always,
@@ -470,7 +488,12 @@ pub const BUILTIN_TOOLS: &[BuiltinToolSpec] = &[
     BuiltinToolSpec {
         name: "browser",
         tier: ToolTier::Optional,
-        compilation: BuiltinToolCompilation::External,
+        compilation: BuiltinToolCompilation::Browser,
+    },
+    BuiltinToolSpec {
+        name: "computer_use",
+        tier: ToolTier::Optional,
+        compilation: BuiltinToolCompilation::Desktop,
     },
     BuiltinToolSpec {
         name: "browser_delegate",
@@ -661,7 +684,14 @@ mod tests {
     fn external_compilation_rows_match_canonical_names() {
         let external: BTreeSet<&str> = BUILTIN_TOOLS
             .iter()
-            .filter(|spec| spec.compilation == BuiltinToolCompilation::External)
+            .filter(|spec| {
+                matches!(
+                    spec.compilation,
+                    BuiltinToolCompilation::External
+                        | BuiltinToolCompilation::Browser
+                        | BuiltinToolCompilation::DesktopCapture
+                )
+            })
             .map(|spec| spec.name)
             .collect();
         let expected: BTreeSet<&str> = zeroclaw_config::builtin_tools::EXTERNAL_TOOL_NAMES

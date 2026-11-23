@@ -70,10 +70,19 @@ windows-sys = { version = "0.61", features = ["Wdk_Storage_FileSystem", "Win32_F
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Native input backend for `computer_use` (HORO-2572). Both crates are already in
+# the lockfile; they are compiled only with `local-desktop` on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { version = "0.10.1", optional = true }
+core-graphics = { version = "0.25.0", optional = true }
+
 [features]
 default = []
 browser-native = ["tools-external", "dep:fantoccini"]
 tools-external = ["zeroclaw-config/tools-external"]
+# Opt-in local capabilities; neither implies `tools-external` (HORO-2399).
+local-browser = ["zeroclaw-config/local-browser"]
+local-desktop = ["zeroclaw-config/local-desktop", "dep:core-foundation", "dep:core-graphics"]
 probe = ["dep:probe-rs"]
 # SaaS and coding-CLI integrations. Each is opt-in; the root crate forwards
 # one `tool-*` feature per integration and bundles them as `tools-saas` and
