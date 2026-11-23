@@ -1402,6 +1402,9 @@ pub struct AgentRunOverrides {
     /// killed run can resume without repeating completed side effects. `None`
     /// keeps the run stateless.
     pub progress_ledger_path: Option<PathBuf>,
+    /// Leave the ledger in place when the run succeeds. The caller then owns
+    /// its removal (the scheduler removes it only after the run is recorded).
+    pub keep_progress_ledger: bool,
     /// A root execution-tree budget shared by several `run` calls that make up
     /// one logical job (scheduler retries). When `Some`, the run spends from it
     /// instead of opening its own, so retries cannot multiply the cap.
@@ -1548,6 +1551,7 @@ pub async fn run(
     origin: TurnOrigin,
     overrides: AgentRunOverrides,
 ) -> Result<String> {
+    let keep_progress_ledger = overrides.keep_progress_ledger;
     let progress_ledger = match (
         overrides.progress_ledger_path.as_deref(),
         message.as_deref(),
@@ -1584,6 +1588,7 @@ pub async fn run(
     .await;
     if let Some(ledger) = progress_ledger
         && result.is_ok()
+        && !keep_progress_ledger
     {
         ledger.finish();
     }
