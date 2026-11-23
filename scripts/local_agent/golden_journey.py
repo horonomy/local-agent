@@ -32,7 +32,9 @@ GOVERNANCE_MODES = (
     "audit_record",
     "managed_unavailable",
 )
-ALL_CASES = MODES + GOVERNANCE_MODES
+# Autonomy journeys (HORO-2609) live in autonomy_journey.py.
+AUTONOMY_MODES: tuple[str, ...] = ()
+ALL_CASES = MODES + GOVERNANCE_MODES + AUTONOMY_MODES
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
@@ -341,6 +343,10 @@ def run_case(mode: str, binary: Path, fixture: Path, deadline: float) -> dict[st
         from governance_journey import run_governance_case
 
         return run_governance_case(mode, binary, fixture, deadline)
+    if mode in AUTONOMY_MODES:
+        from autonomy_journey import run_autonomy_case
+
+        return run_autonomy_case(mode, binary, fixture, deadline)
     if mode not in MODES or not math.isfinite(deadline) or deadline <= 0:
         return {"case": mode, "status": "invalid_input", "case_pass": False}
     if os.name != "posix":
