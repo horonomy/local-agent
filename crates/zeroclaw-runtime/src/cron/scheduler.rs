@@ -444,26 +444,10 @@ async fn run_manual_job_inner(
     }
 }
 
-pub async fn run(
-    config: Config,
-    event_tx: EventBroadcast,
-    cancel: CancellationToken,
-) -> Result<()> {
-    run_with_capability(config, event_tx, cancel, None).await
-}
-
-pub async fn run_with_capability(
-    config: Config,
-    event_tx: EventBroadcast,
-    cancel: CancellationToken,
-    execution_capability: Option<AgentExecutionCapability>,
-) -> Result<()> {
-    let poll_secs = config.reliability.scheduler_poll_secs.max(MIN_POLL_SECONDS);
-    let mut interval = time::interval(Duration::from_secs(poll_secs));
-    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-
-    crate::health::mark_component_ok(SCHEDULER_COMPONENT);
-
+/// Reconcile config-defined jobs with the database and clear in-flight locks
+/// left by a run that died. Shared by the daemon loop at startup and by
+/// [`run_due_once`], which may only call it while holding the run-due lock.
+fn prepare_scheduler_state(config: &Config) {
     // ── Declarative job sync: reconcile config-defined jobs with the DB.
     let mut jobs_with_builtin = config.cron.clone();
     if let Some(ref schedule_cron) = config.backup.schedule_cron {
@@ -493,7 +477,7 @@ pub async fn run_with_capability(
         jobs_with_builtin.insert("__builtin_backup".to_string(), backup_job);
     }
 
-    match sync_declarative_jobs(&config, &jobs_with_builtin) {
+    match sync_declarative_jobs(config, &jobs_with_builtin) {
         Ok(()) => {
             if !jobs_with_builtin.is_empty() {
                 ::zeroclaw_log::record!(
@@ -516,7 +500,7 @@ pub async fn run_with_capability(
     // ── Stale-lock recovery: any in-flight lock present at boot was left by a
     //    run that died with the previous process. Clear it so those jobs are
     //    eligible again instead of being wedged out of `due_jobs` forever.
-    match clear_stale_locks(&config) {
+    match clear_stale_locks(config) {
         Ok(0) => {}
         Ok(cleared) => ::zeroclaw_log::record!(
             INFO,
@@ -532,6 +516,29 @@ pub async fn run_with_capability(
             "Failed to clear stale cron in-flight locks at startup"
         ),
     }
+}
+
+pub async fn run(
+    config: Config,
+    event_tx: EventBroadcast,
+    cancel: CancellationToken,
+) -> Result<()> {
+    run_with_capability(config, event_tx, cancel, None).await
+}
+
+pub async fn run_with_capability(
+    config: Config,
+    event_tx: EventBroadcast,
+    cancel: CancellationToken,
+    execution_capability: Option<AgentExecutionCapability>,
+) -> Result<()> {
+    let poll_secs = config.reliability.scheduler_poll_secs.max(MIN_POLL_SECONDS);
+    let mut interval = time::interval(Duration::from_secs(poll_secs));
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+
+    crate::health::mark_component_ok(SCHEDULER_COMPONENT);
+
+    prepare_scheduler_state(&config);
 
     if config.scheduler.catch_up_on_startup {
         catch_up_overdue_jobs(&config, &event_tx, execution_capability.clone()).await;
@@ -628,6 +635,56 @@ fn resolve_execution_target(
 /// Fetch **all** overdue jobs (ignoring `max_tasks`) and execute them.
 /// Called once at scheduler startup so that jobs missed during downtime
 /// (e.g. late boot, daemon restart) are caught up immediately.
+/// What one on-demand scheduler pass did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunDueOutcome {
+    /// Every overdue job was run once.
+    Completed,
+    /// Another `run_due_once` holds the lock; nothing was run here.
+    AnotherRunnerActive,
+    /// `scheduler.enabled` is false, so no job may run.
+    SchedulerDisabled,
+}
+
+/// Run every overdue job once and return: the scheduler pass for profiles that
+/// refuse the daemon, so scheduled jobs run only when the operator asks. No
+/// listener is opened. `scheduler.enabled = false` is honored: nothing runs.
+///
+/// An exclusive file lock beside the cron database admits one `run-due` runner
+/// at a time. That excludes other `run-due` runners only. While it is held,
+/// an in-flight claim still in the database is assumed to belong to a run that
+/// died, so it is cleared; that assumption fails if any other process using
+/// this data directory is running jobs (the daemon's scheduler, or an agent
+/// calling `cron_run`), because `clear_stale_locks` spares only claims of its
+/// own process. Such a job could then run twice. Do not run `run-due` while
+/// another zeroclaw process may be running cron jobs from the same data dir.
+pub async fn run_due_once(
+    config: &Config,
+    execution_capability: Option<AgentExecutionCapability>,
+) -> Result<RunDueOutcome> {
+    if !config.scheduler.enabled {
+        return Ok(RunDueOutcome::SchedulerDisabled);
+    }
+    let lock_dir = config.data_dir.join("cron");
+    std::fs::create_dir_all(&lock_dir)?;
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_dir.join("run-due.lock"))?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(RunDueOutcome::AnotherRunnerActive),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+
+    prepare_scheduler_state(config);
+    catch_up_overdue_jobs(config, &None, execution_capability).await;
+    // Held to here: dropping the file releases the lock.
+    drop(lock_file);
+    Ok(RunDueOutcome::Completed)
+}
+
 async fn catch_up_overdue_jobs(
     config: &Config,
     event_tx: &EventBroadcast,
@@ -4924,5 +4981,96 @@ mod tests {
         );
         assert_eq!(caller_cap.remaining(), 1);
         server.abort();
+    }
+
+    fn overdue_echo_job(config: &Config, marker: &str) -> String {
+        let job = cron::add_job(config, TEST_AGENT, "* * * * *", &format!("echo {marker}"))
+            .expect("add overdue test job");
+        crate::cron::store::backdate_next_run_for_test(config, &job.id).unwrap();
+        job.id
+    }
+
+    #[tokio::test]
+    async fn run_due_once_runs_each_overdue_job_once_and_returns() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let job_id = overdue_echo_job(&config, "run-due-marker");
+
+        let outcome = run_due_once(&config, None).await.unwrap();
+        assert_eq!(outcome, RunDueOutcome::Completed);
+        let runs = cron::list_runs(&config, &job_id, 10).unwrap();
+        assert_eq!(runs.len(), 1, "the overdue job runs once");
+        assert_eq!(runs[0].status, "ok");
+        assert!(
+            runs[0]
+                .output
+                .as_deref()
+                .is_some_and(|o| o.contains("run-due-marker"))
+        );
+
+        // Its schedule advanced, so a second pass finds nothing overdue.
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::Completed
+        );
+        assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_one_run_due_runner_is_admitted_at_a_time() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp).await;
+        let job_id = overdue_echo_job(&config, "exclusive-marker");
+
+        // Another runner holds the lock.
+        let lock_dir = config.data_dir.join("cron");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_dir.join("run-due.lock"))
+            .unwrap();
+        holder.try_lock().unwrap();
+
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::AnotherRunnerActive
+        );
+        assert!(
+            cron::list_runs(&config, &job_id, 10).unwrap().is_empty(),
+            "a refused runner must not run the job"
+        );
+
+        drop(holder);
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::Completed
+        );
+        assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_due_once_honors_the_scheduler_kill_switch() {
+        let tmp = TempDir::new().unwrap();
+        let mut config = test_config(&tmp).await;
+        let job_id = overdue_echo_job(&config, "disabled-marker");
+        config.scheduler.enabled = false;
+
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::SchedulerDisabled
+        );
+        assert!(
+            cron::list_runs(&config, &job_id, 10).unwrap().is_empty(),
+            "a disabled scheduler must not run jobs"
+        );
+
+        config.scheduler.enabled = true;
+        assert_eq!(
+            run_due_once(&config, None).await.unwrap(),
+            RunDueOutcome::Completed
+        );
+        assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
     }
 }

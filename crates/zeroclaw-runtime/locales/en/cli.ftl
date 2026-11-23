@@ -167,6 +167,7 @@ cli-cron-remove-about = Remove a scheduled task
 cli-cron-update-about = Update one or more fields of an existing scheduled task
 cli-cron-pause-about = Pause a scheduled task
 cli-cron-resume-about = Resume a paused task
+cli-cron-run-due-about = Run every overdue scheduled task once, then exit (no daemon)
 
 cli-auth-login-about = Login with OAuth (OpenAI Codex, Gemini, or xAI)
 cli-auth-refresh-about = Refresh OAuth access token using refresh token
@@ -684,6 +685,9 @@ cli-cron-update-no-field = At least one of --expression, --tz, --command, --name
 cli-cron-removed = ✅ Removed cron job {$id}
 cli-cron-paused = ⏸️  Paused cron job {$id}
 cli-cron-resumed = ▶️  Resumed cron job {$id}
+cli-cron-run-due-done = ✅ Ran all overdue cron jobs
+cli-cron-run-due-busy = ⏳ Another cron run-due is already active; nothing was run
+cli-cron-run-due-disabled = 🚫 The scheduler is disabled (scheduler.enabled = false); no jobs were run
 cli-cron-expr = {"  "}Expr  : {$v}
 cli-cron-expr2 = {"  "}Expr: {$v}
 cli-cron-next = {"  "}Next  : {$v}

@@ -980,6 +980,8 @@ Examples:
         /// Task ID
         id: String,
     },
+    /// Run every overdue scheduled task once, then exit (no daemon)
+    RunDue,
 }
 
 /// Memory management subcommands

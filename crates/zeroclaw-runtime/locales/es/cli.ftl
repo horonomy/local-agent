@@ -154,6 +154,7 @@ cli-cron-remove-about = Eliminar una tarea programada
 cli-cron-update-about = Actualizar uno o más campos de una tarea programada existente
 cli-cron-pause-about = Pausar una tarea programada
 cli-cron-resume-about = Reanudar una tarea pausada
+cli-cron-run-due-about = Ejecutar una vez todas las tareas programadas vencidas y salir (sin daemon)
 cli-auth-login-about = Iniciar sesión con OAuth (OpenAI Codex, Gemini o xAI)
 cli-auth-refresh-about = Actualizar el token de acceso OAuth usando el token de actualización
 cli-auth-logout-about = Eliminar perfil de autenticación
@@ -545,6 +546,9 @@ cli-cron-update-no-field = Se debe proporcionar al menos uno de --expression, --
 cli-cron-removed = ✅ Tarea cron eliminada {$id}
 cli-cron-paused = ⏸️  Tarea cron pausada {$id}
 cli-cron-resumed = ▶️  Tarea cron reanudada {$id}
+cli-cron-run-due-done = ✅ Se ejecutaron todas las tareas cron vencidas
+cli-cron-run-due-busy = ⏳ Ya hay otra ejecución de cron run-due activa; no se ejecutó nada
+cli-cron-run-due-disabled = 🚫 El planificador está desactivado (scheduler.enabled = false); no se ejecutó ningún trabajo
 cli-cron-expr = {"  "}Expr  : {$v}
 cli-cron-expr2 = {"  "}Expr: {$v}
 cli-cron-next = {"  "}Siguiente  : {$v}
