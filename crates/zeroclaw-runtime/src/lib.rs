@@ -1,3 +1,7 @@
+// `agent::run` is a very deep future; proving it `Send` walks reqwest/h2 types
+// and sits close to the default limit of 128, so a single extra captured value
+// in `run` overflows the check (E0275). This only raises how deep rustc looks.
+#![recursion_limit = "256"]
 #![allow(
     clippy::to_string_in_format_args,
     clippy::useless_format,
