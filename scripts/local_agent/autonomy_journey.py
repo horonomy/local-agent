@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -601,6 +602,245 @@ def run_crash_resume(binary: Path, fixture: Path, deadline: float) -> dict[str, 
     return result
 
 
+# --- scheduled_crash_resume (HORO-2613) ----------------------------------------
+
+SCHEDULE_LEAD_SECONDS = 3.0
+ADD_TIMEOUT = 30.0
+
+
+def cron_add_argv(binary: Path, root: Path, due: datetime) -> list[str]:
+    """`cron add-at` for an agent job that becomes due at `due` (UTC)."""
+    stamp = due.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [
+        str(binary), "--config-dir", str(root / "config"),
+        "cron", "add-at", "--agent", "golden", "--prompt", stamp, CR_PROMPT,
+    ]
+
+
+def run_due_argv(binary: Path, root: Path) -> list[str]:
+    return [str(binary), "--config-dir", str(root / "config"), "cron", "run-due"]
+
+
+def add_due_job(
+    binary: Path, root: Path, env: Mapping[str, str], due: datetime
+) -> tuple[bool, str]:
+    """Create the due agent job; (False, detail) on failure or a hung CLI."""
+    try:
+        added = subprocess.run(
+            cron_add_argv(binary, root, due), env=dict(env), cwd=root,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=ADD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "cron add-at timed out"
+    if added.returncode != 0:
+        return False, added.stderr[-300:].decode("utf-8", "replace")
+    return True, ""
+
+
+def sample_tree_while_alive(
+    process: subprocess.Popen[bytes], inspect: Any
+) -> tuple[bool, dict[str, list[str]]]:
+    """Inspect the process tree once and report whether the sample counts: it
+    only does if the root was still alive both before and after the inspection,
+    since a tree that exited meanwhile reads as a clean one."""
+    if process.poll() is not None:
+        return False, {}
+    listeners = inspect(process.pid)
+    return process.poll() is None, dict(listeners)
+
+
+def resume_ledgers(root: Path) -> list[Path]:
+    """Scheduled-job resume ledgers still on disk under `root`."""
+    return sorted(root.glob("**/cron/resume/*.ledger"))
+
+
+def run_scheduled_crash_resume(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "scheduled_crash_resume"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(root, server.server_port, argv, 6)
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            # The job is only picked up once its slot has arrived.
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            command = run_due_argv(binary, root)
+            kill = kill_after_nth_dispatch(
+                command, count_file, 2, deadline, env=env, cwd=root,
+                output=root / "run1.log",
+            )
+            ledger_after_kill = len(resume_ledgers(root))
+            resumed = resume(
+                command, count_file, deadline, env=env, cwd=root,
+                output=root / "run2.log",
+            )
+            verdict = crash_resume_verdict(
+                kill, resumed, provider.max_notices,
+                bool(resume_ledgers(root)), provider.bad_request,
+            )
+            if verdict["pass"] and ledger_after_kill != 1:
+                verdict = {"pass": False, "reason": "ledger_count_after_kill_not_one",
+                           "ledgers": ledger_after_kill}
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "killed_after": kill.counts,
+                "total_dispatches": resumed.counts,
+                "resume_exit": resumed.exit_code,
+                "ledgers_after_kill": ledger_after_kill,
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {
+                    name: _log_tail(root / name) for name in ("run1.log", "run2.log")
+                }
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
+# --- scheduled_due (HORO-2611) ---------------------------------------------------
+
+
+def scheduled_due_verdict(
+    *,
+    control_seen: bool,
+    sampled: bool,
+    ledger_seen_mid_run: bool,
+    listeners: Mapping[str, Sequence[str]],
+    exit_code: int | None,
+    timed_out: bool,
+    group_clean: bool,
+    counts: Mapping[str, int],
+    ledger_left: bool,
+    bad_request: bool,
+) -> dict[str, Any]:
+    """Pass only when a packaged `cron run-due` ran the due agent job to
+    completion (exit 0, all three planned dispatches), held no listening socket
+    while it ran (checked against a positive control, sampled mid-run), left no
+    process behind and removed its resume ledger."""
+    if bad_request:
+        return {"pass": False, "reason": "bad_provider_request"}
+    if not control_seen:
+        return {"pass": False, "reason": "listener_probe_blind"}
+    if not sampled:
+        return {"pass": False, "reason": "tree_not_sampled_mid_run"}
+    if listeners:
+        return {"pass": False, "reason": "listener_found", "listeners": dict(listeners)}
+    if not ledger_seen_mid_run:
+        return {"pass": False, "reason": "no_ledger_during_run"}
+    if timed_out or exit_code is None:
+        return {"pass": False, "reason": "run_due_timed_out"}
+    if exit_code != 0:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": exit_code}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    if dict(counts) != {CR_TOOL_DISPATCH: len(CR_CALLS)}:
+        return {"pass": False, "reason": "dispatch_mismatch", "observed": dict(counts)}
+    if ledger_left:
+        return {"pass": False, "reason": "ledger_not_removed"}
+    return {"pass": True, "reason": "due_job_ran_once_without_listener"}
+
+
+def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str, Any]:
+    import listener_probe
+
+    case = "scheduled_due"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(root, server.server_port, argv, 6)
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            control_seen = listener_probe.positive_control()
+            start = time.monotonic()
+            process = _spawn(run_due_argv(binary, root), env, root, root / "run.log")
+            sampled, listeners, timed_out = False, {}, False
+            ledger_seen_mid_run = False
+            try:
+                while process.poll() is None:
+                    if time.monotonic() - start >= deadline:
+                        timed_out = True
+                        break
+                    if not sampled and len(read_dispatches(count_file)) >= 2:
+                        # The provider holds its next reply, so the tree is
+                        # alive and mid-job while it is inspected.
+                        ledger_seen_mid_run = bool(resume_ledgers(root))
+                        sampled, listeners = sample_tree_while_alive(
+                            process, listener_probe.inspect_tree
+                        )
+                    time.sleep(POLL_INTERVAL)
+            finally:
+                _, clean = _sigkill_group(process)
+            verdict = scheduled_due_verdict(
+                control_seen=control_seen,
+                sampled=sampled,
+                ledger_seen_mid_run=ledger_seen_mid_run,
+                listeners=listeners,
+                exit_code=None if timed_out else process.returncode,
+                timed_out=timed_out,
+                group_clean=clean,
+                counts=read_counts(count_file),
+                ledger_left=bool(resume_ledgers(root)),
+                bad_request=provider.bad_request,
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "total_dispatches": read_counts(count_file),
+                "exit_code": None if timed_out else process.returncode,
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {"run.log": _log_tail(root / "run.log")}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -610,6 +850,10 @@ def run_autonomy_case(
         return {"case": mode, "status": "unsupported_platform", "case_pass": False}
     if mode == "crash_resume":
         return run_crash_resume(binary, fixture, deadline)
+    if mode == "scheduled_crash_resume":
+        return run_scheduled_crash_resume(binary, fixture, deadline)
+    if mode == "scheduled_due":
+        return run_scheduled_due(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 

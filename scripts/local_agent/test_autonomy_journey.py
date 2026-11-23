@@ -227,7 +227,7 @@ class VerdictTests(unittest.TestCase):
         bad_kill = aj.KillResult(False, False, True, True, {}, 1.0, 0)
         timed_out = aj.ResumeResult(None, True, True, {"echo": 2}, {"echo": 2}, 9.0)
         cases = {
-            "repeat": (verdict(resumed=repeated), "resume_failed" if False else "dispatch_mismatch"),
+            "repeat": (verdict(resumed=repeated), "dispatch_mismatch"),
             "lost": (verdict(resumed=lost), "resume_failed"),
             "late kill": (verdict(kill=late_kill), "kill_not_between_calls"),
             "no kill": (verdict(kill=bad_kill), "kill_failed"),
@@ -240,6 +240,99 @@ class VerdictTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertFalse(out["pass"])
                 self.assertEqual(out["reason"], reason)
+
+    def test_scheduled_journey_commands_target_the_agent_job_and_run_due(self) -> None:
+        from datetime import datetime, timezone
+        due = datetime(2030, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        add = aj.cron_add_argv(Path("/bin/za"), Path("/r"), due)
+        self.assertEqual(
+            add,
+            ["/bin/za", "--config-dir", "/r/config", "cron", "add-at", "--agent", "golden",
+             "--prompt", "2030-01-02T03:04:05Z", aj.CR_PROMPT],
+        )
+        self.assertEqual(
+            aj.run_due_argv(Path("/bin/za"), Path("/r")),
+            ["/bin/za", "--config-dir", "/r/config", "cron", "run-due"],
+        )
+
+    def test_resume_ledgers_finds_only_scheduled_resume_files(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            resume_dir = root / "home" / "cron" / "resume"
+            resume_dir.mkdir(parents=True)
+            (resume_dir / "job-1.ledger").write_text("x")
+            (root / "other.ledger").write_text("x")
+            (resume_dir / "note.txt").write_text("x")
+            self.assertEqual(aj.resume_ledgers(root), [resume_dir / "job-1.ledger"])
+
+    def test_scheduled_due_verdict_fails_closed(self) -> None:
+        good = dict(
+            control_seen=True, sampled=True, ledger_seen_mid_run=True, listeners={}, exit_code=0, timed_out=False,
+            group_clean=True, counts={"echo": 3}, ledger_left=False, bad_request=False,
+        )
+        self.assertTrue(aj.scheduled_due_verdict(**good)["pass"])
+        cases = {
+            "blind probe": ({"control_seen": False}, "listener_probe_blind"),
+            "not sampled": ({"sampled": False}, "tree_not_sampled_mid_run"),
+            "listener": ({"listeners": {"1": ["127.0.0.1:80"]}}, "listener_found"),
+            "timeout": ({"timed_out": True, "exit_code": None}, "run_due_timed_out"),
+            "bad exit": ({"exit_code": 1}, "unexpected_exit"),
+            "dirty group": ({"group_clean": False}, "group_not_clean"),
+            "repeat": ({"counts": {"echo": 4}}, "dispatch_mismatch"),
+            "short": ({"counts": {"echo": 2}}, "dispatch_mismatch"),
+            "ledger left": ({"ledger_left": True}, "ledger_not_removed"),
+            "no ledger mid-run": ({"ledger_seen_mid_run": False}, "no_ledger_during_run"),
+            "bad request": ({"bad_request": True}, "bad_provider_request"),
+        }
+        for label, (change, reason) in cases.items():
+            with self.subTest(label):
+                out = aj.scheduled_due_verdict(**{**good, **change})
+                self.assertFalse(out["pass"])
+                self.assertEqual(out["reason"], reason)
+
+    def test_a_tree_that_exited_during_the_sample_does_not_count(self) -> None:
+        class Proc:
+            pid = 42
+
+            def __init__(self, polls: list) -> None:
+                self.polls = polls
+
+            def poll(self):
+                return self.polls.pop(0)
+
+        calls = []
+
+        def inspect(pid):
+            calls.append(pid)
+            return {"42": ["127.0.0.1:9"]}
+
+        # Alive before and after: the sample counts and carries the listeners.
+        self.assertEqual(
+            aj.sample_tree_while_alive(Proc([None, None]), inspect),
+            (True, {"42": ["127.0.0.1:9"]}),
+        )
+        # Exited before the sample: never inspected.
+        calls.clear()
+        self.assertEqual(aj.sample_tree_while_alive(Proc([0]), inspect), (False, {}))
+        self.assertEqual(calls, [])
+        # Exited during the inspection: a "clean" reading must not count.
+        sampled, _ = aj.sample_tree_while_alive(Proc([None, 0]), lambda pid: {})
+        self.assertFalse(sampled)
+
+    def test_add_due_job_reports_a_hung_cli_as_a_setup_failure(self) -> None:
+        import datetime as dt
+        with tempfile.TemporaryDirectory() as d:
+            original = aj.ADD_TIMEOUT
+            aj.ADD_TIMEOUT = 0.2
+            try:
+                fake = Path(d) / "slow"
+                fake.write_text("#!/bin/sh\nsleep 5\n")
+                fake.chmod(0o755)
+                ok, detail = aj.add_due_job(fake, Path(d), {}, dt.datetime.now(dt.timezone.utc))
+            finally:
+                aj.ADD_TIMEOUT = original
+        self.assertFalse(ok)
+        self.assertIn("timed out", detail)
 
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
