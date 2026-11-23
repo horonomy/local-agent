@@ -360,6 +360,24 @@ def scripted_reply(
     }
 
 
+def usage_response_bytes(
+    reply: dict[str, Any], streaming: bool, prompt_tokens: int | None
+) -> tuple[bytes, str]:
+    """`base.response_bytes` plus an OpenAI-style `usage` block when asked."""
+    if prompt_tokens is None:
+        return base.response_bytes(reply, streaming)
+    usage = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": 0,
+        "total_tokens": prompt_tokens,
+    }
+    if not streaming:
+        return base.response_bytes({**reply, "usage": usage}, False)
+    payload, kind = base.response_bytes(reply, True)
+    tail = ("data: " + json.dumps({"choices": [], "usage": usage}) + "\n\n").encode()
+    return payload.replace(b"data: [DONE]\n\n", tail + b"data: [DONE]\n\n"), kind
+
+
 def ledger_notices_in(body: Mapping[str, Any]) -> int:
     """How many tool results in a provider request are ledger skip notices."""
     count = 0
@@ -383,6 +401,10 @@ class ScriptedProvider:
     # between two planned calls instead of racing past all of them.
     slow_after_results: int | None = None
     slow_seconds: float = 1.0
+    # Answer every completion with this HTTP status instead of a reply.
+    fail_status: int | None = None
+    # Report this many prompt tokens of usage with every reply.
+    usage_prompt_tokens: int | None = None
     requests: int = 0
     max_notices: int = 0
     bad_request: bool = False
@@ -415,15 +437,23 @@ class ScriptedProvider:
                     with owner.lock:
                         owner.requests += 1
                         owner.max_notices = max(owner.max_notices, ledger_notices_in(body))
+                    if owner.fail_status is not None:
+                        self.send_response(owner.fail_status)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"{}")
+                        return
                     if owner.slow_after_results is not None and sum(
                         1
                         for m in body["messages"]
                         if isinstance(m, dict) and m.get("role") == "tool"
                     ) == owner.slow_after_results:
                         time.sleep(owner.slow_seconds)
-                    payload, kind = base.response_bytes(
+                    payload, kind = usage_response_bytes(
                         scripted_reply(body, owner.plan, owner.final),
                         bool(body.get("stream")),
+                        owner.usage_prompt_tokens,
                     )
                     self._send(payload, kind)
                 except (ValueError, TypeError, OSError, RecursionError):
@@ -449,7 +479,17 @@ class ScriptedProvider:
 
 
 def render_autonomy_config(
-    root: Path, server_port: int, fixture_argv: Sequence[str], max_iterations: int
+    root: Path,
+    server_port: int,
+    fixture_argv: Sequence[str],
+    max_iterations: int,
+    *,
+    tree_cap: int | None = None,
+    scheduler_retries: int | None = None,
+    backoff_ms: int = 50,
+    risk_level: str = "supervised",
+    daily_limit_usd: float | None = None,
+    price_per_million: float | None = None,
 ) -> str:
     quote = json.dumps
     tools = [CR_TOOL]
@@ -459,7 +499,7 @@ uri = {quote(f"http://127.0.0.1:{server_port}/v1")}
 model = "golden"
 wire_api = "chat_completions"
 native_tools = true
-timeout_secs = 5
+timeout_secs = 5{f"{chr(10)}pricing = {{ golden = {price_per_million} }}" if price_per_million is not None else ""}
 [agents.golden]
 model_provider = "custom.fixture"
 risk_profile = "golden"
@@ -472,9 +512,9 @@ backend = "none"
 [runtime_profiles.golden]
 agentic = true
 max_tool_iterations = {max_iterations}
-parallel_tools = false
+parallel_tools = false{f"{chr(10)}max_execution_tree_iterations = {tree_cap}" if tree_cap is not None else ""}
 [risk_profiles.golden]
-level = "supervised"
+level = {quote(risk_level)}
 workspace_only = true
 allowed_tools = {quote(tools)}
 auto_approve = {quote(tools)}
@@ -488,8 +528,8 @@ args = {quote(list(fixture_argv[1:]))}
 tool_timeout_secs = 5
 [mcp_bundles.local_fixture]
 servers = ["fixture"]
-[reliability]
-provider_retries = 0
+{f"[cost]{chr(10)}enabled = true{chr(10)}daily_limit_usd = {daily_limit_usd}{chr(10)}" if daily_limit_usd is not None else ""}[reliability]
+provider_retries = 0{f"{chr(10)}scheduler_retries = {scheduler_retries}{chr(10)}provider_backoff_ms = {backoff_ms}" if scheduler_retries is not None else ""}
 """
 
 
@@ -647,6 +687,25 @@ def sample_tree_while_alive(
         return False, {}
     listeners = inspect(process.pid)
     return process.poll() is None, dict(listeners)
+
+
+def read_job_outputs(root: Path) -> list[str]:
+    """`last_output` of every job in the cron database(s) under `root`, read
+    through a read-only SQLite connection. Empty if none can be read."""
+    import sqlite3
+
+    outputs: list[str] = []
+    for db in sorted(root.glob("**/cron/jobs.db")):
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            try:
+                rows = conn.execute("SELECT last_output FROM cron_jobs").fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        outputs.extend(str(row[0]) for row in rows if row[0] is not None)
+    return outputs
 
 
 def resume_ledgers(root: Path) -> list[Path]:
@@ -946,6 +1005,325 @@ def run_scheduled_concurrent_once(
     return result
 
 
+# --- retry_budget_shared (HORO-2611/LA5-4) -----------------------------------------
+
+RETRY_TREE_CAP = 2
+RETRY_ALLOWED = 3  # scheduler_retries: four attempts without a shared budget
+# The scheduler sleeps max(provider_backoff_ms, 200) ms before a retry, so two
+# requests from two attempts take at least this long; two requests inside one
+# attempt would not.
+RETRY_MIN_ELAPSED = 0.2
+
+
+def retry_budget_verdict(
+    *,
+    provider_requests: int,
+    exit_code: int | None,
+    timed_out: bool,
+    group_clean: bool,
+    counts: Mapping[str, int],
+    elapsed: float,
+) -> dict[str, Any]:
+    """Pass only when a due job whose provider always fails spent exactly the
+    execution-tree cap across all of its retries. Unshared retries would show
+    `RETRY_ALLOWED + 1` requests; fewer than the cap means the path never ran."""
+    if timed_out or exit_code is None:
+        return {"pass": False, "reason": "run_due_timed_out"}
+    if exit_code != 0:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": exit_code}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    if sum(counts.values()) != 0:
+        return {"pass": False, "reason": "unexpected_tool_dispatch", "observed": dict(counts)}
+    if provider_requests < RETRY_TREE_CAP:
+        return {"pass": False, "reason": "job_did_not_reach_provider",
+                "requests": provider_requests}
+    if provider_requests != RETRY_TREE_CAP:
+        return {"pass": False, "reason": "retries_multiplied_the_cap",
+                "requests": provider_requests}
+    if elapsed < RETRY_MIN_ELAPSED:
+        return {"pass": False, "reason": "no_retry_backoff_observed", "elapsed": round(elapsed, 2)}
+    return {"pass": True, "reason": "retries_spent_one_shared_cap"}
+
+
+def run_retry_budget_shared(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "retry_budget_shared"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, fail_status=500)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(
+                    root, server.server_port, argv, 6,
+                    tree_cap=RETRY_TREE_CAP, scheduler_retries=RETRY_ALLOWED,
+                )
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            ran = resume(
+                run_due_argv(binary, root), count_file, deadline, env=env, cwd=root,
+                output=root / "run.log",
+            )
+            verdict = retry_budget_verdict(
+                provider_requests=provider.requests,
+                exit_code=ran.exit_code,
+                timed_out=ran.timed_out,
+                group_clean=ran.group_clean,
+                counts=ran.counts,
+                elapsed=ran.elapsed,
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "provider_requests": provider.requests,
+                "exit_code": ran.exit_code,
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {"run.log": _log_tail(root / "run.log")}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
+# --- scheduled_policy_deny (HORO-2611/LA5-4) -----------------------------------------
+
+# scheduler.rs run_agent_job_inner: "blocked by security policy: autonomy is read-only"
+POLICY_BLOCK_PREFIX = "blocked by security policy:"
+DENY_BACKOFF_MS = 2000
+DENY_RETRIES = 3
+DENY_ELAPSED_LIMIT = 4.0  # a retry sleeps DENY_BACKOFF_MS before each attempt
+
+
+def policy_deny_verdict(
+    *,
+    exit_code: int | None,
+    timed_out: bool,
+    group_clean: bool,
+    elapsed: float,
+    provider_requests: int,
+    counts: Mapping[str, int],
+    list_output: str,
+    job_outputs: Sequence[str],
+) -> dict[str, Any]:
+    """Pass only when a due job under a read-only profile was attempted and
+    refused by the security policy: the job's recorded output is the policy
+    block (not merely some failure), `cron list` shows an error, nothing
+    reached the provider or the tool, and no retry was attempted."""
+    if timed_out or exit_code is None:
+        return {"pass": False, "reason": "run_due_timed_out"}
+    if exit_code != 0:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": exit_code}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    if "(error)" not in list_output:
+        return {"pass": False, "reason": "job_did_not_run_and_fail"}
+    if not any(
+        text.startswith(POLICY_BLOCK_PREFIX) and "read-only" in text for text in job_outputs
+    ):
+        return {"pass": False, "reason": "failure_was_not_the_read_only_policy_block",
+                "outputs": [text[:120] for text in job_outputs]}
+    if provider_requests != 0 or sum(counts.values()) != 0:
+        return {"pass": False, "reason": "denied_job_reached_provider_or_tool",
+                "requests": provider_requests, "dispatches": dict(counts)}
+    if elapsed >= DENY_ELAPSED_LIMIT:
+        return {"pass": False, "reason": "denial_was_retried", "elapsed": round(elapsed, 2)}
+    return {"pass": True, "reason": "denied_once_without_retry"}
+
+
+def run_scheduled_policy_deny(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "scheduled_policy_deny"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(
+                    root, server.server_port, argv, 6,
+                    scheduler_retries=DENY_RETRIES, backoff_ms=DENY_BACKOFF_MS,
+                    risk_level="readonly",
+                )
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            ran = resume(
+                run_due_argv(binary, root), count_file, deadline, env=env, cwd=root,
+                output=root / "run.log",
+            )
+            try:
+                listed = subprocess.run(
+                    [str(binary), "--config-dir", str(root / "config"), "cron", "list"],
+                    env=env, cwd=root, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=ADD_TIMEOUT,
+                ).stdout
+            except subprocess.TimeoutExpired:
+                listed = ""
+            verdict = policy_deny_verdict(
+                exit_code=ran.exit_code,
+                timed_out=ran.timed_out,
+                group_clean=ran.group_clean,
+                elapsed=ran.elapsed,
+                provider_requests=provider.requests,
+                counts=ran.counts,
+                list_output=listed,
+                job_outputs=read_job_outputs(root),
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "provider_requests": provider.requests,
+                "elapsed": round(ran.elapsed, 2),
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {"run.log": _log_tail(root / "run.log")}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
+# --- cost_budget_stop (HORO-2615) --------------------------------------------------
+
+COST_PROMPT_TOKENS = 10_000
+COST_PRICE_PER_MILLION = 1000.0  # one reply costs $10
+COST_TINY_LIMIT_USD = 0.001
+COST_ROOMY_LIMIT_USD = 1000.0
+COST_STOP_TEXT = "Budget exceeded"
+
+
+def cost_stop_verdict(
+    *,
+    control: Mapping[str, Any],
+    stopped: Mapping[str, Any],
+    bad_request: bool,
+) -> dict[str, Any]:
+    """Pass only when the same job, priced the same, ran to completion under a
+    roomy daily limit (the control: exit 0, all four provider requests, three
+    dispatches) and stopped under a tiny one: non-zero exit, a budget message,
+    exactly one provider request and one dispatch (no call after the limit was
+    crossed) and a clean process group."""
+    if bad_request:
+        return {"pass": False, "reason": "bad_provider_request"}
+    for label, run in (("control", control), ("stopped", stopped)):
+        if run.get("timed_out") or run.get("exit_code") is None:
+            return {"pass": False, "reason": f"{label}_timed_out"}
+        if not run.get("group_clean"):
+            return {"pass": False, "reason": f"{label}_group_not_clean"}
+    if control["exit_code"] != 0 or control["requests"] != len(CR_CALLS) + 1:
+        return {"pass": False, "reason": "control_did_not_complete",
+                "exit_code": control["exit_code"], "requests": control["requests"]}
+    if control["counts"] != {CR_TOOL_DISPATCH: len(CR_CALLS)}:
+        return {"pass": False, "reason": "control_dispatch_mismatch",
+                "observed": dict(control["counts"])}
+    if stopped["exit_code"] == 0:
+        return {"pass": False, "reason": "limit_did_not_stop_the_run"}
+    if COST_STOP_TEXT not in stopped.get("output", ""):
+        return {"pass": False, "reason": "no_budget_message"}
+    if stopped["requests"] != 1:
+        return {"pass": False, "reason": "provider_called_after_limit",
+                "requests": stopped["requests"]}
+    if stopped["counts"] != {CR_TOOL_DISPATCH: 1}:
+        return {"pass": False, "reason": "stopped_dispatch_mismatch",
+                "observed": dict(stopped["counts"])}
+    return {"pass": True, "reason": "limit_stopped_the_run_after_one_priced_reply"}
+
+
+def _cost_run(
+    binary: Path, fixture: Path, deadline: float, daily_limit_usd: float
+) -> tuple[dict[str, Any], bool]:
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, usage_prompt_tokens=COST_PROMPT_TOKENS)
+    server, thread = provider.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(
+                    root, server.server_port, argv, 6,
+                    daily_limit_usd=daily_limit_usd,
+                    price_per_million=COST_PRICE_PER_MILLION,
+                )
+            )
+            command = agent_argv(binary, root, root / "progress.ledger")[:-2]
+            ran = resume(
+                command, count_file, deadline, env=base.build_environment(root / "home"),
+                cwd=root, output=root / "run.log",
+            )
+            return {
+                "exit_code": ran.exit_code,
+                "timed_out": ran.timed_out,
+                "group_clean": ran.group_clean,
+                "requests": provider.requests,
+                "counts": ran.counts,
+                "output": _log_tail(root / "run.log", 2000),
+            }, provider.bad_request
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def run_cost_budget_stop(binary: Path, fixture: Path, deadline: float) -> dict[str, Any]:
+    case = "cost_budget_stop"
+    control, bad_a = _cost_run(binary, fixture, deadline, COST_ROOMY_LIMIT_USD)
+    stopped, bad_b = _cost_run(binary, fixture, deadline, COST_TINY_LIMIT_USD)
+    verdict = cost_stop_verdict(control=control, stopped=stopped, bad_request=bad_a or bad_b)
+    result: dict[str, Any] = {
+        "case": case,
+        "status": "completed",
+        "case_pass": bool(verdict["pass"]),
+        "verdict": verdict,
+        "control": {k: control[k] for k in ("exit_code", "requests", "counts")},
+        "stopped": {k: stopped[k] for k in ("exit_code", "requests", "counts")},
+    }
+    if not result["case_pass"]:
+        result["stopped_output_tail"] = stopped.get("output", "")[-600:]
+    return result
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -961,6 +1339,12 @@ def run_autonomy_case(
         return run_scheduled_due(binary, fixture, deadline)
     if mode == "scheduled_concurrent_once":
         return run_scheduled_concurrent_once(binary, fixture, deadline)
+    if mode == "retry_budget_shared":
+        return run_retry_budget_shared(binary, fixture, deadline)
+    if mode == "scheduled_policy_deny":
+        return run_scheduled_policy_deny(binary, fixture, deadline)
+    if mode == "cost_budget_stop":
+        return run_cost_budget_stop(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 

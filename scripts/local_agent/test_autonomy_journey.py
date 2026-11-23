@@ -357,6 +357,133 @@ class VerdictTests(unittest.TestCase):
                 self.assertFalse(out["pass"])
                 self.assertEqual(out["reason"], reason)
 
+    def test_retry_budget_and_policy_deny_verdicts_fail_closed(self) -> None:
+        good = dict(exit_code=0, timed_out=False, group_clean=True, counts={}, elapsed=1.0)
+        ok = aj.retry_budget_verdict(provider_requests=2, **good)
+        self.assertTrue(ok["pass"], ok)
+        for label, change, reason in (
+            ("multiplied", {"provider_requests": 4}, "retries_multiplied_the_cap"),
+            ("never ran", {"provider_requests": 0}, "job_did_not_reach_provider"),
+            ("tool ran", {"counts": {"echo": 1}}, "unexpected_tool_dispatch"),
+            ("bad exit", {"exit_code": 1}, "unexpected_exit"),
+            ("timeout", {"timed_out": True, "exit_code": None}, "run_due_timed_out"),
+            ("dirty", {"group_clean": False}, "group_not_clean"),
+            ("no backoff", {"elapsed": 0.05}, "no_retry_backoff_observed"),
+        ):
+            with self.subTest("retry " + label):
+                out = aj.retry_budget_verdict(**{**good, "provider_requests": 2, **change})
+                self.assertEqual(out["reason"], reason)
+
+        deny = dict(
+            exit_code=0, timed_out=False, group_clean=True, elapsed=0.5,
+            provider_requests=0, counts={}, list_output="last=x (error)",
+            job_outputs=["blocked by security policy: autonomy is read-only"],
+        )
+        self.assertTrue(aj.policy_deny_verdict(**deny)["pass"])
+        for label, change, reason in (
+            ("never ran", {"list_output": "last=x (ok)"}, "job_did_not_run_and_fail"),
+            ("other failure", {"job_outputs": ["cron target admission failed: x"]}, "failure_was_not_the_read_only_policy_block"),
+            ("different policy block", {"job_outputs": ["blocked by security policy: rate limit exceeded"]}, "failure_was_not_the_read_only_policy_block"),
+            ("no output", {"job_outputs": []}, "failure_was_not_the_read_only_policy_block"),
+            ("reached provider", {"provider_requests": 1}, "denied_job_reached_provider_or_tool"),
+            ("tool ran", {"counts": {"echo": 1}}, "denied_job_reached_provider_or_tool"),
+            ("retried", {"elapsed": 9.0}, "denial_was_retried"),
+            ("bad exit", {"exit_code": 2}, "unexpected_exit"),
+            ("timeout", {"timed_out": True, "exit_code": None}, "run_due_timed_out"),
+            ("dirty", {"group_clean": False}, "group_not_clean"),
+        ):
+            with self.subTest("deny " + label):
+                self.assertEqual(
+                    aj.policy_deny_verdict(**{**deny, **change})["reason"], reason
+                )
+
+    def test_cost_stop_verdict_fails_closed(self) -> None:
+        control = dict(exit_code=0, timed_out=False, group_clean=True, requests=4,
+                       counts={"echo": 3}, output="FINAL")
+        stopped = dict(exit_code=1, timed_out=False, group_clean=True, requests=1,
+                       counts={"echo": 1}, output="Error: Budget exceeded: $10")
+        ok = aj.cost_stop_verdict(control=control, stopped=stopped, bad_request=False)
+        self.assertTrue(ok["pass"], ok)
+        cases = {
+            "bad request": (control, stopped, True, "bad_provider_request"),
+            "control short": ({**control, "requests": 2}, stopped, False, "control_did_not_complete"),
+            "control failed": ({**control, "exit_code": 1}, stopped, False, "control_did_not_complete"),
+            "control dispatch": ({**control, "counts": {"echo": 2}}, stopped, False, "control_dispatch_mismatch"),
+            "not stopped": (control, {**stopped, "exit_code": 0}, False, "limit_did_not_stop_the_run"),
+            "no message": (control, {**stopped, "output": "boom"}, False, "no_budget_message"),
+            "called after": (control, {**stopped, "requests": 2}, False, "provider_called_after_limit"),
+            "extra dispatch": (control, {**stopped, "counts": {"echo": 2}}, False, "stopped_dispatch_mismatch"),
+            "stop timeout": (control, {**stopped, "timed_out": True, "exit_code": None}, False, "stopped_timed_out"),
+            "control dirty": ({**control, "group_clean": False}, stopped, False, "control_group_not_clean"),
+        }
+        for label, (c, st, bad, reason) in cases.items():
+            with self.subTest(label):
+                out = aj.cost_stop_verdict(control=c, stopped=st, bad_request=bad)
+                self.assertFalse(out["pass"])
+                self.assertEqual(out["reason"], reason)
+
+    def test_usage_response_adds_usage_to_plain_and_streamed_replies(self) -> None:
+        reply = aj.scripted_reply({"messages": []}, aj.CR_CALLS, "END")
+        plain, _ = aj.usage_response_bytes(reply, False, 7)
+        self.assertEqual(json.loads(plain)["usage"]["prompt_tokens"], 7)
+        streamed, kind = aj.usage_response_bytes(reply, True, 7)
+        self.assertEqual(kind, "text/event-stream")
+        self.assertIn(b'"usage"', streamed)
+        self.assertTrue(streamed.endswith(b"data: [DONE]\n\n"))
+        untouched, _ = aj.usage_response_bytes(reply, False, None)
+        self.assertNotIn("usage", json.loads(untouched))
+
+    def test_read_job_outputs_reads_the_cron_database_read_only(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(aj.read_job_outputs(root), [])
+            db_dir = root / "home" / "cron"
+            db_dir.mkdir(parents=True)
+            conn = sqlite3.connect(db_dir / "jobs.db")
+            conn.execute("CREATE TABLE cron_jobs (id TEXT, last_output TEXT)")
+            conn.execute("INSERT INTO cron_jobs VALUES ('a', 'blocked by security policy: x')")
+            conn.execute("INSERT INTO cron_jobs VALUES ('b', NULL)")
+            conn.commit()
+            conn.close()
+            self.assertEqual(aj.read_job_outputs(root), ["blocked by security policy: x"])
+
+    def test_config_knobs_render_only_when_asked(self) -> None:
+        argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
+        plain = aj.render_autonomy_config(Path("/r"), 1, argv, 6)
+        for absent in ("max_execution_tree_iterations", "scheduler_retries", "[cost]", "pricing"):
+            self.assertNotIn(absent, plain)
+        self.assertIn('level = "supervised"', plain)
+        tuned = aj.render_autonomy_config(
+            Path("/r"), 1, argv, 6, tree_cap=2, scheduler_retries=3, backoff_ms=9,
+            risk_level="readonly", daily_limit_usd=0.5, price_per_million=7.0,
+        )
+        for present in (
+            "max_execution_tree_iterations = 2", "scheduler_retries = 3",
+            "provider_backoff_ms = 9", 'level = "readonly"', "daily_limit_usd = 0.5",
+            "pricing = { golden = 7.0 }",
+        ):
+            self.assertIn(present, tuned)
+
+    def test_provider_fail_status_answers_every_completion_with_that_status(self) -> None:
+        import urllib.error, urllib.request
+        provider = aj.ScriptedProvider(aj.CR_CALLS, "END", fail_status=500)
+        server, thread = provider.start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                data=json.dumps({"messages": []}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(caught.exception.code, 500)
+            self.assertEqual(provider.requests, 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
         cfg = aj.render_autonomy_config(Path("/r"), 1234, argv, 6)
