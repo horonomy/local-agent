@@ -484,6 +484,26 @@ class VerdictTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_background_exit_verdict_fails_closed(self) -> None:
+        clean = dict(exited=True, exit_code=0, leftover=[], counts={"echo": 3})
+        term = dict(exited=True, exit_code=-15, leftover=[], counts={"echo": 2})
+        self.assertTrue(aj.background_exit_verdict(clean_exit=clean, terminated=term)["pass"])
+        cases = {
+            "clean left process": ({**clean, "leftover": ["python"]}, term, "normal_exit_left_processes"),
+            "term left process": (clean, {**term, "leftover": ["python"]}, "sigterm_left_processes"),
+            "agent hung on term": (clean, {**term, "exited": False, "exit_code": None}, "sigterm_agent_did_not_exit"),
+            "clean hung": ({**clean, "exited": False}, term, "normal_exit_agent_did_not_exit"),
+            "control incomplete": ({**clean, "counts": {"echo": 2}}, term, "control_did_not_complete"),
+            "control bad exit": ({**clean, "exit_code": 1}, term, "control_did_not_complete"),
+            "term too early": (clean, {**term, "counts": {"echo": 1}}, "sigterm_not_mid_run"),
+            "term finished normally": (clean, {**term, "exit_code": 0}, "sigterm_did_not_interrupt_the_run"),
+        }
+        for label, (c, t, reason) in cases.items():
+            with self.subTest(label):
+                out = aj.background_exit_verdict(clean_exit=c, terminated=t)
+                self.assertFalse(out["pass"])
+                self.assertEqual(out["reason"], reason)
+
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
         cfg = aj.render_autonomy_config(Path("/r"), 1234, argv, 6)
