@@ -1041,6 +1041,19 @@ pub fn skip_missed_run(config: &Config, job: &CronJob, now: DateTime<Utc>) -> Re
     }
 }
 
+/// Test-only: push a job's `next_run` into the past so it counts as overdue.
+#[cfg(test)]
+pub(crate) fn backdate_next_run_for_test(config: &Config, job_id: &str) -> Result<()> {
+    let past = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    with_initialized_connection(config, |conn| {
+        conn.execute(
+            "UPDATE cron_jobs SET next_run = ?1 WHERE id = ?2",
+            params![past, job_id],
+        )?;
+        Ok(())
+    })
+}
+
 pub fn claim_job(config: &Config, job_id: &str, now: DateTime<Utc>) -> Result<bool> {
     with_initialized_connection(config, |conn| {
         let claimed = conn

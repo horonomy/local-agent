@@ -12335,6 +12335,9 @@ Add pricing to the active provider profile or supply a catalog entry."
             tools,
         } => handle_estop_command(&config, estop_command, level, domains, tools),
 
+        Commands::Cron {
+            cron_command: CronCommands::RunDue,
+        } => Box::pin(cron::run_due(&config)).await,
         Commands::Cron { cron_command } => cron::handle_command(cron_command, &config),
 
         Commands::Models { model_command } => {
