@@ -484,10 +484,10 @@ class VerdictTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
-    def test_background_exit_verdict_fails_closed(self) -> None:
-        clean = dict(exited=True, exit_code=0, leftover=[], counts={"echo": 3})
-        term = dict(exited=True, exit_code=-15, leftover=[], counts={"echo": 2})
-        self.assertTrue(aj.background_exit_verdict(clean_exit=clean, terminated=term)["pass"])
+    def test_exit_no_orphans_verdict_fails_closed(self) -> None:
+        clean = dict(exited=True, exit_code=0, leftover=[], counts={"echo": 3}, signalled=False)
+        term = dict(exited=True, exit_code=-15, leftover=[], counts={"echo": 2}, signalled=True)
+        self.assertTrue(aj.exit_no_orphans_verdict(clean_exit=clean, terminated=term)["pass"])
         cases = {
             "clean left process": ({**clean, "leftover": ["python"]}, term, "normal_exit_left_processes"),
             "term left process": (clean, {**term, "leftover": ["python"]}, "sigterm_left_processes"),
@@ -496,13 +496,46 @@ class VerdictTests(unittest.TestCase):
             "control incomplete": ({**clean, "counts": {"echo": 2}}, term, "control_did_not_complete"),
             "control bad exit": ({**clean, "exit_code": 1}, term, "control_did_not_complete"),
             "term too early": (clean, {**term, "counts": {"echo": 1}}, "sigterm_not_mid_run"),
-            "term finished normally": (clean, {**term, "exit_code": 0}, "sigterm_did_not_interrupt_the_run"),
+            "term finished normally": (clean, {**term, "exit_code": 0}, "agent_did_not_die_of_sigterm"),
+            "failed without the signal": (clean, {**term, "exit_code": 1}, "agent_did_not_die_of_sigterm"),
+            "signal never delivered": (clean, {**term, "exit_code": 1, "signalled": False}, "sigterm_not_delivered"),
+            "enumeration failed": (clean, {**term, "leftover": [aj.ENUMERATION_FAILED]}, "sigterm_left_processes"),
         }
         for label, (c, t, reason) in cases.items():
             with self.subTest(label):
-                out = aj.background_exit_verdict(clean_exit=c, terminated=t)
+                out = aj.exit_no_orphans_verdict(clean_exit=c, terminated=t)
                 self.assertFalse(out["pass"])
                 self.assertEqual(out["reason"], reason)
+
+    def test_group_wait_never_reads_a_failed_listing_as_empty(self) -> None:
+        original = aj.base.live_group_members
+        aj.base.live_group_members = lambda pgid: None
+        try:
+            self.assertEqual(aj._wait_group_empty(1, 0.1), [aj.ENUMERATION_FAILED])
+        finally:
+            aj.base.live_group_members = original
+
+    def test_group_wait_detects_a_child_that_outlives_its_killed_leader(self) -> None:
+        """Negative control: a real orphan in the leader's group is reported."""
+        import os, signal, subprocess
+        leader = subprocess.Popen(
+            ["/bin/sh", "-c", "sleep 30 & wait"],
+            start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            time.sleep(0.5)  # let the shell start its child
+            os.kill(leader.pid, signal.SIGKILL)
+            leader.wait(timeout=5)
+            leftover = aj._wait_group_empty(leader.pid, 0.5)
+            self.assertTrue(leftover, "an orphan sleeping in the group must be seen")
+            self.assertNotEqual(leftover, [aj.ENUMERATION_FAILED])
+        finally:
+            try:
+                os.killpg(leader.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.assertEqual(aj._wait_group_empty(leader.pid, 3.0), [])
 
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
