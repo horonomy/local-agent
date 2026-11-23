@@ -1587,11 +1587,8 @@ pub async fn run(
         overrides,
     ));
     // `None` shadows any enclosing run's ledger: a nested run never shares it.
-    let result = crate::agent::progress_ledger::ProgressLedger::scope(
-        progress_ledger.clone(),
-        turn,
-    )
-    .await;
+    let result =
+        crate::agent::progress_ledger::ProgressLedger::scope(progress_ledger.clone(), turn).await;
     if let Some(ledger) = progress_ledger
         && result.is_ok()
         && !keep_progress_ledger
@@ -4373,7 +4370,11 @@ mod tests {
         assert!(open_progress_ledger(None, None).unwrap().is_none());
         // The CLI passes interactive = true even for --message; only the
         // message decides, so a message run always gets its ledger.
-        assert!(open_progress_ledger(Some(&path), Some("m")).unwrap().is_some());
+        assert!(
+            open_progress_ledger(Some(&path), Some("m"))
+                .unwrap()
+                .is_some()
+        );
         assert!(path.exists());
         // No message means an interactive session: a ledger is refused.
         let error = open_progress_ledger(Some(&path), None).unwrap_err();

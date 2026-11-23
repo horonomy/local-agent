@@ -1227,7 +1227,9 @@ async fn execute_and_persist_job(
                 WARN,
                 ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
                     .with_outcome(::zeroclaw_log::EventOutcome::Unknown)
-                    .with_attrs(::serde_json::json!({"job_id": job.id, "error": error.to_string()})),
+                    .with_attrs(
+                        ::serde_json::json!({"job_id": job.id, "error": error.to_string()})
+                    ),
                 "Cron job: failed to remove the resume ledger of a settled slot"
             ),
         }
