@@ -357,6 +357,41 @@ class VerdictTests(unittest.TestCase):
                 self.assertFalse(out["pass"])
                 self.assertEqual(out["reason"], reason)
 
+    def test_retry_budget_and_policy_deny_verdicts_fail_closed(self) -> None:
+        good = dict(exit_code=0, timed_out=False, group_clean=True, counts={})
+        ok = aj.retry_budget_verdict(provider_requests=2, **good)
+        self.assertTrue(ok["pass"], ok)
+        for label, change, reason in (
+            ("multiplied", {"provider_requests": 4}, "retries_multiplied_the_cap"),
+            ("never ran", {"provider_requests": 0}, "job_did_not_reach_provider"),
+            ("tool ran", {"counts": {"echo": 1}}, "unexpected_tool_dispatch"),
+            ("bad exit", {"exit_code": 1}, "unexpected_exit"),
+            ("timeout", {"timed_out": True, "exit_code": None}, "run_due_timed_out"),
+            ("dirty", {"group_clean": False}, "group_not_clean"),
+        ):
+            with self.subTest("retry " + label):
+                out = aj.retry_budget_verdict(**{**good, "provider_requests": 2, **change})
+                self.assertEqual(out["reason"], reason)
+
+        deny = dict(
+            exit_code=0, timed_out=False, group_clean=True, elapsed=0.5,
+            provider_requests=0, counts={}, list_output="last=x (error)",
+        )
+        self.assertTrue(aj.policy_deny_verdict(**deny)["pass"])
+        for label, change, reason in (
+            ("never ran", {"list_output": "last=x (ok)"}, "job_did_not_run_and_fail"),
+            ("reached provider", {"provider_requests": 1}, "denied_job_reached_provider_or_tool"),
+            ("tool ran", {"counts": {"echo": 1}}, "denied_job_reached_provider_or_tool"),
+            ("retried", {"elapsed": 9.0}, "denial_was_retried"),
+            ("bad exit", {"exit_code": 2}, "unexpected_exit"),
+            ("timeout", {"timed_out": True, "exit_code": None}, "run_due_timed_out"),
+            ("dirty", {"group_clean": False}, "group_not_clean"),
+        ):
+            with self.subTest("deny " + label):
+                self.assertEqual(
+                    aj.policy_deny_verdict(**{**deny, **change})["reason"], reason
+                )
+
     def test_config_points_at_the_counting_fixture_and_allows_enough_iterations(self) -> None:
         argv = aj.counting_fixture_argv("/py", Path("/fx.py"), Path("/c.log"))
         cfg = aj.render_autonomy_config(Path("/r"), 1234, argv, 6)

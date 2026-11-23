@@ -383,6 +383,8 @@ class ScriptedProvider:
     # between two planned calls instead of racing past all of them.
     slow_after_results: int | None = None
     slow_seconds: float = 1.0
+    # Answer every completion with this HTTP status instead of a reply.
+    fail_status: int | None = None
     requests: int = 0
     max_notices: int = 0
     bad_request: bool = False
@@ -415,6 +417,13 @@ class ScriptedProvider:
                     with owner.lock:
                         owner.requests += 1
                         owner.max_notices = max(owner.max_notices, ledger_notices_in(body))
+                    if owner.fail_status is not None:
+                        self.send_response(owner.fail_status)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"{}")
+                        return
                     if owner.slow_after_results is not None and sum(
                         1
                         for m in body["messages"]
@@ -449,7 +458,15 @@ class ScriptedProvider:
 
 
 def render_autonomy_config(
-    root: Path, server_port: int, fixture_argv: Sequence[str], max_iterations: int
+    root: Path,
+    server_port: int,
+    fixture_argv: Sequence[str],
+    max_iterations: int,
+    *,
+    tree_cap: int | None = None,
+    scheduler_retries: int | None = None,
+    backoff_ms: int = 50,
+    risk_level: str = "supervised",
 ) -> str:
     quote = json.dumps
     tools = [CR_TOOL]
@@ -472,9 +489,9 @@ backend = "none"
 [runtime_profiles.golden]
 agentic = true
 max_tool_iterations = {max_iterations}
-parallel_tools = false
+parallel_tools = false{f"{chr(10)}max_execution_tree_iterations = {tree_cap}" if tree_cap is not None else ""}
 [risk_profiles.golden]
-level = "supervised"
+level = {quote(risk_level)}
 workspace_only = true
 allowed_tools = {quote(tools)}
 auto_approve = {quote(tools)}
@@ -489,7 +506,7 @@ tool_timeout_secs = 5
 [mcp_bundles.local_fixture]
 servers = ["fixture"]
 [reliability]
-provider_retries = 0
+provider_retries = 0{f"{chr(10)}scheduler_retries = {scheduler_retries}{chr(10)}provider_backoff_ms = {backoff_ms}" if scheduler_retries is not None else ""}
 """
 
 
@@ -946,6 +963,206 @@ def run_scheduled_concurrent_once(
     return result
 
 
+# --- retry_budget_shared (HORO-2611/LA5-4) -----------------------------------------
+
+RETRY_TREE_CAP = 2
+RETRY_ALLOWED = 3  # scheduler_retries: four attempts without a shared budget
+
+
+def retry_budget_verdict(
+    *,
+    provider_requests: int,
+    exit_code: int | None,
+    timed_out: bool,
+    group_clean: bool,
+    counts: Mapping[str, int],
+) -> dict[str, Any]:
+    """Pass only when a due job whose provider always fails spent exactly the
+    execution-tree cap across all of its retries. Unshared retries would show
+    `RETRY_ALLOWED + 1` requests; fewer than the cap means the path never ran."""
+    if timed_out or exit_code is None:
+        return {"pass": False, "reason": "run_due_timed_out"}
+    if exit_code != 0:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": exit_code}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    if sum(counts.values()) != 0:
+        return {"pass": False, "reason": "unexpected_tool_dispatch", "observed": dict(counts)}
+    if provider_requests < RETRY_TREE_CAP:
+        return {"pass": False, "reason": "job_did_not_reach_provider",
+                "requests": provider_requests}
+    if provider_requests != RETRY_TREE_CAP:
+        return {"pass": False, "reason": "retries_multiplied_the_cap",
+                "requests": provider_requests}
+    return {"pass": True, "reason": "retries_spent_one_shared_cap"}
+
+
+def run_retry_budget_shared(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "retry_budget_shared"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, fail_status=500)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(
+                    root, server.server_port, argv, 6,
+                    tree_cap=RETRY_TREE_CAP, scheduler_retries=RETRY_ALLOWED,
+                )
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            ran = resume(
+                run_due_argv(binary, root), count_file, deadline, env=env, cwd=root,
+                output=root / "run.log",
+            )
+            verdict = retry_budget_verdict(
+                provider_requests=provider.requests,
+                exit_code=ran.exit_code,
+                timed_out=ran.timed_out,
+                group_clean=ran.group_clean,
+                counts=ran.counts,
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "provider_requests": provider.requests,
+                "exit_code": ran.exit_code,
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {"run.log": _log_tail(root / "run.log")}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
+# --- scheduled_policy_deny (HORO-2611/LA5-4) -----------------------------------------
+
+DENY_BACKOFF_MS = 2000
+DENY_RETRIES = 3
+DENY_ELAPSED_LIMIT = 4.0  # a retry sleeps DENY_BACKOFF_MS before each attempt
+
+
+def policy_deny_verdict(
+    *,
+    exit_code: int | None,
+    timed_out: bool,
+    group_clean: bool,
+    elapsed: float,
+    provider_requests: int,
+    counts: Mapping[str, int],
+    list_output: str,
+) -> dict[str, Any]:
+    """Pass only when a due job under a read-only profile was attempted and
+    refused: `cron list` records an error for the run (so the job really ran),
+    nothing reached the provider or the tool, and no retry was attempted (the
+    run finished well inside one retry backoff)."""
+    if timed_out or exit_code is None:
+        return {"pass": False, "reason": "run_due_timed_out"}
+    if exit_code != 0:
+        return {"pass": False, "reason": "unexpected_exit", "exit_code": exit_code}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    if "(error)" not in list_output:
+        return {"pass": False, "reason": "job_did_not_run_and_fail"}
+    if provider_requests != 0 or sum(counts.values()) != 0:
+        return {"pass": False, "reason": "denied_job_reached_provider_or_tool",
+                "requests": provider_requests, "dispatches": dict(counts)}
+    if elapsed >= DENY_ELAPSED_LIMIT:
+        return {"pass": False, "reason": "denial_was_retried", "elapsed": round(elapsed, 2)}
+    return {"pass": True, "reason": "denied_once_without_retry"}
+
+
+def run_scheduled_policy_deny(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "scheduled_policy_deny"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(
+                    root, server.server_port, argv, 6,
+                    scheduler_retries=DENY_RETRIES, backoff_ms=DENY_BACKOFF_MS,
+                    risk_level="readonly",
+                )
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            ran = resume(
+                run_due_argv(binary, root), count_file, deadline, env=env, cwd=root,
+                output=root / "run.log",
+            )
+            try:
+                listed = subprocess.run(
+                    [str(binary), "--config-dir", str(root / "config"), "cron", "list"],
+                    env=env, cwd=root, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=ADD_TIMEOUT,
+                ).stdout
+            except subprocess.TimeoutExpired:
+                listed = ""
+            verdict = policy_deny_verdict(
+                exit_code=ran.exit_code,
+                timed_out=ran.timed_out,
+                group_clean=ran.group_clean,
+                elapsed=ran.elapsed,
+                provider_requests=provider.requests,
+                counts=ran.counts,
+                list_output=listed,
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "provider_requests": provider.requests,
+                "elapsed": round(ran.elapsed, 2),
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {"run.log": _log_tail(root / "run.log")}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -961,6 +1178,10 @@ def run_autonomy_case(
         return run_scheduled_due(binary, fixture, deadline)
     if mode == "scheduled_concurrent_once":
         return run_scheduled_concurrent_once(binary, fixture, deadline)
+    if mode == "retry_budget_shared":
+        return run_retry_budget_shared(binary, fixture, deadline)
+    if mode == "scheduled_policy_deny":
+        return run_scheduled_policy_deny(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 
