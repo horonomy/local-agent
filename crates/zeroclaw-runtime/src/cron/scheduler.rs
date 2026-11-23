@@ -1,3 +1,4 @@
+use crate::agent::execution_tree_budget::ExecutionTreeBudget;
 use crate::cron::store::{
     RunCompletionAction, persist_manual_run_result, persist_run_completion_state,
     persist_run_result,
@@ -25,6 +26,10 @@ use zeroclaw_log::Instrument;
 
 const MIN_POLL_SECONDS: u64 = 5;
 const SHELL_JOB_TIMEOUT_SECS: u64 = 120;
+/// Wall-clock cap for one scheduled agent job across all of its retries. A
+/// shell job is capped per attempt; an agent job has no other time bound, so a
+/// stuck provider or tool would hold the job's lock forever.
+const AGENT_JOB_TIMEOUT_SECS: u64 = 600;
 const SCHEDULER_COMPONENT: &str = "scheduler";
 const CRON_AGENT_DEFAULT_EXCLUDED_TOOLS: &[&str] = &[
     "cron_add",
@@ -831,6 +836,32 @@ async fn execute_job_with_retry(
     approved: bool,
     execution_admission: Option<AgentExecutionAdmission>,
 ) -> (bool, String) {
+    Box::pin(execute_job_with_retry_within(
+        config,
+        security,
+        agent_alias,
+        job,
+        runtime,
+        approved,
+        execution_admission,
+        Duration::from_secs(AGENT_JOB_TIMEOUT_SECS),
+    ))
+    .await
+}
+
+/// `agent_timeout` bounds all attempts of one agent job together, so retries
+/// cannot stretch the wall-clock cap.
+#[allow(clippy::too_many_arguments)]
+async fn execute_job_with_retry_within(
+    config: &Config,
+    security: &SecurityPolicy,
+    agent_alias: &str,
+    job: &CronJob,
+    runtime: Option<&dyn RuntimeAdapter>,
+    approved: bool,
+    execution_admission: Option<AgentExecutionAdmission>,
+    agent_timeout: Duration,
+) -> (bool, String) {
     if let Some(admission) = execution_admission.as_ref()
         && let Err(error) = admission.revalidate()
     {
@@ -846,56 +877,85 @@ async fn execute_job_with_retry(
     };
     let runtime = runtime.or(owned_runtime.as_deref());
 
-    let mut last_output = String::new();
     let retries = config.reliability.scheduler_retries;
-    let mut backoff_ms = config.reliability.provider_backoff_ms.max(200);
+    // One budget for the whole job: each attempt spends from the same
+    // execution-tree counter, so retries cannot multiply the configured cap.
+    let tree_budget = matches!(job.job_type, JobType::Agent)
+        .then(|| {
+            ExecutionTreeBudget::from_limit(
+                config.effective_max_execution_tree_iterations(agent_alias),
+            )
+        })
+        .flatten();
 
-    for attempt in 0..=retries {
-        if let Some(admission) = execution_admission.as_ref()
-            && let Err(error) = admission.revalidate()
-        {
-            return (false, format!("cron target admission failed: {error}"));
-        }
-        let (success, output) = match job.job_type {
-            JobType::Shell => {
-                let Some(runtime) = runtime else {
-                    return (
-                        false,
-                        "shell setup error: runtime missing for shell cron job".to_string(),
-                    );
-                };
-                run_job_command_with_runtime(config, runtime, security, job, approved).await
+    let attempts = async {
+        let mut last_output = String::new();
+        let mut backoff_ms = config.reliability.provider_backoff_ms.max(200);
+
+        for attempt in 0..=retries {
+            if let Some(admission) = execution_admission.as_ref()
+                && let Err(error) = admission.revalidate()
+            {
+                return (false, format!("cron target admission failed: {error}"));
             }
-            JobType::Agent => {
-                Box::pin(run_agent_job(
-                    config,
-                    security,
-                    agent_alias,
-                    job,
-                    execution_admission.clone(),
-                ))
-                .await
+            let (success, output, retryable) = match job.job_type {
+                JobType::Shell => {
+                    let Some(runtime) = runtime else {
+                        return (
+                            false,
+                            "shell setup error: runtime missing for shell cron job".to_string(),
+                        );
+                    };
+                    let (success, output) =
+                        run_job_command_with_runtime(config, runtime, security, job, approved)
+                            .await;
+                    // Deterministic policy violations are not retryable.
+                    let retryable = !output.starts_with("blocked by security policy:");
+                    (success, output, retryable)
+                }
+                JobType::Agent => {
+                    let outcome = Box::pin(run_agent_job_inner(
+                        config,
+                        security,
+                        agent_alias,
+                        job,
+                        execution_admission.clone(),
+                        tree_budget.clone(),
+                    ))
+                    .await;
+                    (outcome.success, outcome.output, outcome.retryable)
+                }
+            };
+            last_output = output;
+
+            if success {
+                return (true, last_output);
             }
-        };
-        last_output = output;
 
-        if success {
-            return (true, last_output);
+            if !retryable {
+                return (false, last_output);
+            }
+
+            if attempt < retries {
+                let jitter_ms = u64::from(Utc::now().timestamp_subsec_millis() % 250);
+                time::sleep(Duration::from_millis(backoff_ms + jitter_ms)).await;
+                backoff_ms = (backoff_ms.saturating_mul(2)).min(30_000);
+            }
         }
 
-        if last_output.starts_with("blocked by security policy:") {
-            // Deterministic policy violations are not retryable.
-            return (false, last_output);
-        }
+        (false, last_output)
+    };
 
-        if attempt < retries {
-            let jitter_ms = u64::from(Utc::now().timestamp_subsec_millis() % 250);
-            time::sleep(Duration::from_millis(backoff_ms + jitter_ms)).await;
-            backoff_ms = (backoff_ms.saturating_mul(2)).min(30_000);
-        }
+    match job.job_type {
+        JobType::Shell => attempts.await,
+        JobType::Agent => match time::timeout(agent_timeout, attempts).await {
+            Ok(result) => result,
+            Err(_) => (
+                false,
+                format!("job timed out after {}s", agent_timeout.as_secs_f64()),
+            ),
+        },
     }
-
-    (false, last_output)
 }
 
 fn claim_due_jobs(config: &Config, jobs: Vec<CronJob>) -> Vec<CronJob> {
@@ -1082,6 +1142,53 @@ fn agent_job_error_message(error: &anyhow::Error) -> String {
         .unwrap_or_else(|| crate::i18n::get_required_cli_string("cron-agent-job-failed"))
 }
 
+/// Result of one scheduled agent attempt. `retryable` is false for a failure
+/// that another attempt cannot fix or must not repeat: a policy denial, a spent
+/// budget, a cancellation or any other fatal turn stop.
+struct AgentJobOutcome {
+    success: bool,
+    output: String,
+    retryable: bool,
+}
+
+impl AgentJobOutcome {
+    fn blocked(output: &str) -> Self {
+        Self {
+            success: false,
+            output: output.to_string(),
+            retryable: false,
+        }
+    }
+}
+
+/// Whether another scheduled attempt could succeed after this failure. Typed
+/// stops decide: only a recoverable stop is retried, and a spent budget or a
+/// cancellation never is. An untyped provider or tool failure keeps the
+/// existing retry behavior.
+fn agent_failure_is_retryable(error: &anyhow::Error) -> bool {
+    use zeroclaw_api::turn_stop::{TurnStopClass, TurnStopCode, turn_stop};
+
+    if error.chain().any(|source| {
+        source.is::<crate::agent::execution_tree_budget::ExecutionTreeBudgetExhausted>()
+            || source.is::<crate::agent::loop_::ToolLoopCancelled>()
+    }) {
+        return false;
+    }
+    match turn_stop(error) {
+        Some(stop) => {
+            stop.class == TurnStopClass::Recoverable
+                && !matches!(
+                    stop.code,
+                    TurnStopCode::BudgetExhausted
+                        | TurnStopCode::MaxIterations
+                        | TurnStopCode::Cancelled
+                )
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
 async fn run_agent_job(
     config: &Config,
     security: &SecurityPolicy,
@@ -1089,25 +1196,36 @@ async fn run_agent_job(
     job: &CronJob,
     execution_admission: Option<AgentExecutionAdmission>,
 ) -> (bool, String) {
+    let outcome = run_agent_job_inner(
+        config,
+        security,
+        agent_alias,
+        job,
+        execution_admission,
+        None,
+    )
+    .await;
+    (outcome.success, outcome.output)
+}
+
+async fn run_agent_job_inner(
+    config: &Config,
+    security: &SecurityPolicy,
+    agent_alias: &str,
+    job: &CronJob,
+    execution_admission: Option<AgentExecutionAdmission>,
+    execution_tree_budget: Option<ExecutionTreeBudget>,
+) -> AgentJobOutcome {
     if !security.can_act() {
-        return (
-            false,
-            "blocked by security policy: autonomy is read-only".to_string(),
-        );
+        return AgentJobOutcome::blocked("blocked by security policy: autonomy is read-only");
     }
 
     if security.is_rate_limited() {
-        return (
-            false,
-            "blocked by security policy: rate limit exceeded".to_string(),
-        );
+        return AgentJobOutcome::blocked("blocked by security policy: rate limit exceeded");
     }
 
     if !security.record_action() {
-        return (
-            false,
-            "blocked by security policy: action budget exhausted".to_string(),
-        );
+        return AgentJobOutcome::blocked("blocked by security policy: action budget exhausted");
     }
     let name = job.name.clone().unwrap_or_else(|| "cron-job".to_string());
     let prompt = job.prompt.clone().unwrap_or_default();
@@ -1160,6 +1278,7 @@ async fn run_agent_job(
         // A `[[cron]]` job runs a prompt, not a SOP step. SOP cron triggers
         // are a separate surface driven by the SOP maintenance tick.
         sop_step_scope: None,
+        execution_tree_budget,
         ..crate::agent::loop_::AgentRunOverrides::default()
     };
     let run_result = match job.session_target {
@@ -1188,14 +1307,15 @@ async fn run_agent_job(
     };
 
     match run_result {
-        Ok(response) => (
-            true,
-            if response.trim().is_empty() {
+        Ok(response) => AgentJobOutcome {
+            success: true,
+            output: if response.trim().is_empty() {
                 "agent job executed".to_string()
             } else {
                 response
             },
-        ),
+            retryable: false,
+        },
         Err(e) => {
             let mut error_attributes = ::serde_json::json!({
                 "job_id": job.id,
@@ -1238,7 +1358,11 @@ async fn run_agent_job(
                     let _ = mem.purge_session(&mem_session_key).await;
                 }
             }
-            (false, agent_job_error_message(&e))
+            AgentJobOutcome {
+                success: false,
+                output: agent_job_error_message(&e),
+                retryable: agent_failure_is_retryable(&e),
+            }
         }
     }
 }
@@ -4556,5 +4680,206 @@ mod tests {
 
         process_due_jobs(&config, vec![job], &component, &event_tx, None).await;
         // If we got here without panic, the test passes.
+    }
+
+    /// A scripted OpenAI-compatible endpoint that fails every request and
+    /// counts them, so a test can tell how many provider calls a job made.
+    async fn failing_provider(
+        delay: Option<Duration>,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, http::StatusCode, response::IntoResponse, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    (StatusCode::OK, "not-json").into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = zeroclaw_spawn::spawn!(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (address, requests, server)
+    }
+
+    async fn retry_test_config(tmp: &TempDir, address: std::net::SocketAddr) -> Config {
+        use zeroclaw_config::schema::{ModelProviderConfig, OllamaModelProviderConfig};
+
+        let mut config = test_config(tmp).await;
+        config.memory.backend = "none".to_string();
+        config.memory.auto_save = false;
+        config.reliability.scheduler_retries = 2;
+        config.reliability.provider_retries = 0;
+        config.reliability.provider_backoff_ms = 1;
+        config.providers.models.ollama.insert(
+            "default".to_string(),
+            OllamaModelProviderConfig {
+                base: ModelProviderConfig {
+                    model: Some("retry-hygiene-model".to_string()),
+                    timeout_secs: Some(10),
+                    uri: Some(format!("http://{address}")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        config.agents.get_mut(TEST_AGENT).unwrap().model_provider = "ollama.default".into();
+        config
+    }
+
+    fn retry_test_job() -> CronJob {
+        let mut job = test_job("");
+        job.job_type = JobType::Agent;
+        job.prompt = Some("Say hello".into());
+        job.allowed_tools = Some(vec![]);
+        job.uses_memory = false;
+        job
+    }
+
+    #[test]
+    fn only_recoverable_agent_failures_are_retried() {
+        use zeroclaw_api::turn_stop::{TurnStop, TurnStopCode, tag};
+
+        let untyped = anyhow::Error::msg("provider hiccup");
+        assert!(agent_failure_is_retryable(&untyped));
+        let recoverable = tag(
+            anyhow::Error::msg("step timed out"),
+            TurnStop::recoverable(TurnStopCode::StepTimeout, "step timed out"),
+        );
+        assert!(agent_failure_is_retryable(&recoverable));
+
+        let never_retried = [
+            TurnStop::fatal(TurnStopCode::ProviderAuth, "auth"),
+            TurnStop::close_out(TurnStopCode::LoopDetector, "loop"),
+            TurnStop::fatal(TurnStopCode::BudgetExhausted, "budget"),
+            TurnStop::recoverable(TurnStopCode::BudgetExhausted, "budget"),
+            TurnStop::recoverable(TurnStopCode::MaxIterations, "iterations"),
+            TurnStop::recoverable(TurnStopCode::Cancelled, "cancelled"),
+        ];
+        for stop in never_retried {
+            let code = stop.code;
+            let error = tag(anyhow::Error::msg("stopped"), stop);
+            assert!(
+                !agent_failure_is_retryable(&error),
+                "{code:?} must not be retried"
+            );
+        }
+        assert!(!agent_failure_is_retryable(&anyhow::Error::new(
+            crate::agent::execution_tree_budget::ExecutionTreeBudgetExhausted
+        )));
+        assert!(!agent_failure_is_retryable(&anyhow::Error::new(
+            crate::agent::loop_::ToolLoopCancelled
+        )));
+    }
+
+    #[tokio::test]
+    async fn scheduled_retries_spend_one_shared_execution_tree_budget() {
+        use std::sync::atomic::Ordering;
+
+        let (address, requests, server) = failing_provider(None).await;
+        let tmp = TempDir::new().unwrap();
+        let mut config = retry_test_config(&tmp, address).await;
+        // Two iterations in total. Three attempts are allowed, so without a
+        // shared budget the provider would see three requests.
+        config
+            .runtime_profiles
+            .get_mut(TEST_AGENT)
+            .unwrap()
+            .max_execution_tree_iterations = Some(2);
+        let security = test_security(&config);
+        let job = retry_test_job();
+
+        let (success, _output) = Box::pin(execute_job_with_retry(
+            &config, &security, TEST_AGENT, &job, None, false, None,
+        ))
+        .await;
+
+        assert!(!success);
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            2,
+            "the retries must not multiply the execution-tree cap"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn policy_denied_agent_job_gets_exactly_one_attempt() {
+        use std::sync::atomic::Ordering;
+
+        let (address, requests, server) = failing_provider(None).await;
+        let tmp = TempDir::new().unwrap();
+        let mut config = retry_test_config(&tmp, address).await;
+        config
+            .risk_profiles
+            .entry(TEST_AGENT.into())
+            .or_default()
+            .level = crate::security::AutonomyLevel::ReadOnly;
+        // A retry would sleep for this long before the second attempt.
+        config.reliability.provider_backoff_ms = 5_000;
+        let security = test_security(&config);
+        let job = retry_test_job();
+
+        let started = std::time::Instant::now();
+        let (success, output) = Box::pin(execute_job_with_retry(
+            &config, &security, TEST_AGENT, &job, None, false, None,
+        ))
+        .await;
+
+        assert!(!success);
+        assert!(
+            output.starts_with("blocked by security policy:"),
+            "{output}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "a policy denial must not be retried"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 0, "the gate comes first");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn agent_job_ends_as_timed_out_across_all_retries() {
+        let (address, _requests, server) = failing_provider(Some(Duration::from_secs(30))).await;
+        let tmp = TempDir::new().unwrap();
+        let config = retry_test_config(&tmp, address).await;
+        let security = test_security(&config);
+        let job = retry_test_job();
+
+        let started = std::time::Instant::now();
+        let (success, output) = Box::pin(execute_job_with_retry_within(
+            &config,
+            &security,
+            TEST_AGENT,
+            &job,
+            None,
+            false,
+            None,
+            Duration::from_millis(400),
+        ))
+        .await;
+
+        assert!(!success);
+        assert!(output.contains("timed out"), "{output}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the cap covers every attempt, not each one"
+        );
+        server.abort();
     }
 }
