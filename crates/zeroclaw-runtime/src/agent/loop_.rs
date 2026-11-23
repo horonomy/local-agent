@@ -1398,6 +1398,10 @@ pub fn apply_text_tool_prompt_policy(
 
 #[derive(Default)]
 pub struct AgentRunOverrides {
+    /// A root execution-tree budget shared by several `run` calls that make up
+    /// one logical job (scheduler retries). When `Some`, the run spends from it
+    /// instead of opening its own, so retries cannot multiply the cap.
+    pub execution_tree_budget: Option<ExecutionTreeBudget>,
     pub security: Option<Arc<SecurityPolicy>>,
     pub memory: Option<Arc<dyn Memory>>,
     pub is_subagent: bool,
@@ -1538,6 +1542,7 @@ pub async fn run(
     mut overrides: AgentRunOverrides,
 ) -> Result<String> {
     use ::zeroclaw_log::Instrument;
+    let execution_tree_budget_override = overrides.execution_tree_budget.clone();
     let execution_admission = if let Some(admission) = overrides.execution_admission.take() {
         Some(admission)
     } else if let Some(capability) = overrides.execution_capability.as_ref() {
@@ -2303,11 +2308,15 @@ pub async fn run(
                 ChatMessage::system(&system_prompt),
                 ChatMessage::user(&enriched),
             ];
-            let execution_tree_budget = ExecutionTreeBudget::current()
-                .map(|budget| budget.child())
-                .or_else(|| {
-                    ExecutionTreeBudget::from_limit(agent.resolved.max_execution_tree_iterations)
-                });
+            let execution_tree_budget = execution_tree_budget_override.clone().or_else(|| {
+                ExecutionTreeBudget::current()
+                    .map(|budget| budget.child())
+                    .or_else(|| {
+                        ExecutionTreeBudget::from_limit(
+                            agent.resolved.max_execution_tree_iterations,
+                        )
+                    })
+            });
             // One-shot transcript: no prior trim ran, so no crumb exists.
             let mut history_has_trim_breadcrumb = false;
 
@@ -2935,13 +2944,15 @@ pub async fn run(
                 };
 
                 history.push(ChatMessage::user(&enriched));
-                let execution_tree_budget = ExecutionTreeBudget::current()
-                    .map(|budget| budget.child())
-                    .or_else(|| {
-                        ExecutionTreeBudget::from_limit(
-                            agent.resolved.max_execution_tree_iterations,
-                        )
-                    });
+                let execution_tree_budget = execution_tree_budget_override.clone().or_else(|| {
+                    ExecutionTreeBudget::current()
+                        .map(|budget| budget.child())
+                        .or_else(|| {
+                            ExecutionTreeBudget::from_limit(
+                                agent.resolved.max_execution_tree_iterations,
+                            )
+                        })
+                });
 
                 // Set up streaming channel so tool progress and response
                 // content are printed progressively instead of buffered.
