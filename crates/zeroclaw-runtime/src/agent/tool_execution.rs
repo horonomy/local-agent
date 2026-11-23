@@ -391,6 +391,9 @@ async fn execute_one_tool_with_provenance(
                     crate::agent::progress_ledger::LedgerDecision::AlreadyExecuted => {
                         (crate::agent::progress_ledger::ALREADY_EXECUTED_NOTICE, true)
                     }
+                    crate::agent::progress_ledger::LedgerDecision::FailedEarlier => {
+                        (crate::agent::progress_ledger::FAILED_EARLIER_NOTICE, false)
+                    }
                     _ => (crate::agent::progress_ledger::OUTCOME_UNKNOWN_NOTICE, false),
                 };
                 return Ok(ledger_skip_outcome(
@@ -679,7 +682,7 @@ async fn execute_one_tool_with_provenance(
     if let (Some((ledger, handle)), Ok(out)) = (&ledger_call, &outcome) {
         // Best effort: a failed write leaves the call "unfinished", which on
         // resume means "not run again", the safe side.
-        let _ = ledger.complete(handle, &out.output);
+        let _ = ledger.complete(handle, &out.output, out.success);
     }
 
     outcome.map(|outcome| CompletedToolExecution {
@@ -3215,11 +3218,12 @@ mod tests {
 
         async fn execute(
             &self,
-            _args: serde_json::Value,
+            args: serde_json::Value,
         ) -> anyhow::Result<crate::tools::ToolResult> {
             self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let fail = args.get("fail").and_then(serde_json::Value::as_bool) == Some(true);
             Ok(crate::tools::ToolResult {
-                success: true,
+                success: !fail,
                 output: "counted".into(),
                 error: None,
             })
@@ -3251,7 +3255,7 @@ mod tests {
         );
         let outcome = match ledger {
             Some(ledger) => {
-                crate::agent::progress_ledger::ProgressLedger::scope(ledger, call).await
+                crate::agent::progress_ledger::ProgressLedger::scope(Some(ledger), call).await
             }
             None => call.await,
         };
@@ -3296,6 +3300,34 @@ mod tests {
         let plain = run_counting_call(&tools, None, serde_json::json!({"n": 1})).await;
         assert_eq!(plain.output, "counted");
         assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_failed_earlier_is_not_reported_as_done() {
+        use crate::agent::progress_ledger::{FAILED_EARLIER_NOTICE, ProgressLedger};
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.ledger");
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(LedgerCountingTool { runs: runs.clone() })];
+        let arguments = serde_json::json!({"fail": true});
+
+        let first = Arc::new(ProgressLedger::open(&path, "the prompt").unwrap());
+        let failed = run_counting_call(&tools, Some(first), arguments.clone()).await;
+        assert!(!failed.success);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        let resumed = Arc::new(ProgressLedger::open(&path, "the prompt").unwrap());
+        let skipped = run_counting_call(&tools, Some(resumed.clone()), arguments.clone()).await;
+        assert!(!skipped.success, "a failed call must not read as done");
+        assert_eq!(skipped.output, FAILED_EARLIER_NOTICE);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // The model's own retry is a fresh call and runs.
+        let retried = run_counting_call(&tools, Some(resumed), arguments).await;
+        assert_ne!(retried.output, FAILED_EARLIER_NOTICE);
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

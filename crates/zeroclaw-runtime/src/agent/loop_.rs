@@ -3440,11 +3440,14 @@ pub async fn run(
         .instrument(__zc_scope_span)
         .instrument(__zc_attribution_span);
     match progress_ledger {
-        None => body.await,
+        // Shadow any enclosing run's ledger: a nested run never shares it.
+        None => crate::agent::progress_ledger::ProgressLedger::scope(None, body).await,
         Some(ledger) => {
-            let result =
-                crate::agent::progress_ledger::ProgressLedger::scope(Arc::clone(&ledger), body)
-                    .await;
+            let result = crate::agent::progress_ledger::ProgressLedger::scope(
+                Some(Arc::clone(&ledger)),
+                body,
+            )
+            .await;
             if result.is_ok() {
                 ledger.finish();
             }

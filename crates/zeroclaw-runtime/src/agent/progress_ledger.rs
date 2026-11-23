@@ -29,6 +29,10 @@ const LEDGER_VERSION: u32 = 1;
 pub const ALREADY_EXECUTED_NOTICE: &str = "This call already ran in an earlier attempt of this \
 run, and its output was not kept. Do not repeat it; continue with the remaining steps.";
 
+/// What the model is told when a call ran in an earlier attempt and failed.
+pub const FAILED_EARLIER_NOTICE: &str = "This call ran in an earlier attempt of this run and \
+FAILED, so it was not run again automatically. Retry it only if its effect is still needed.";
+
 /// What the model is told when a call started in an earlier attempt that
 /// stopped before it finished.
 pub const OUTCOME_UNKNOWN_NOTICE: &str = "This call was started in an earlier attempt that \
@@ -42,6 +46,8 @@ pub enum LedgerDecision {
     Execute(CallHandle),
     /// Completed in an earlier attempt: do not run it.
     AlreadyExecuted,
+    /// Ran in an earlier attempt and reported failure: do not run it blindly.
+    FailedEarlier,
     /// Started in an earlier attempt and never finished: do not run it.
     OutcomeUnknown,
 }
@@ -56,6 +62,7 @@ pub struct CallHandle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PastState {
     Completed,
+    Failed,
     Unfinished,
 }
 
@@ -74,7 +81,9 @@ pub struct ProgressLedger {
 }
 
 task_local! {
-    static ACTIVE_PROGRESS_LEDGER: Arc<ProgressLedger>;
+    // `None` is an explicit "no ledger here": a nested run scopes it so it
+    // never reads or writes its parent's ledger.
+    static ACTIVE_PROGRESS_LEDGER: Option<Arc<ProgressLedger>>;
 }
 
 impl ProgressLedger {
@@ -128,13 +137,21 @@ impl ProgressLedger {
                         .push_back(PastState::Unfinished),
                     "completed" => {
                         // The completion belongs to the oldest unfinished start of this call.
+                        let succeeded = record
+                            .get("success")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
                         if let Some(slot) = past
                             .entry(key)
                             .or_default()
                             .iter_mut()
                             .find(|s| **s == PastState::Unfinished)
                         {
-                            *slot = PastState::Completed;
+                            *slot = if succeeded {
+                                PastState::Completed
+                            } else {
+                                PastState::Failed
+                            };
                         }
                     }
                     _ => {}
@@ -174,6 +191,7 @@ impl ProgressLedger {
         if let Some(state) = inner.past.get_mut(&key).and_then(VecDeque::pop_front) {
             return Ok(match state {
                 PastState::Completed => LedgerDecision::AlreadyExecuted,
+                PastState::Failed => LedgerDecision::FailedEarlier,
                 PastState::Unfinished => LedgerDecision::OutcomeUnknown,
             });
         }
@@ -190,12 +208,14 @@ impl ProgressLedger {
         }))
     }
 
-    /// Record that a started call finished, with a digest of its output.
-    pub fn complete(&self, call: &CallHandle, output: &str) -> Result<()> {
+    /// Record that a started call finished, with whether it succeeded and a
+    /// digest of its output.
+    pub fn complete(&self, call: &CallHandle, output: &str, success: bool) -> Result<()> {
         let record = serde_json::json!({
             "tool": call.tool,
             "args_sha256": call.args_sha256,
             "state": "completed",
+            "success": success,
             "result_sha256": hex::encode(Sha256::digest(output.as_bytes())),
         });
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -210,15 +230,20 @@ impl ProgressLedger {
         let _ = std::fs::remove_file(&self.path);
     }
 
-    /// Run `future` with `ledger` as the active ledger for tool calls in it.
-    pub async fn scope<F: std::future::Future>(ledger: Arc<Self>, future: F) -> F::Output {
+    /// Run `future` with `ledger` as the active ledger for tool calls in it;
+    /// `None` shadows any enclosing ledger so a nested run is isolated from it.
+    pub async fn scope<F: std::future::Future>(ledger: Option<Arc<Self>>, future: F) -> F::Output {
         ACTIVE_PROGRESS_LEDGER.scope(ledger, future).await
     }
 
     /// The ledger for the current run, if one is active.
+    ///
+    /// Known limit: tool work moved onto a separately spawned task (delegate
+    /// workers, background jobs) does not see the task-local, so those calls
+    /// are neither skipped nor recorded.
     #[must_use]
     pub fn current() -> Option<Arc<Self>> {
-        ACTIVE_PROGRESS_LEDGER.try_with(Arc::clone).ok()
+        ACTIVE_PROGRESS_LEDGER.try_with(Clone::clone).ok().flatten()
     }
 }
 
@@ -243,7 +268,7 @@ mod tests {
         else {
             panic!("a new call must execute");
         };
-        ledger.complete(&call, "SECRET-PLAINTEXT-OUTPUT").unwrap();
+        ledger.complete(&call, "SECRET-PLAINTEXT-OUTPUT", true).unwrap();
 
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(!bytes.contains("SECRET-PLAINTEXT-ARGUMENT"));
@@ -283,7 +308,7 @@ mod tests {
             let LedgerDecision::Execute(done) = first.begin("shell", &args("one")).unwrap() else {
                 panic!()
             };
-            first.complete(&done, "out").unwrap();
+            first.complete(&done, "out", true).unwrap();
             // Started, then the process died before completing.
             assert!(matches!(
                 first.begin("shell", &args("two")).unwrap(),
@@ -313,6 +338,44 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_failed_earlier_is_reported_as_failed_not_as_done() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        {
+            let first = ProgressLedger::open(&path, "prompt").unwrap();
+            let LedgerDecision::Execute(call) = first.begin("shell", &args("boom")).unwrap() else {
+                panic!()
+            };
+            first.complete(&call, "exit 1", false).unwrap();
+        }
+        let resumed = ProgressLedger::open(&path, "prompt").unwrap();
+        assert_eq!(
+            resumed.begin("shell", &args("boom")).unwrap(),
+            LedgerDecision::FailedEarlier
+        );
+        // A deliberate retry by the model is a fresh call and runs.
+        assert!(matches!(
+            resumed.begin("shell", &args("boom")).unwrap(),
+            LedgerDecision::Execute(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_nested_run_with_no_ledger_does_not_see_its_parents() {
+        let dir = TempDir::new().unwrap();
+        let parent = Arc::new(ProgressLedger::open(&dir.path().join("p.ledger"), "p").unwrap());
+        ProgressLedger::scope(Some(Arc::clone(&parent)), async {
+            assert!(ProgressLedger::current().is_some());
+            ProgressLedger::scope(None, async {
+                assert!(ProgressLedger::current().is_none());
+            })
+            .await;
+            assert!(ProgressLedger::current().is_some());
+        })
+        .await;
+    }
+
+    #[test]
     fn a_ledger_for_a_different_prompt_is_refused() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("run.ledger");
@@ -330,7 +393,7 @@ mod tests {
             let LedgerDecision::Execute(done) = first.begin("shell", &args("one")).unwrap() else {
                 panic!()
             };
-            first.complete(&done, "out").unwrap();
+            first.complete(&done, "out", true).unwrap();
         }
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str("{\"tool\":\"shell\",\"args_sha"); // killed mid-write
