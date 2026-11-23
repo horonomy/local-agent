@@ -40,6 +40,7 @@ AUTONOMY_MODES: tuple[str, ...] = (
     "scheduled_concurrent_once",
     "retry_budget_shared",
     "scheduled_policy_deny",
+    "cost_budget_stop",
 )
 ALL_CASES = MODES + GOVERNANCE_MODES + AUTONOMY_MODES
 MAX_REQUEST_BYTES = 1024 * 1024
