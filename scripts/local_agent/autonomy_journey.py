@@ -841,6 +841,111 @@ def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str,
     return result
 
 
+# --- scheduled_concurrent_once (HORO-2611) ---------------------------------------
+
+RUN_DUE_DONE_TEXT = "Ran all overdue cron jobs"  # locales/en cli-cron-run-due-done
+RUN_DUE_BUSY_TEXT = "Another cron run-due is already active; nothing was run"
+
+
+def concurrent_once_verdict(
+    *,
+    exit_codes: Sequence[int | None],
+    outputs: Sequence[str],
+    group_clean: bool,
+    counts: Mapping[str, int],
+    ledger_left: bool,
+    bad_request: bool,
+) -> dict[str, Any]:
+    """Pass only when two simultaneous `cron run-due` runners both exited 0, one
+    ran the due job (three dispatches in total, not six) and the other was
+    refused by the lock without running anything."""
+    if bad_request:
+        return {"pass": False, "reason": "bad_provider_request"}
+    if len(exit_codes) != 2 or any(code != 0 for code in exit_codes):
+        return {"pass": False, "reason": "unexpected_exit", "exit_codes": list(exit_codes)}
+    if not group_clean:
+        return {"pass": False, "reason": "group_not_clean"}
+    ran = sum(RUN_DUE_DONE_TEXT in text for text in outputs)
+    refused = sum(RUN_DUE_BUSY_TEXT in text for text in outputs)
+    if (ran, refused) != (1, 1):
+        return {"pass": False, "reason": "not_one_runner_and_one_refusal",
+                "ran": ran, "refused": refused}
+    if dict(counts) != {CR_TOOL_DISPATCH: len(CR_CALLS)}:
+        return {"pass": False, "reason": "dispatch_mismatch", "observed": dict(counts)}
+    if ledger_left:
+        return {"pass": False, "reason": "ledger_not_removed"}
+    return {"pass": True, "reason": "exactly_one_runner_executed"}
+
+
+def run_scheduled_concurrent_once(
+    binary: Path, fixture: Path, deadline: float
+) -> dict[str, Any]:
+    case = "scheduled_concurrent_once"
+    result: dict[str, Any] = {"case": case, "status": "runner_error", "case_pass": False}
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
+    server = thread = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            server, thread = provider.start()
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(root, server.server_port, argv, 6)
+            )
+            env = base.build_environment(root / "home")
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            created, detail = add_due_job(binary, root, env, due)
+            if not created:
+                result.update(status="setup_failed", detail=detail)
+                return result
+            while datetime.now(timezone.utc) < due + timedelta(seconds=1):
+                time.sleep(0.1)
+            start = time.monotonic()
+            processes = [
+                _spawn(run_due_argv(binary, root), env, root, root / f"run{i}.log")
+                for i in (1, 2)
+            ]
+            timed_out = False
+            try:
+                while any(p.poll() is None for p in processes):
+                    if time.monotonic() - start >= deadline:
+                        timed_out = True
+                        break
+                    time.sleep(POLL_INTERVAL)
+            finally:
+                clean = all([_sigkill_group(p)[1] for p in processes])
+            exit_codes = [None if timed_out else p.returncode for p in processes]
+            outputs = [_log_tail(root / f"run{i}.log", 2000) for i in (1, 2)]
+            verdict = concurrent_once_verdict(
+                exit_codes=exit_codes,
+                outputs=outputs,
+                group_clean=clean,
+                counts=read_counts(count_file),
+                ledger_left=bool(resume_ledgers(root)),
+                bad_request=provider.bad_request,
+            )
+            result = {
+                "case": case,
+                "status": "completed",
+                "case_pass": bool(verdict["pass"]),
+                "verdict": verdict,
+                "total_dispatches": read_counts(count_file),
+                "exit_codes": exit_codes,
+            }
+            if not result["case_pass"]:
+                result["run_log_tails"] = {f"run{i}.log": outputs[i - 1][-600:] for i in (1, 2)}
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2)
+    return result
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -854,6 +959,8 @@ def run_autonomy_case(
         return run_scheduled_crash_resume(binary, fixture, deadline)
     if mode == "scheduled_due":
         return run_scheduled_due(binary, fixture, deadline)
+    if mode == "scheduled_concurrent_once":
+        return run_scheduled_concurrent_once(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 
