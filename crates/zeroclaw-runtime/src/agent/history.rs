@@ -476,7 +476,36 @@ pub fn save_interactive_session_history_with_crumb(
     let payload = serde_json::to_string_pretty(&InteractiveSessionState::from_history_with_crumb(
         history, has_crumb,
     ))?;
-    std::fs::write(path, payload)?;
+    write_private_atomic(path, payload.as_bytes())?;
+    Ok(())
+}
+
+/// Replace `path` with `payload` so a crash leaves either the old or the new
+/// file, never a torn one, and the file is never readable by other users: the
+/// bytes go to a private temp file in the same directory (created 0600 on
+/// unix), are synced, then renamed over the target.
+fn write_private_atomic(path: &Path, payload: &[u8]) -> std::io::Result<()> {
+    write_private_atomic_with(path, payload, || Ok(()))
+}
+
+/// `before_rename` runs after the data is durable and before it becomes
+/// visible; tests use it to stand in for a crash at that point.
+fn write_private_atomic_with(
+    path: &Path,
+    payload: &[u8],
+    before_rename: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(payload)?;
+    tmp.as_file().sync_all()?;
+    before_rename()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -798,5 +827,66 @@ mod tests {
         assert_eq!(result.retained_bytes, 12);
         assert_eq!(result.elided_bytes, 0);
         assert_eq!(result.output, "small result");
+    }
+
+    fn state_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn session_state_save_round_trips_through_the_atomic_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let history = vec![ChatMessage::user("hello")];
+
+        save_interactive_session_history(&path, &history).unwrap();
+
+        let loaded = load_interactive_session_history(&path, "system").unwrap();
+        assert_eq!(loaded.last().map(|m| m.content.as_str()), Some("hello"));
+        assert_eq!(state_files(dir.path()), vec!["session.json".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_state_file_is_private_even_when_replacing_a_world_readable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_interactive_session_history(&path, &[ChatMessage::user("x")]).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_crash_before_the_rename_leaves_the_previous_state_loadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        save_interactive_session_history(&path, &[ChatMessage::user("first")]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let payload = vec![b'x'; 64 * 1024];
+        let crashed = write_private_atomic_with(&path, &payload, || {
+            Err(std::io::Error::other("injected crash before rename"))
+        });
+
+        assert!(crashed.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let loaded = load_interactive_session_history(&path, "system").unwrap();
+        assert_eq!(loaded.last().map(|m| m.content.as_str()), Some("first"));
+        assert_eq!(
+            state_files(dir.path()),
+            vec!["session.json".to_string()],
+            "the failed write must not leave a temp file behind"
+        );
     }
 }
