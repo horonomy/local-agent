@@ -56,16 +56,19 @@ class AutonomyHarnessTests(unittest.TestCase):
     def test_counter_records_name_and_id_and_survives_sigkill(self) -> None:
         result = aj.kill_after_nth_dispatch(self.argv(5, hang=True), self.count, 2, 10)
         self.assertTrue(result.observed)
-        self.assertEqual(aj.read_counts(self.count), {"echo": result.counts["echo"]})
-        self.assertEqual(aj.read_counts_by_call_id(self.count)["1"], 1)
+        self.assertEqual(aj.read_counts(self.count), {"echo": result.counts.get("echo", -1)})
+        self.assertEqual(aj.read_counts_by_call_id(self.count).get("1"), 1)
 
     def test_kill_stops_at_nth_dispatch_and_leaves_no_group_member(self) -> None:
         result = aj.kill_after_nth_dispatch(self.argv(6, gap=0.4), self.count, 3, 10)
         self.assertTrue(result.observed and result.killed)
         self.assertTrue(result.group_clean)
-        self.assertEqual(result.counts, {"echo": 3})
-        time.sleep(0.6)  # a survivor would have dispatched more by now
-        self.assertEqual(aj.read_counts(self.count), {"echo": 3})
+        # Poll-driven kill: >= nth, overshoot bounded to one extra dispatch.
+        self.assertGreaterEqual(result.counts.get("echo", 0), 3)
+        self.assertLessEqual(result.counts.get("echo", 0), 4)
+        final = dict(result.counts)
+        time.sleep(0.9)  # a survivor would have dispatched more by now
+        self.assertEqual(aj.read_counts(self.count), final)
         self.assertTrue(aj.kill_verdict(result, 3)["pass"])
 
     def test_group_is_empty_after_kill(self) -> None:
@@ -75,13 +78,29 @@ class AutonomyHarnessTests(unittest.TestCase):
 
     def test_resume_reads_preserved_count_and_reports_exit_code(self) -> None:
         killed = aj.kill_after_nth_dispatch(self.argv(6, gap=0.4), self.count, 2, 10)
-        self.assertEqual(killed.counts, {"echo": 2})
+        self.assertGreaterEqual(killed.counts.get("echo", 0), 2)
+        kept = killed.counts["echo"]
         result = aj.resume(self.argv(2, gap=0.05), self.count, 10)
-        self.assertEqual(result.preserved, {"echo": 2})
-        self.assertEqual(result.counts, {"echo": 4})
+        self.assertEqual(result.preserved, {"echo": kept})
+        self.assertEqual(result.counts, {"echo": kept + 2})
         self.assertEqual(result.exit_code, 0)
         self.assertTrue(result.group_clean)
         self.assertTrue(aj.resume_verdict(result)["pass"])
+
+    def test_preseeded_count_file_cannot_satisfy_kill(self) -> None:
+        self.count.write_text("echo\t90\necho\t91\necho\t92\n")
+        result = aj.kill_after_nth_dispatch(self.argv(1, hang=True), self.count, 2, 1.0)
+        # Only one real dispatch happens, so baseline 3 + nth 2 is unreachable.
+        self.assertFalse(result.observed)
+        self.assertEqual(result.baseline, 3)
+        self.assertFalse(aj.kill_verdict(result, 2)["pass"])
+
+    def test_preseeded_count_file_requires_new_records(self) -> None:
+        self.count.write_text("echo\t90\necho\t91\n")
+        result = aj.kill_after_nth_dispatch(self.argv(5, gap=0.2, hang=True), self.count, 2, 10)
+        self.assertTrue(result.observed)
+        self.assertGreaterEqual(sum(result.counts.values()) - 2, 2)
+        self.assertTrue(aj.kill_verdict(result, 2)["pass"])
 
     def test_kill_before_nth_dispatch_when_child_exits_early_is_not_observed(self) -> None:
         result = aj.kill_after_nth_dispatch(self.argv(1, gap=0.05), self.count, 3, 10)
@@ -114,6 +133,13 @@ class AutonomyHarnessTests(unittest.TestCase):
         self.assertFalse(aj.kill_after_nth_dispatch(self.argv(1), self.count, 0, 5).observed)
         self.assertFalse(self.count.exists())
 
+    def test_resume_of_immediate_crash_fails_verdict(self) -> None:
+        self.count.write_text("echo\t1\n")
+        crash = [sys.executable, "-c", "import sys; sys.exit(1)"]
+        result = aj.resume(crash, self.count, 10)
+        self.assertEqual(result.exit_code, 1)
+        self.assertFalse(aj.resume_verdict(result)["pass"])
+
     def test_torn_final_record_is_ignored(self) -> None:
         self.count.write_bytes(b"echo\t1\necho\t2\necho\t")
         self.assertEqual(aj.read_counts(self.count), {"echo": 2})
@@ -139,6 +165,22 @@ class VerdictTests(unittest.TestCase):
         self.assertFalse(aj.kill_verdict(dirty, 1)["pass"])
         none_kept = aj.ResumeResult(0, False, True, {}, {"echo": 1}, 0.0)
         self.assertFalse(aj.resume_verdict(none_kept)["pass"])
+
+    def test_resume_verdict_fails_closed(self) -> None:
+        crashed = aj.ResumeResult(1, False, True, {"echo": 2}, {"echo": 3}, 0.0)
+        self.assertEqual(aj.resume_verdict(crashed)["reason"], "unexpected_exit")
+        self.assertTrue(aj.resume_verdict(crashed, expect_exit=1)["pass"])
+        idle = aj.ResumeResult(0, False, True, {"echo": 2}, {"echo": 2}, 0.0)
+        self.assertEqual(aj.resume_verdict(idle)["reason"], "too_few_new_dispatches")
+        self.assertTrue(aj.resume_verdict(idle, min_new_dispatches=0)["pass"])
+        progress = aj.ResumeResult(0, False, True, {"echo": 2}, {"echo": 3}, 0.0)
+        self.assertTrue(aj.resume_verdict(progress)["pass"])
+
+    def test_unnamed_record_is_not_a_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c"
+            path.write_text("\t5\necho\t6\n")
+            self.assertEqual(aj.read_counts(path), {"echo": 1})
 
     def test_run_autonomy_case_rejects_unknown_mode_and_deadline(self) -> None:
         out = aj.run_autonomy_case("nope", Path("x"), Path("y"), 5)
