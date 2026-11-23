@@ -54,11 +54,56 @@ APPROVAL = re.compile(r"\[Y\]")
 PERMISSION = re.compile(r"permission", re.IGNORECASE)
 REAP_SECONDS = 5.0
 _T0 = time.monotonic()
+# Everything a hard exit must still clean up: spawned processes and private dirs.
+_PIDS: set[int] = set()
+_DIRS: list[Path] = []
 
 
 def log(step: str) -> None:
     """Per-step progress on stderr; never carries typed text or pixels."""
     print(f"[smoke +{time.monotonic() - _T0:7.1f}s] {step}", file=sys.stderr, flush=True)
+
+
+def cleanup_all() -> None:
+    """Best-effort teardown used by the watchdog before a hard exit."""
+    for pid in list(_PIDS):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for d in list(_DIRS):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def install_watchdog(seconds: int, version: str) -> None:
+    def expired(_sig: int, _frm: Any) -> None:
+        log("global watchdog expired; killing spawned processes and removing private dirs")
+        cleanup_all()
+        print(json.dumps({"version": version, "status": "watchdog_timeout", "pass": False}), flush=True)
+        os._exit(3)
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+
+
+def leg_passes(
+    name: str,
+    *,
+    final_state: str,
+    initial_state: str,
+    provider_requests: int,
+    approvals: int,
+    local_png: bool,
+    leaked: bool,
+    timed_out: bool,
+    permission_missing: bool,
+) -> bool:
+    """A leg passes only if the agent really tried the tool and the outcome matches."""
+    if timed_out or permission_missing or leaked or provider_requests < 2 or approvals < 1:
+        return False
+    if name == "approved":
+        return final_state == f"clicks=1 text={TYPED}" and local_png
+    return final_state == initial_state
 
 
 def reap(pid: int) -> str:
@@ -125,6 +170,7 @@ def launch_fixture(app: Path, state: Path) -> tuple[int, tuple[int, int, int, in
         time.sleep(0.1)
     text = read_state(state)
     pid = int(re.search(r"pid=(\d+)", text).group(1))
+    _PIDS.add(pid)
     frame = tuple(int(n) for n in text.split("frame=")[1].strip().split(","))
     time.sleep(1.5)  # let the bundle become the active application
     return pid, frame  # type: ignore[return-value]
@@ -245,22 +291,26 @@ provider_retries = 0
 def drive(binary: Path, root: Path, deadline: float) -> dict[str, Any]:
     """Run the agent in a pty, answering every approval prompt with yes."""
     pid, fd = pty.fork()
-    if pid != 0:
-        log("agent spawned in pty")
     if pid == 0:
-        os.chdir(root)
-        env = {
-            "HOME": str(root / "home"),
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "LANG": "C",
-            "NO_COLOR": "1",
-            "TERM": "dumb",
-        }
-        os.execve(
-            str(binary),
-            [str(binary), "--config-dir", str(root / "config"), "agent", "--agent", "smoke"],
-            env,
-        )
+        # Never return into the harness from the forked copy: only exec or die.
+        try:
+            os.chdir(root)
+            env = {
+                "HOME": str(root / "home"),
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "LANG": "C",
+                "NO_COLOR": "1",
+                "TERM": "dumb",
+            }
+            os.execve(
+                str(binary),
+                [str(binary), "--config-dir", str(root / "config"), "agent", "--agent", "smoke"],
+                env,
+            )
+        finally:
+            os._exit(127)
+    _PIDS.add(pid)
+    log("agent spawned in pty")
     out = b""
     sent = False
     approvals = 0
@@ -303,7 +353,7 @@ def drive(binary: Path, root: Path, deadline: float) -> dict[str, Any]:
     timed_out = status is None and time.monotonic() >= end
     if timed_out:
         log(f"deadline {deadline:.0f}s reached; sent={sent} approvals={approvals} output_bytes={len(out)}")
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for sig in (signal.SIGTERM, signal.SIGKILL) if status is None else ():
         try:
             os.kill(pid, sig)
         except ProcessLookupError:
@@ -313,7 +363,8 @@ def drive(binary: Path, root: Path, deadline: float) -> dict[str, Any]:
         os.close(fd)  # a child blocked draining the pty cannot exit while the master stays open
     except OSError:
         pass
-    log(f"child {reap(pid)}")
+    log(f"child {reap(pid) if status is None else 'exited'}")
+    _PIDS.discard(pid)
     return {"output": out.decode("utf-8", "replace"), "approvals": approvals, "timed_out": timed_out}
 
 
@@ -332,11 +383,13 @@ def run_leg(name: str, binary: Path, app: Path, deadline: float) -> dict[str, An
     app_name = app.stem
     with tempfile.TemporaryDirectory(prefix="local-agent-ds-") as d:
         root = Path(d)
+        _DIRS.append(root)
         for sub in ("home", "workspace", "config"):
             (root / sub).mkdir()
         state = root / "state.txt"
         log(f"leg {name}: launching fixture")
         fixture_pid, frame = launch_fixture(app, state)
+        initial_state = read_state(state).strip()
         log(f"leg {name}: fixture ready")
         provider = Provider(plan(app_name, frame))
         server = serve(provider)
@@ -359,16 +412,25 @@ def run_leg(name: str, binary: Path, app: Path, deadline: float) -> dict[str, An
                 typed_text_in_provider_results=leaked,
                 permission_missing=bool(PERMISSION.search("\n".join(provider.tool_results) + text)),
             )
-            if name == "approved":
-                ok = final_state == f"clicks=1 text={TYPED}" and png and not leaked
-            else:
-                ok = final_state.startswith("ready") or final_state.startswith("clicks=0")
-                ok = ok and "text=" + TYPED not in final_state
-            result["pass"] = bool(ok) and not run["timed_out"]
+            result["pass"] = leg_passes(
+                name,
+                final_state=final_state,
+                initial_state=initial_state,
+                provider_requests=provider.requests,
+                approvals=run["approvals"],
+                local_png=png,
+                leaked=leaked,
+                timed_out=run["timed_out"],
+                permission_missing=result["permission_missing"],
+            )
             log(f"leg {name}: pass={result['pass']}")
         finally:
             server.shutdown()
+            server.server_close()
             subprocess.run(["kill", str(fixture_pid)], check=False)
+            _PIDS.discard(fixture_pid)
+            if root in _DIRS:
+                _DIRS.remove(root)
         return result
 
 
@@ -389,18 +451,18 @@ def main(argv: list[str] | None = None) -> int:
     ).stdout.strip()
     log(f"version {version}")
 
-    def watchdog(_sig: int, _frm: Any) -> None:
-        log("global watchdog expired")
-        print(json.dumps({"version": version, "status": "watchdog_timeout", "pass": False}))
-        os._exit(3)
-
-    signal.signal(signal.SIGALRM, watchdog)
-    signal.alarm(int(args.deadline * 2 + 180))
+    install_watchdog(int(args.deadline * 2 + 180), version)
     work = Path(tempfile.mkdtemp(prefix="local-agent-ds-app-"))
+    _DIRS.append(work)
     try:
         log("building fixture")
         app = build_fixture(work)
         legs = [run_leg(n, binary, app, args.deadline) for n in ("approved", "unlisted")]
+    except Exception as exc:  # noqa: BLE001 - report the failure class, never raw output
+        log(f"harness error: {type(exc).__name__}")
+        cleanup_all()
+        print(json.dumps({"version": version, "status": "harness_error", "error": type(exc).__name__, "pass": False}))
+        return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
     verdict = {"version": version, "legs": legs, "pass": all(l["pass"] for l in legs)}
