@@ -1,7 +1,7 @@
 """Autonomy journey harness (HORO-2609, MVP 5.0): kill-and-resume plus per-call
 dispatch counting against a built binary and the loopback scripted provider.
 
-Later golden cases (crash_resume, scheduled_crash_resume, background_exit,
+Later golden cases (crash_resume, scheduled_crash_resume, exit_no_orphans,
 retry_budget_shared, cost_budget_stop, scheduled_policy_deny) compose the
 helpers here. Everything is bounded by a caller deadline and fails closed: a
 verdict can only pass on an observed dispatch. Pure builders and verdicts need
@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1324,6 +1325,130 @@ def run_cost_budget_stop(binary: Path, fixture: Path, deadline: float) -> dict[s
     return result
 
 
+# --- exit_no_orphans (HORO-2614, process-orphan half only) --------------------------
+
+EXIT_GRACE_SECONDS = 3.0
+
+
+def exit_no_orphans_verdict(
+    *,
+    clean_exit: Mapping[str, Any],
+    terminated: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Pass only when the agent leaves no process behind on its own, with no
+    group kill from the harness: after a normal exit 0 (the control, three
+    dispatches) and after SIGTERM delivered mid-run (the agent must exit and its
+    MCP child must be gone within the grace period). Only the leader's own
+    process group is inspected, and background delegate tasks are not
+    exercised here; see the gate doc."""
+    for label, run in (("normal_exit", clean_exit), ("sigterm", terminated)):
+        if not run.get("exited"):
+            return {"pass": False, "reason": f"{label}_agent_did_not_exit"}
+        if run.get("leftover"):
+            return {"pass": False, "reason": f"{label}_left_processes", "leftover": run["leftover"]}
+    if clean_exit.get("exit_code") != 0 or clean_exit.get("counts") != {
+        CR_TOOL_DISPATCH: len(CR_CALLS)
+    }:
+        return {"pass": False, "reason": "control_did_not_complete",
+                "exit_code": clean_exit.get("exit_code"), "counts": dict(clean_exit.get("counts", {}))}
+    if terminated.get("counts", {}).get(CR_TOOL_DISPATCH, 0) < 2:
+        return {"pass": False, "reason": "sigterm_not_mid_run", "counts": dict(terminated.get("counts", {}))}
+    if not terminated.get("signalled"):
+        return {"pass": False, "reason": "sigterm_not_delivered"}
+    if terminated.get("exit_code") != -signal.SIGTERM:
+        return {"pass": False, "reason": "agent_did_not_die_of_sigterm",
+                "exit_code": terminated.get("exit_code")}
+    return {"pass": True, "reason": "no_orphans_after_exit_or_sigterm"}
+
+
+ENUMERATION_FAILED = "<group enumeration failed>"
+
+
+def _wait_group_empty(pgid: int, grace: float) -> list[str]:
+    """Names of processes still alive in group `pgid` after up to `grace`
+    seconds. An empty list means the group was enumerated and found empty; a
+    group that could not be enumerated at the deadline is reported as
+    `[ENUMERATION_FAILED]`, never as empty."""
+    end = time.monotonic() + grace
+    while True:
+        members = base.live_group_members(pgid)
+        if members == []:
+            return []
+        if time.monotonic() >= end:
+            return [ENUMERATION_FAILED] if members is None else [name for _, name in members]
+        time.sleep(POLL_INTERVAL)
+
+
+def _exit_no_orphans_run(
+    binary: Path, fixture: Path, deadline: float, *, sigterm_after: int | None
+) -> tuple[dict[str, Any], bool]:
+    provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2, slow_seconds=3.0)
+    server, thread = provider.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+            root = Path(directory)
+            for name in ("home", "workspace", "config"):
+                (root / name).mkdir()
+            count_file = root / "dispatches.log"
+            argv = counting_fixture_argv(sys.executable, fixture, count_file)
+            (root / "config/config.toml").write_text(
+                render_autonomy_config(root, server.server_port, argv, 6)
+            )
+            command = agent_argv(binary, root, root / "progress.ledger")[:-2]
+            start = time.monotonic()
+            process = _spawn(
+                command, base.build_environment(root / "home"), root, root / "run.log"
+            )
+            exited = signalled = False
+            try:
+                while time.monotonic() - start < deadline:
+                    if (
+                        sigterm_after is not None
+                        and len(read_dispatches(count_file)) >= sigterm_after
+                        and process.poll() is None
+                    ):
+                        os.kill(process.pid, signal.SIGTERM)  # the leader only
+                        signalled = True
+                        sigterm_after = None
+                    if process.poll() is not None:
+                        exited = True
+                        break
+                    time.sleep(POLL_INTERVAL)
+                # Nothing but the agent's own cleanup may remove its children.
+                leftover = _wait_group_empty(process.pid, EXIT_GRACE_SECONDS) if exited else []
+            finally:
+                _sigkill_group(process)
+            return {
+                "exited": exited,
+                "exit_code": process.returncode if exited else None,
+                "signalled": signalled,
+                "leftover": leftover,
+                "counts": read_counts(count_file),
+            }, provider.bad_request
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def run_exit_no_orphans(binary: Path, fixture: Path, deadline: float) -> dict[str, Any]:
+    case = "exit_no_orphans"
+    clean, bad_a = _exit_no_orphans_run(binary, fixture, deadline, sigterm_after=None)
+    terminated, bad_b = _exit_no_orphans_run(binary, fixture, deadline, sigterm_after=2)
+    verdict = exit_no_orphans_verdict(clean_exit=clean, terminated=terminated)
+    if bad_a or bad_b:
+        verdict = {"pass": False, "reason": "bad_provider_request"}
+    return {
+        "case": case,
+        "status": "completed",
+        "case_pass": bool(verdict["pass"]),
+        "verdict": verdict,
+        "normal_exit": clean,
+        "sigterm": terminated,
+        "background_tasks": "NOT_VERIFIED",
+    }
+
+
 def run_autonomy_case(
     mode: str, binary: Path, fixture: Path, deadline: float
 ) -> dict[str, Any]:
@@ -1345,6 +1470,8 @@ def run_autonomy_case(
         return run_scheduled_policy_deny(binary, fixture, deadline)
     if mode == "cost_budget_stop":
         return run_cost_budget_stop(binary, fixture, deadline)
+    if mode == "exit_no_orphans":
+        return run_exit_no_orphans(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 
