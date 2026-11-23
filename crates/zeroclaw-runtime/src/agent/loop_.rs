@@ -1533,6 +1533,22 @@ fn project_cli_terminal_completion_error(error: anyhow::Error) -> anyhow::Error 
     anyhow::Error::msg(user_message)
 }
 
+/// Open the progress ledger for a run, if one was asked for. A ledger belongs to
+/// a single-shot run, which is one with a message: the CLI passes
+/// `interactive = true` even for `--message`, so the message alone decides.
+fn open_progress_ledger(
+    path: Option<&std::path::Path>,
+    message: Option<&str>,
+) -> Result<Option<Arc<crate::agent::progress_ledger::ProgressLedger>>> {
+    match (path, message) {
+        (None, _) => Ok(None),
+        (Some(path), Some(prompt)) => Ok(Some(Arc::new(
+            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
+        ))),
+        (Some(_), None) => anyhow::bail!("a progress ledger needs a single-shot --message run"),
+    }
+}
+
 /// Run one agent turn. A thin wrapper that owns the progress ledger and boxes
 /// the (very large) turn future, so the ledger code adds nothing to its stack
 /// frame: a debug build of the cron tests overflows its stack otherwise.
@@ -1552,20 +1568,10 @@ pub async fn run(
     overrides: AgentRunOverrides,
 ) -> Result<String> {
     let keep_progress_ledger = overrides.keep_progress_ledger;
-    let progress_ledger = match (
+    let progress_ledger = open_progress_ledger(
         overrides.progress_ledger_path.as_deref(),
         message.as_deref(),
-    ) {
-        (Some(path), Some(prompt)) if !interactive => Some(Arc::new(
-            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
-        )),
-        (Some(_), _) => {
-            anyhow::bail!(
-                "a progress ledger needs a single-shot --message run, not an interactive one"
-            )
-        }
-        (None, _) => None,
-    };
+    )?;
     let turn = Box::pin(run_turn(
         config,
         agent_alias,
@@ -4358,6 +4364,22 @@ async fn process_message_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_progress_ledger_follows_the_message_not_the_interactive_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.ledger");
+
+        assert!(open_progress_ledger(None, Some("m")).unwrap().is_none());
+        assert!(open_progress_ledger(None, None).unwrap().is_none());
+        // The CLI passes interactive = true even for --message; only the
+        // message decides, so a message run always gets its ledger.
+        assert!(open_progress_ledger(Some(&path), Some("m")).unwrap().is_some());
+        assert!(path.exists());
+        // No message means an interactive session: a ledger is refused.
+        let error = open_progress_ledger(Some(&path), None).unwrap_err();
+        assert!(error.to_string().contains("--message"));
+    }
+
     use super::{
         apply_text_tool_prompt_policy, effort_scoped_provider_config, effort_turn_route,
         estimate_history_tokens, load_interactive_session_history, make_query_summary,
