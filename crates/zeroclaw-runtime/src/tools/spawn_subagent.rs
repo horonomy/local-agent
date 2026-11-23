@@ -111,6 +111,8 @@ fn child_run_overrides(policy: Arc<SecurityPolicy>) -> AgentRunOverrides {
         // A child spends from the ambient execution-tree budget as a child of
         // it; only a scheduled job passes its own root budget.
         execution_tree_budget: None,
+        // A child never resumes from, or writes to, its parent run's ledger.
+        progress_ledger_path: None,
         sop_step_scope: crate::sop::active_scope::active_headless_step_scope(),
         // Not yet propagated: a sub-turn spawned by an internally
         // initiated parent (e.g. a cron turn delegating) loses the
