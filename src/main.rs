@@ -9049,13 +9049,13 @@ fn minimal_profile_repair_command(command: &Commands) -> bool {
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_profile_cli_provider(command: &Commands) -> Option<&str> {
     match command {
-        Commands::Agent { model_provider, .. } => model_provider.as_deref(),
-        Commands::Models {
+        Commands::Agent { model_provider, .. }
+        | Commands::Models {
             model_command:
                 ModelCommands::Refresh { model_provider, .. }
                 | ModelCommands::List { model_provider, .. },
-        } => model_provider.as_deref(),
-        Commands::Doctor {
+        }
+        | Commands::Doctor {
             doctor_command:
                 Some(
                     DoctorCommands::Models { model_provider, .. }
