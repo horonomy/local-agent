@@ -5,9 +5,9 @@ binary on your own machine. It is an independent derivative of
 [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and is not an official
 ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribution).
 
-> **Status: MVP 3.0 is released as a pre-release; MVP 4.0 is in development and is not released.**
-> The `MVP-3.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
-> checksums for the `local-agent-minimal` profile (`MVP-1.0` and `MVP-2.0` remain available).
+> **Status: MVP 4.0 is released as a pre-release; MVP 5.0 is in development and is not released.**
+> The `MVP-4.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
+> checksums (`MVP-1.0` to `MVP-3.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
 > package-manager distribution. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
@@ -23,8 +23,9 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> The opt-in browser, desktop-control and capture features of MVP 4.0 are off in every
-> published artifact and are not part of `local-agent-minimal`. What they do, their limits and
+> MVP 4.0 added opt-in browser, desktop-control and capture tools. The `MVP-4.0` tarball
+> contains them but they are disabled until you switch them on in config and grant them to an
+> agent; they are not part of the `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
@@ -83,7 +84,7 @@ design. The exact list and behavior is in the
 ## Supported platforms, providers and build
 
 - **Build:** from source with Rust 1.96.0 or newer (edition 2024), or the
-  MVP-3.0 pre-release tarball (macOS aarch64).
+  MVP-4.0 pre-release tarball (macOS aarch64).
 - **OS:** exercised on macOS (`aarch64-apple-darwin`) only. The golden-journey
   runner is POSIX-only and the egress probe uses macOS `sandbox-exec`. Linux and
   Windows are **not verified** for this profile.
