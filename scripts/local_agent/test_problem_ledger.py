@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -267,7 +268,7 @@ class ProblemLedgerTests(unittest.TestCase):
         ledger.record_result(self.path, "p", "failed", failed_cycle=True)
         code = "from pathlib import Path; from scripts.local_agent import problem_ledger as l; import sys; print(l.load(Path(sys.argv[1]))['problems']['p']['failed_cycles'])"
         result = subprocess.run(
-            ["python3.13", "-c", code, str(self.path)],
+            [sys.executable, "-c", code, str(self.path)],
             check=True,
             capture_output=True,
             text=True,
@@ -301,7 +302,7 @@ class ProblemLedgerTests(unittest.TestCase):
         code = "from pathlib import Path; from scripts.local_agent import problem_ledger as l; import sys; l.record_result(Path(sys.argv[1]), 'p', 'failed', failed_cycle=True)"
         processes = [
             subprocess.Popen(
-                ["python3.13", "-c", code, str(self.path)],
+                [sys.executable, "-c", code, str(self.path)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -409,7 +410,7 @@ class ProblemLedgerTests(unittest.TestCase):
         self.assertFalse(ledger.check(self.path, "p", dependent=True))
         blocked = subprocess.run(
             [
-                "python3.13",
+                sys.executable,
                 "scripts/local_agent/problem_ledger.py",
                 "check",
                 str(self.path),
@@ -424,7 +425,7 @@ class ProblemLedgerTests(unittest.TestCase):
 
         result = subprocess.run(
             [
-                "python3.13",
+                sys.executable,
                 "scripts/local_agent/problem_ledger.py",
                 "resolve",
                 str(self.path),
@@ -492,7 +493,7 @@ class ProblemLedgerTests(unittest.TestCase):
         self.assertEqual(record["events"][-1]["type"], "circuit_opened")
         dependent = subprocess.run(
             [
-                "python3.13",
+                sys.executable,
                 "scripts/local_agent/problem_ledger.py",
                 "check",
                 str(self.path),
