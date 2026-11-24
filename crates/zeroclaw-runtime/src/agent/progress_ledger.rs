@@ -85,6 +85,12 @@ struct Inner {
     file: std::fs::File,
     /// Calls recorded by earlier attempts, not yet matched in this attempt.
     past: HashMap<(String, String), VecDeque<PastState>>,
+    /// Execution-tree iterations this run has paid for, across every process
+    /// that has worked on it. Never decreases.
+    spent: usize,
+    /// The tree cap recorded when the run first had one, so a resume cannot
+    /// raise it by changing configuration.
+    tree_limit: Option<usize>,
 }
 
 /// An append-only, digest-only record of tool calls for one run.
@@ -111,6 +117,8 @@ impl ProgressLedger {
         let (mut file, existing) = open_locked(path)?;
         let mut past: HashMap<(String, String), VecDeque<PastState>> = HashMap::new();
         let mut needs_header = true;
+        let mut spent = 0usize;
+        let mut tree_limit: Option<usize> = None;
         // A run killed mid-write leaves a last line with no newline. Whatever
         // the next record is, it must start on its own line or it is lost too.
         let torn = !existing.is_empty() && !existing.ends_with('\n');
@@ -133,6 +141,14 @@ impl ProgressLedger {
                 {
                     bail!("progress ledger belongs to a different prompt; refusing to reuse it");
                 }
+                continue;
+            }
+            if record.get("spend").is_some() {
+                spent += 1;
+                continue;
+            }
+            if let Some(limit) = record.get("tree_limit").and_then(serde_json::Value::as_u64) {
+                tree_limit.get_or_insert(usize::try_from(limit).unwrap_or(usize::MAX));
                 continue;
             }
             let (Some(tool), Some(args), Some(state)) = (
@@ -174,6 +190,15 @@ impl ProgressLedger {
         }
 
         if torn {
+            // A spend record cut short by a kill was begun: the iteration it
+            // paid for may have started, so it counts as spent, never refunded.
+            if existing
+                .lines()
+                .last()
+                .is_some_and(|l| l.contains("\"spend\""))
+            {
+                spent += 1;
+            }
             writeln!(file)?;
             file.sync_data()?;
         }
@@ -188,7 +213,12 @@ impl ProgressLedger {
         }
         Ok(Self {
             path: path.to_path_buf(),
-            inner: Mutex::new(Inner { file, past }),
+            inner: Mutex::new(Inner {
+                file,
+                past,
+                spent,
+                tree_limit,
+            }),
         })
     }
 
@@ -232,6 +262,37 @@ impl ProgressLedger {
         writeln!(inner.file, "{record}")?;
         inner.file.sync_data()?;
         Ok(())
+    }
+
+    /// Iterations of the execution-tree budget this run has paid for so far.
+    #[must_use]
+    pub fn spent(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).spent
+    }
+
+    /// Durably record that one tree iteration is being paid for. Returns only
+    /// after the record is on disk, so a crash after this call can never refund
+    /// the iteration.
+    pub fn record_spend(&self) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        writeln!(inner.file, "{{\"spend\":1}}")?;
+        inner.file.sync_data()?;
+        inner.spent += 1;
+        Ok(())
+    }
+
+    /// Remember the tree cap this run started with and return the cap that
+    /// applies: the smaller of the recorded one and `configured`, so raising the
+    /// limit in configuration cannot buy a resumed run more iterations.
+    pub fn bind_tree_limit(&self, configured: usize) -> Result<usize> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(recorded) = inner.tree_limit {
+            return Ok(recorded.min(configured));
+        }
+        writeln!(inner.file, "{{\"tree_limit\":{configured}}}")?;
+        inner.file.sync_data()?;
+        inner.tree_limit = Some(configured);
+        Ok(configured)
     }
 
     /// The run finished successfully: remove the ledger so a later run of the
