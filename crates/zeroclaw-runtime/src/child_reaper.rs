@@ -220,8 +220,19 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
         }
         // Dropping the sender is how the loop learns the pipe closed.
     });
+    let mut last_prune = std::time::Instant::now();
     loop {
-        match rx.recv_timeout(PRUNE_EVERY) {
+        // A deadline, not only an idle timeout: a steady stream of lines must
+        // not be able to postpone pruning.
+        let wait = PRUNE_EVERY.saturating_sub(last_prune.elapsed());
+        let received = rx.recv_timeout(wait);
+        if last_prune.elapsed() >= PRUNE_EVERY {
+            // A group with no members left may have its id reused by an
+            // unrelated process; forget it before that can matter.
+            groups.retain(|pgid| !group_has_no_members(*pgid));
+            last_prune = std::time::Instant::now();
+        }
+        match received {
             Ok(line) => {
                 let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
                 match kind {
@@ -245,11 +256,7 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
                     _ => {}
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // A group with no members left may have its id reused by an
-                // unrelated process; forget it before that can matter.
-                groups.retain(|pgid| !group_has_no_members(*pgid));
-            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
