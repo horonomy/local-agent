@@ -1,11 +1,68 @@
 # Local Agent
 
-Local Agent is a local-first personal AI agent that runs from a single Rust
-binary on your own machine. It is an independent derivative of
-[ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and is not an official
-ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribution).
+**Give it a task. Come back and check the file.**
 
-> **Status: MVP 4.0 is released as a pre-release; MVP 5.0 is in development and is not released.**
+You have a folder of code and a dull job: find every `TODO` and `FIXME`, and say
+why each one matters. Hand the job to Local Agent and go do something else. It
+reads the files, writes `TODO-report.md` into the folder you gave it, and stops.
+
+```sh
+zeroclaw agent -a helper -m "Use file_read on src/billing.py and src/auth.py. \
+  Then use file_write to create TODO-report.md listing each TODO or FIXME comment \
+  you read: the file, the comment text, and why it matters. Quote the comments exactly."
+```
+
+What came back, from the shipped `MVP-4.0` tarball and a local Ollama model
+(`mistral-nemo`), was `TODO-report.md` with all three comments quoted exactly. One of its three
+entries:
+
+```markdown
+### FIXME: refunds over 30 days are silently ignored
+- **File**: `src/billing.py`
+- **Why it matters**: Refunds for transactions older than 30 days are currently
+  being ignored, which could lead to incorrect balances and unhappy customers.
+```
+
+Check the file first: does it exist, and do its quotes match your source? Then
+read the decision log at `<config dir>/data/policy-audit.jsonl`:
+
+```text
+file_read   fs_read   allow  local_allow
+file_read   fs_read   allow  local_allow
+file_write  fs_write  allow  local_allow
+```
+
+**What the log is, and is not.** It records each gated tool decision: the tool,
+the capability, allow or deny, and a SHA-256 of the arguments, never the
+arguments or file contents. It is a decision log, not an execution log. A run
+that failed before writing the report logged the same three decisions. It cannot
+confirm the work happened, but a report with no `file_read` decision behind it was
+not built from your files. It does not cover every path (see [Status](#status)).
+
+**What we measured** (one machine, macOS aarch64, the configuration above):
+
+- Five identical runs: one finished. The other four stopped with `The model
+  provider returned an invalid semantic completion` and wrote nothing. A small
+  local model is unreliable here; a hosted model was not tried.
+- Tools you list in `auto_approve` run without asking. Any other medium-risk tool
+  asks, and with no terminal attached the ask is a denial. In one such run the
+  model then wrote a confident report of files it never read. The log showed no
+  `file_read`.
+- With `workspace_only = true`, a request to write `~/handoff-escape-test.txt` was
+  refused and the file was not created. That refusal is not in the decision log.
+
+A complete, copyable config and the full walkthrough:
+[Getting Started](docs/book/src/local-agent/getting-started.md#hand-it-a-task-and-check-the-work).
+
+Local Agent is a local-first agent in a single Rust binary, an independent
+derivative of [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) and not an
+official ZeroClaw distribution
+([provenance](#provenance-and-attribution)). Pre-release, macOS aarch64, not
+code-signed.
+
+## Status
+
+> **MVP 4.0 is released as a pre-release; MVP 5.0 is in development and is not released.**
 > The `MVP-4.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
 > checksums (`MVP-1.0` to `MVP-3.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
@@ -27,53 +84,6 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > default to off, they need a grant in the agent's risk profile, and they are not part of the
 > `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
-
-## Hand it a chore, then check its work
-
-You have a folder of code and a dull job: find every `TODO` and `FIXME` and say
-why each one matters. Give that job to Local Agent, go do something else, and
-come back to the file it wrote and a local log of the tool decisions behind it.
-
-```sh
-zeroclaw agent -a helper -m "Use file_read on src/billing.py and src/auth.py. \
-  Then use file_write to create TODO-report.md listing each TODO or FIXME comment \
-  you read: the file, the comment text, and why it matters. Quote the comments exactly."
-```
-
-What came back, from the `MVP-4.0` tarball against a local Ollama model
-(`mistral-nemo`), was `TODO-report.md` with all three comments quoted exactly,
-and this in `<config dir>/data/policy-audit.jsonl`:
-
-```text
-file_read   fs_read   allow  local_allow
-file_read   fs_read   allow  local_allow
-file_write  fs_write  allow  local_allow
-```
-
-Check the file first: does it exist, and do its quotes match your source? The log is
-a decision log, not proof the work succeeded: a run that failed before writing the
-report still logged the same three decisions. What it can show is what the agent
-was allowed to touch. A report with no `file_read` decision behind it was not built
-from your files. The log keeps the tool, the decision and a SHA-256 of the
-arguments, never the arguments or file contents, and it does not cover every
-path (see the known gaps above).
-
-What to know before you try it:
-
-- **It is only as good as the model you point it at.** With that 12B local model,
-  one of five identical runs finished; the other four failed with `The model
-  provider returned an invalid semantic completion` and no report. A stronger
-  model was not tried.
-- **Unattended means pre-approved.** Tools you list in `auto_approve` run
-  without asking; any other medium-risk tool asks, and with no terminal attached
-  the ask is a denial. In one run a denied search was followed by a confident
-  report of files the agent never read. The audit log showed no `file_read`.
-- **It stays in its folder.** With `workspace_only = true`, a request to write
-  `~/handoff-escape-test.txt` was refused and the file was not created. That
-  refusal does not appear in the audit log.
-- A complete, copyable config and a walkthrough are in
-  [Getting Started](docs/book/src/local-agent/getting-started.md#hand-it-a-task-and-check-the-work).
-  Tested on macOS aarch64 only.
 
 ## North star
 
