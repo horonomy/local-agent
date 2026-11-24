@@ -1481,6 +1481,15 @@ def run_autonomy_case(
         return run_cost_budget_stop(binary, fixture, deadline)
     if mode == "exit_no_orphans":
         return run_exit_no_orphans(binary, fixture, deadline)
+    if mode in ("budget_resume", "concurrent_resume"):
+        import budget_resume_journey  # circular at import time
+
+        runner = (
+            budget_resume_journey.run_budget_resume
+            if mode == "budget_resume"
+            else budget_resume_journey.run_concurrent_resume
+        )
+        return runner(binary, fixture, deadline)
     if mode == "scheduled_tool_deny":
         from tool_deny_journey import run_scheduled_tool_deny  # circular at import time
 
