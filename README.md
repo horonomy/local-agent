@@ -28,6 +28,50 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > agent; they are not part of the `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
+## Hand it a chore, then check its work
+
+You have a folder of code and a dull job: find every `TODO` and `FIXME` and say
+why each one matters. Give that job to Local Agent, go do something else, and
+come back to two things: the file it wrote, and a local record of every tool it
+used to write it.
+
+```sh
+zeroclaw agent -a helper -m "Use file_read on src/billing.py and src/auth.py. \
+  Then use file_write to create TODO-report.md listing each TODO or FIXME comment \
+  you read: the file, the comment text, and why it matters. Quote the comments exactly."
+```
+
+What came back, from the `MVP-4.0` tarball against a local Ollama model
+(`mistral-nemo`), was `TODO-report.md` with all three comments quoted exactly,
+and this in `<config dir>/data/policy-audit.jsonl`:
+
+```text
+file_read   fs_read   allow  local_allow
+file_read   fs_read   allow  local_allow
+file_write  fs_write  allow  local_allow
+```
+
+Two reads and one write is the whole story, so you can tell a report built from
+your files from one the model made up. The log keeps the tool, the decision and a
+SHA-256 of the arguments, never the arguments or file contents.
+
+What to know before you try it:
+
+- **It is only as good as the model you point it at.** With that 12B local model,
+  one of five identical runs finished; the other four failed with `The model
+  provider returned an invalid semantic completion` and no report. A stronger
+  model was not tried.
+- **Unattended means pre-approved.** Tools you list in `auto_approve` run
+  without asking; any other medium-risk tool asks, and with no terminal attached
+  the ask is a denial. In one run a denied search was followed by a confident
+  report of files the agent never read. The audit log showed no `file_read`.
+- **It stays in its folder.** With `workspace_only = true`, a request to write
+  `~/handoff-escape-test.txt` was refused and the file was not created. That
+  refusal does not appear in the audit log.
+- A complete, copyable config and a walkthrough are in
+  [Getting Started](docs/book/src/local-agent/getting-started.md#hand-it-a-task-and-check-the-work).
+  Tested on macOS aarch64 only.
+
 ## North star
 
 You run the agent on your machine, against a model provider you chose. It plans,
