@@ -29,6 +29,11 @@ impl SqliteTaskStore {
         let db_path = data_dir.join("control_plane.db");
         let conn = Connection::open(&db_path)
             .with_context(|| format!("open control-plane DB: {}", db_path.display()))?;
+        // If this process dies, its `running` rows are marked lost promptly.
+        crate::child_reaper::register_task_db(
+            &db_path,
+            crate::control_plane::boot::process_identity(),
+        );
         Self::init(conn)
     }
 

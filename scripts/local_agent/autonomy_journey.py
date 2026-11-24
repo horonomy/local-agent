@@ -328,7 +328,7 @@ LEDGER_NOTICE_FRAGMENTS = (
 
 def scripted_reply(
     body: Mapping[str, Any],
-    plan: Sequence[tuple[str, str]],
+    plan: Sequence[tuple[Any, ...]],
     final: str,
     tool: str = CR_TOOL,
 ) -> dict[str, Any]:
@@ -340,14 +340,21 @@ def scripted_reply(
         1 for m in messages if isinstance(m, dict) and m.get("role") == "tool"
     )
     if done < len(plan):
-        call_id, text = plan[done]
+        entry = plan[done]
+        # (call_id, text) calls `tool` with {"text": text}; a three-part entry
+        # (call_id, tool_name, arguments) names its own tool and arguments.
+        if len(entry) == 3:
+            call_id, call_tool, call_args = entry
+        else:
+            call_id, text = entry
+            call_tool, call_args = tool, {"text": text}
         message: dict[str, Any] = {
             "role": "assistant",
             "tool_calls": [
                 {
                     "id": call_id,
                     "type": "function",
-                    "function": {"name": tool, "arguments": json.dumps({"text": text})},
+                    "function": {"name": call_tool, "arguments": json.dumps(call_args)},
                 }
             ],
         }
@@ -396,7 +403,7 @@ def ledger_notices_in(body: Mapping[str, Any]) -> int:
 class ScriptedProvider:
     """Loopback chat-completions server that replays a fixed tool-call plan."""
 
-    plan: Sequence[tuple[str, str]]
+    plan: Sequence[tuple[Any, ...]]
     final: str
     # Hold the reply once this many tool results are in, so a kill can land
     # between two planned calls instead of racing past all of them.
@@ -491,9 +498,13 @@ def render_autonomy_config(
     risk_level: str = "supervised",
     daily_limit_usd: float | None = None,
     price_per_million: float | None = None,
+    allowed_tools: Sequence[str] | None = None,
+    extra_toml: str = "",
+    risk_extra: str = "",
+    auto_approve: Sequence[str] | None = None,
 ) -> str:
     quote = json.dumps
-    tools = [CR_TOOL]
+    tools = list(allowed_tools) if allowed_tools is not None else [CR_TOOL]
     return f"""schema_version = 3
 [providers.models.custom.fixture]
 uri = {quote(f"http://127.0.0.1:{server_port}/v1")}
@@ -518,8 +529,8 @@ parallel_tools = false{f"{chr(10)}max_execution_tree_iterations = {tree_cap}" if
 level = {quote(risk_level)}
 workspace_only = true
 allowed_tools = {quote(tools)}
-auto_approve = {quote(tools)}
-[mcp]
+auto_approve = {quote(list(auto_approve) if auto_approve is not None else tools)}
+{risk_extra}[mcp]
 enabled = true
 [[mcp.servers]]
 name = "fixture"
@@ -531,7 +542,7 @@ tool_timeout_secs = 5
 servers = ["fixture"]
 {f"[cost]{chr(10)}enabled = true{chr(10)}daily_limit_usd = {daily_limit_usd}{chr(10)}" if daily_limit_usd is not None else ""}[reliability]
 provider_retries = 0{f"{chr(10)}scheduler_retries = {scheduler_retries}{chr(10)}provider_backoff_ms = {backoff_ms}" if scheduler_retries is not None else ""}
-"""
+{extra_toml}"""
 
 
 def agent_argv(binary: Path, root: Path, ledger: Path) -> list[str]:
@@ -1472,6 +1483,23 @@ def run_autonomy_case(
         return run_cost_budget_stop(binary, fixture, deadline)
     if mode == "exit_no_orphans":
         return run_exit_no_orphans(binary, fixture, deadline)
+    if mode in ("budget_resume", "concurrent_resume"):
+        import budget_resume_journey  # circular at import time
+
+        runner = (
+            budget_resume_journey.run_budget_resume
+            if mode == "budget_resume"
+            else budget_resume_journey.run_concurrent_resume
+        )
+        return runner(binary, fixture, deadline)
+    if mode == "background_no_orphans":
+        import background_orphans_journey  # circular at import time
+
+        return background_orphans_journey.run_background_no_orphans(binary, fixture, deadline)
+    if mode == "scheduled_tool_deny":
+        from tool_deny_journey import run_scheduled_tool_deny  # circular at import time
+
+        return run_scheduled_tool_deny(binary, fixture, deadline)
     # Cases register in AUTONOMY_MODES together with their runner.
     return {"case": mode, "status": "not_implemented", "case_pass": False}
 

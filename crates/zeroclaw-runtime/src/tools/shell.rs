@@ -26,23 +26,42 @@ struct ChildGroupGuard {
 impl ChildGroupGuard {
     fn new(child_pid: Option<u32>) -> Self {
         let pgid = child_pid.and_then(|p| i32::try_from(p).ok()).unwrap_or(0);
+        // If the agent itself is killed, Drop never runs: the watchdog reaps
+        // this group instead.
+        crate::child_reaper::register_group(pgid);
         Self {
             pgid: std::sync::atomic::AtomicI32::new(pgid),
         }
     }
 
     fn disarm(&self) {
-        self.pgid.store(0, std::sync::atomic::Ordering::Release);
+        let pgid = self.pgid.swap(0, std::sync::atomic::Ordering::AcqRel);
+        // A command that backgrounded something (`cmd &`) returns while its
+        // descendants are still in the group. Those must still be reaped if the
+        // agent dies, so the group stays registered until it is empty.
+        if pgid > 1 && group_is_empty(pgid) {
+            crate::child_reaper::unregister_group(pgid);
+        }
     }
+}
+
+/// No process is left in the group, so its id may be reused and is no longer
+/// worth watching.
+#[cfg(unix)]
+fn group_is_empty(pgid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists; no pointers are passed.
+    let result = unsafe { libc::kill(-pgid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(unix)]
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        let pgid = self.pgid.load(std::sync::atomic::Ordering::Acquire);
+        let pgid = self.pgid.swap(0, std::sync::atomic::Ordering::AcqRel);
         if pgid <= 0 {
             return;
         }
+        crate::child_reaper::unregister_group(pgid);
         ::zeroclaw_log::record!(
             WARN,
             ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Kill)

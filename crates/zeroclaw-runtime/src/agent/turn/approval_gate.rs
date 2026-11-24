@@ -377,6 +377,7 @@ mod tests {
             turn_id: "trace-approval-gate",
             serving_provider_name: None,
             serving_model: None,
+            abort_on_policy_denial: false,
         }
     }
 
@@ -739,6 +740,7 @@ mod tests {
             parent_agent_alias: None,
             serving_provider_name: None,
             serving_model: None,
+            abort_on_policy_denial: false,
         };
 
         let arguments = serde_json::json!({"command": "sleep 60"});

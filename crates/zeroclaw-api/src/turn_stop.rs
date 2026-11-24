@@ -50,6 +50,9 @@ pub enum TurnStopCode {
     /// A prompt-required tool was called again with identical arguments
     /// before the pending approval resolved.
     PromptRequiredRepeat,
+    /// A scheduled turn asked for a tool its policy denies. Nothing is
+    /// asked after a denial: the turn ends and the job is not retried.
+    PolicyDenied,
 }
 
 /// A typed control-flow abort on the turn path.

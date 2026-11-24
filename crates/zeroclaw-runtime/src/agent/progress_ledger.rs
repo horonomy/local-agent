@@ -25,6 +25,20 @@ use crate::security::policy_contract::args_sha256;
 
 const LEDGER_VERSION: u32 = 1;
 
+/// Another process (or task) holds this run's ledger. A run has one owner at a
+/// time, so a second resumer must not execute anything: it would repeat tool
+/// calls the owner is making.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunInProgress;
+
+impl std::fmt::Display for RunInProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another run holds this progress ledger")
+    }
+}
+
+impl std::error::Error for RunInProgress {}
+
 /// What the model is told when a call is skipped because it already completed.
 pub const ALREADY_EXECUTED_NOTICE: &str = "This call already ran in an earlier attempt of this \
 run, and its output was not kept. Do not repeat it; continue with the remaining steps.";
@@ -71,6 +85,30 @@ struct Inner {
     file: std::fs::File,
     /// Calls recorded by earlier attempts, not yet matched in this attempt.
     past: HashMap<(String, String), VecDeque<PastState>>,
+    /// Execution-tree iterations this run has paid for, across every process
+    /// that has worked on it. Never decreases.
+    spent: usize,
+    /// The tree cap recorded when the run first had one, so a resume cannot
+    /// raise it by changing configuration.
+    tree_limit: Option<usize>,
+    /// A write failed part way. The file may now end in a partial record, so
+    /// nothing more is appended: a later record would be glued onto it.
+    poisoned: bool,
+}
+
+impl Inner {
+    /// Append one record and fsync it. A failure poisons the ledger.
+    fn append(&mut self, record: &str) -> Result<()> {
+        if self.poisoned {
+            bail!("progress ledger is unusable after a failed write");
+        }
+        let written = writeln!(self.file, "{record}").and_then(|()| self.file.sync_data());
+        if let Err(error) = written {
+            self.poisoned = true;
+            return Err(error.into());
+        }
+        Ok(())
+    }
 }
 
 /// An append-only, digest-only record of tool calls for one run.
@@ -94,79 +132,90 @@ impl ProgressLedger {
             std::fs::create_dir_all(parent)?;
         }
         let prompt_sha256 = hex::encode(Sha256::digest(prompt.as_bytes()));
+        let (mut file, existing) = open_locked(path)?;
         let mut past: HashMap<(String, String), VecDeque<PastState>> = HashMap::new();
-        let existing = match std::fs::read_to_string(path) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
         let mut needs_header = true;
-        if let Some(text) = existing {
-            for line in text.lines() {
-                // A torn last line (the run was killed mid-write) is ignored.
-                let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-                    continue;
-                };
-                if record.get("header").and_then(serde_json::Value::as_bool) == Some(true) {
-                    needs_header = false;
-                    if record
-                        .get("prompt_sha256")
-                        .and_then(serde_json::Value::as_str)
-                        != Some(prompt_sha256.as_str())
-                    {
-                        bail!(
-                            "progress ledger belongs to a different prompt; refusing to reuse it"
-                        );
-                    }
-                    continue;
+        let mut spent = 0usize;
+        let mut tree_limit: Option<usize> = None;
+        // A run killed mid-write leaves a last line with no newline. Whatever
+        // the next record is, it must start on its own line or it is lost too.
+        let torn = !existing.is_empty() && !existing.ends_with('\n');
+        for line in existing.lines() {
+            let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+                // A torn line is not a record. A torn spend still counts: the
+                // iteration it was paying for may have started, and a spend
+                // must never be refunded by a crash.
+                if is_torn_spend(line) {
+                    spent += 1;
                 }
-                let (Some(tool), Some(args), Some(state)) = (
-                    record.get("tool").and_then(serde_json::Value::as_str),
-                    record
-                        .get("args_sha256")
-                        .and_then(serde_json::Value::as_str),
-                    record.get("state").and_then(serde_json::Value::as_str),
-                ) else {
-                    continue;
-                };
-                let key = (tool.to_string(), args.to_string());
-                match state {
-                    "started" => past
+                continue;
+            };
+            if record.get("header").and_then(serde_json::Value::as_bool) == Some(true) {
+                needs_header = false;
+                if record.get("version").and_then(serde_json::Value::as_u64)
+                    != Some(u64::from(LEDGER_VERSION))
+                {
+                    bail!("progress ledger has an unsupported version; refusing to reuse it");
+                }
+                if record
+                    .get("prompt_sha256")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(prompt_sha256.as_str())
+                {
+                    bail!("progress ledger belongs to a different prompt; refusing to reuse it");
+                }
+                continue;
+            }
+            if record.get("spend").is_some() {
+                spent += 1;
+                continue;
+            }
+            if let Some(limit) = record.get("tree_limit").and_then(serde_json::Value::as_u64) {
+                tree_limit.get_or_insert(usize::try_from(limit).unwrap_or(usize::MAX));
+                continue;
+            }
+            let (Some(tool), Some(args), Some(state)) = (
+                record.get("tool").and_then(serde_json::Value::as_str),
+                record
+                    .get("args_sha256")
+                    .and_then(serde_json::Value::as_str),
+                record.get("state").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            let key = (tool.to_string(), args.to_string());
+            match state {
+                "started" => past
+                    .entry(key)
+                    .or_default()
+                    .push_back(PastState::Unfinished),
+                "completed" => {
+                    // The completion belongs to the oldest unfinished start of this call.
+                    let succeeded = record
+                        .get("success")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(slot) = past
                         .entry(key)
                         .or_default()
-                        .push_back(PastState::Unfinished),
-                    "completed" => {
-                        // The completion belongs to the oldest unfinished start of this call.
-                        let succeeded = record
-                            .get("success")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-                        if let Some(slot) = past
-                            .entry(key)
-                            .or_default()
-                            .iter_mut()
-                            .find(|s| **s == PastState::Unfinished)
-                        {
-                            *slot = if succeeded {
-                                PastState::Completed
-                            } else {
-                                PastState::Failed
-                            };
-                        }
+                        .iter_mut()
+                        .find(|s| **s == PastState::Unfinished)
+                    {
+                        *slot = if succeeded {
+                            PastState::Completed
+                        } else {
+                            PastState::Failed
+                        };
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
 
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        if torn {
+            writeln!(file)?;
+            file.sync_data()?;
         }
-        let mut file = options.open(path)?;
         if needs_header {
             let header = serde_json::json!({
                 "header": true,
@@ -178,7 +227,13 @@ impl ProgressLedger {
         }
         Ok(Self {
             path: path.to_path_buf(),
-            inner: Mutex::new(Inner { file, past }),
+            inner: Mutex::new(Inner {
+                file,
+                past,
+                spent,
+                tree_limit,
+                poisoned: false,
+            }),
         })
     }
 
@@ -200,8 +255,7 @@ impl ProgressLedger {
             "args_sha256": digest,
             "state": "started",
         });
-        writeln!(inner.file, "{record}")?;
-        inner.file.sync_data()?;
+        inner.append(&record.to_string())?;
         Ok(LedgerDecision::Execute(CallHandle {
             tool: tool.to_string(),
             args_sha256: digest,
@@ -219,9 +273,37 @@ impl ProgressLedger {
             "result_sha256": hex::encode(Sha256::digest(output.as_bytes())),
         });
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        writeln!(inner.file, "{record}")?;
-        inner.file.sync_data()?;
+        inner.append(&record.to_string())?;
         Ok(())
+    }
+
+    /// Iterations of the execution-tree budget this run has paid for so far.
+    #[must_use]
+    pub fn spent(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).spent
+    }
+
+    /// Durably record that one tree iteration is being paid for. Returns only
+    /// after the record is on disk, so a crash after this call can never refund
+    /// the iteration.
+    pub fn record_spend(&self) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.append("{\"spend\":1}")?;
+        inner.spent += 1;
+        Ok(())
+    }
+
+    /// Remember the tree cap this run started with and return the cap that
+    /// applies: the smaller of the recorded one and `configured`, so raising the
+    /// limit in configuration cannot buy a resumed run more iterations.
+    pub fn bind_tree_limit(&self, configured: usize) -> Result<usize> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(recorded) = inner.tree_limit {
+            return Ok(recorded.min(configured));
+        }
+        inner.append(&format!("{{\"tree_limit\":{configured}}}"))?;
+        inner.tree_limit = Some(configured);
+        Ok(configured)
     }
 
     /// The run finished successfully: remove the ledger so a later run of the
@@ -245,6 +327,63 @@ impl ProgressLedger {
     pub fn current() -> Option<Arc<Self>> {
         ACTIVE_PROGRESS_LEDGER.try_with(Clone::clone).ok().flatten()
     }
+}
+
+/// A line that is not a record but is the beginning of a spend record, however
+/// short: the write was cut off, and the iteration it paid for may have begun.
+/// At least `{"s` is required so a torn tool record (`{"t...`) or header
+/// (`{"h...`) is never mistaken for one.
+fn is_torn_spend(line: &str) -> bool {
+    const SPEND: &str = "{\"spend\":1}";
+    line.len() >= 3 && SPEND.starts_with(line)
+}
+
+/// Open `path` and take its exclusive lock, returning the file and its text.
+///
+/// `finish` unlinks a ledger while its owner still holds the lock, so a waiter
+/// can win the lock on a file that no longer has a name. The path's identity is
+/// checked after locking; a replaced or removed file is reopened, never used.
+fn open_locked(path: &Path) -> Result<(std::fs::File, String)> {
+    use std::io::Read;
+    for _ in 0..3 {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(RunInProgress.into()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        if !same_file(&file, path) {
+            continue;
+        }
+        let mut text = String::new();
+        // Lossy: a torn multi-byte tail must not make the whole ledger unreadable.
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        text.push_str(&String::from_utf8_lossy(&bytes));
+        return Ok((file, text));
+    }
+    bail!("progress ledger path kept changing while it was being opened")
+}
+
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_file: &std::fs::File, path: &Path) -> bool {
+    path.exists()
 }
 
 #[cfg(test)]
@@ -408,5 +547,143 @@ mod tests {
         );
         resumed.finish();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_second_opener_of_a_held_ledger_is_refused_without_touching_it() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        let owner = ProgressLedger::open(&path, "prompt").unwrap();
+        let LedgerDecision::Execute(call) = owner.begin("shell", &args("one")).unwrap() else {
+            panic!()
+        };
+        let before = std::fs::read(&path).unwrap();
+
+        let error = ProgressLedger::open(&path, "prompt").unwrap_err();
+        assert!(error.downcast_ref::<RunInProgress>().is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        owner.complete(&call, "out", true).unwrap();
+        drop(owner);
+        // Once the owner is gone the run can be resumed.
+        let resumed = ProgressLedger::open(&path, "prompt").unwrap();
+        assert_eq!(
+            resumed.begin("shell", &args("one")).unwrap(),
+            LedgerDecision::AlreadyExecuted
+        );
+    }
+
+    #[test]
+    fn a_ledger_removed_by_its_owner_is_never_used_by_a_waiter() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        let owner = ProgressLedger::open(&path, "prompt").unwrap();
+        // The owner finishes: the name is gone but the lock is still held.
+        let stale = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        owner.finish();
+        assert!(!same_file(&stale, &path));
+        drop(owner);
+
+        let fresh = ProgressLedger::open(&path, "prompt").unwrap();
+        assert!(path.exists());
+        assert!(matches!(
+            fresh.begin("shell", &args("one")).unwrap(),
+            LedgerDecision::Execute(_)
+        ));
+    }
+
+    #[test]
+    fn a_record_appended_after_a_torn_line_stays_readable() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        drop(ProgressLedger::open(&path, "prompt").unwrap());
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("{\"tool\":\"shell\",\"args_sha"); // killed mid-write, no newline
+        std::fs::write(&path, text).unwrap();
+
+        let resumed = ProgressLedger::open(&path, "prompt").unwrap();
+        let LedgerDecision::Execute(call) = resumed.begin("shell", &args("two")).unwrap() else {
+            panic!()
+        };
+        resumed.complete(&call, "out", true).unwrap();
+        drop(resumed);
+
+        let again = ProgressLedger::open(&path, "prompt").unwrap();
+        assert_eq!(
+            again.begin("shell", &args("two")).unwrap(),
+            LedgerDecision::AlreadyExecuted
+        );
+    }
+
+    #[test]
+    fn a_ledger_with_another_version_or_no_version_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let sha = hex::encode(Sha256::digest(b"prompt"));
+        for header in [
+            format!("{{\"header\":true,\"version\":99,\"prompt_sha256\":\"{sha}\"}}"),
+            format!("{{\"header\":true,\"prompt_sha256\":\"{sha}\"}}"),
+        ] {
+            let path = dir.path().join("run.ledger");
+            std::fs::write(&path, format!("{header}\n")).unwrap();
+            let error = ProgressLedger::open(&path, "prompt").unwrap_err();
+            assert!(error.to_string().contains("unsupported version"), "{error}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_spend_cut_off_at_any_point_still_counts_exactly_once() {
+        for tail in [
+            "{\"s",
+            "{\"sp",
+            "{\"spend",
+            "{\"spend\":",
+            "{\"spend\":1",
+            "{\"spend\":1}",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("run.ledger");
+            {
+                let ledger = ProgressLedger::open(&path, "prompt").unwrap();
+                ledger.record_spend().unwrap();
+            }
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str(tail); // killed mid-record: no newline
+            std::fs::write(&path, text).unwrap();
+            let resumed = ProgressLedger::open(&path, "prompt").unwrap();
+            assert_eq!(resumed.spent(), 2, "tail {tail:?}");
+            // And it keeps counting the same way on the next resume.
+            drop(resumed);
+            let again = ProgressLedger::open(&path, "prompt").unwrap();
+            assert_eq!(again.spent(), 2, "second resume, tail {tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_torn_tool_or_header_record_is_not_a_spend() {
+        for tail in [
+            "{",
+            "{\"",
+            "{\"t",
+            "{\"tool\":\"sh",
+            "{\"h",
+            "{\"header\":tr",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("run.ledger");
+            drop(ProgressLedger::open(&path, "prompt").unwrap());
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str(tail);
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(
+                ProgressLedger::open(&path, "prompt").unwrap().spent(),
+                0,
+                "{tail:?}"
+            );
+        }
     }
 }

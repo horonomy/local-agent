@@ -1598,6 +1598,19 @@ pub async fn run(
     result
 }
 
+/// Make `budget` pay into the active run's progress ledger, if there is one.
+fn attach_active_ledger(
+    budget: Option<&ExecutionTreeBudget>,
+) -> Result<Option<crate::agent::execution_tree_budget::LedgerAttachment>> {
+    match (
+        budget,
+        crate::agent::progress_ledger::ProgressLedger::current(),
+    ) {
+        (Some(budget), Some(ledger)) => Ok(budget.attach_ledger(ledger)?),
+        _ => Ok(None),
+    }
+}
+
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn run_turn(
     mut config: Config,
@@ -2389,6 +2402,9 @@ async fn run_turn(
                         )
                     })
             });
+            // The budget this turn really spends from pays into the run's
+            // progress ledger; the guard detaches it when the turn ends.
+            let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
             // One-shot transcript: no prior trim ran, so no crumb exists.
             let mut history_has_trim_breadcrumb = false;
 
@@ -3025,6 +3041,7 @@ async fn run_turn(
                             )
                         })
                 });
+                let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
 
                 // Set up streaming channel so tool progress and response
                 // content are printed progressively instead of buffered.

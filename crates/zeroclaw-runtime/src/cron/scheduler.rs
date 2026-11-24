@@ -1297,6 +1297,7 @@ fn agent_failure_is_retryable(error: &anyhow::Error) -> bool {
                     TurnStopCode::BudgetExhausted
                         | TurnStopCode::MaxIterations
                         | TurnStopCode::Cancelled
+                        | TurnStopCode::PolicyDenied
                 )
         }
         None => true,
@@ -4998,6 +4999,8 @@ mod tests {
             TurnStop::recoverable(TurnStopCode::BudgetExhausted, "budget"),
             TurnStop::recoverable(TurnStopCode::MaxIterations, "iterations"),
             TurnStop::recoverable(TurnStopCode::Cancelled, "cancelled"),
+            TurnStop::fatal(TurnStopCode::PolicyDenied, "denied"),
+            TurnStop::recoverable(TurnStopCode::PolicyDenied, "denied"),
         ];
         for stop in never_retried {
             let code = stop.code;
