@@ -22,13 +22,27 @@ pub const WATCHDOG_ARG: &str = "__child-reaper";
 
 #[cfg(all(unix, not(test)))]
 mod link {
+    use std::collections::BTreeSet;
     use std::io::Write;
     use std::process::{ChildStdin, Command, Stdio};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
-    static LINK: Mutex<Option<ChildStdin>> = Mutex::new(None);
-    static SPAWN_FAILED: AtomicBool = AtomicBool::new(false);
+    /// What the agent has asked the watchdog to watch. Kept here, not only in
+    /// the watchdog, so a watchdog that dies can be replaced with nothing lost.
+    #[derive(Default)]
+    struct State {
+        stdin: Option<ChildStdin>,
+        groups: BTreeSet<i32>,
+        task_db: Option<String>,
+        spawn_failures: u32,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        stdin: None,
+        groups: BTreeSet::new(),
+        task_db: None,
+        spawn_failures: 0,
+    });
 
     fn spawn_watchdog() -> Option<ChildStdin> {
         use std::os::unix::process::CommandExt;
@@ -57,64 +71,134 @@ mod link {
         child.stdin.take()
     }
 
-    pub(super) fn send(line: &str) {
-        if line.contains('\n') {
+    fn write_line(stdin: &mut ChildStdin, line: &str) -> bool {
+        writeln!(stdin, "{line}")
+            .and_then(|()| stdin.flush())
+            .is_ok()
+    }
+
+    /// Bring the watchdog up to date with everything registered so far.
+    fn replay(state: &mut State) -> bool {
+        let Some(mut stdin) = state.stdin.take() else {
+            return false;
+        };
+        let mut ok = true;
+        if let Some(task_db) = &state.task_db {
+            ok = write_line(&mut stdin, &format!("T{task_db}"));
+        }
+        for pgid in &state.groups {
+            ok = ok && write_line(&mut stdin, &format!("+{pgid}"));
+        }
+        if ok {
+            state.stdin = Some(stdin);
+        }
+        ok
+    }
+
+    fn ensure_running(state: &mut State) {
+        const MAX_SPAWN_FAILURES: u32 = 3;
+        if state.stdin.is_some() || state.spawn_failures >= MAX_SPAWN_FAILURES {
             return;
         }
-        let mut link = LINK.lock().unwrap_or_else(|p| p.into_inner());
-        if link.is_none() && !SPAWN_FAILED.load(Ordering::Relaxed) {
-            *link = spawn_watchdog();
-            if link.is_none() {
-                SPAWN_FAILED.store(true, Ordering::Relaxed);
+        state.stdin = spawn_watchdog();
+        if state.stdin.is_none() {
+            state.spawn_failures += 1;
+            ::zeroclaw_log::record!(
+                WARN,
+                ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
+                    .with_outcome(::zeroclaw_log::EventOutcome::Failure),
+                "child-reaper watchdog could not be started; children will not be reaped if the agent is killed"
+            );
+        } else if !replay(state) {
+            state.spawn_failures += 1;
+        }
+    }
+
+    fn send(state: &mut State, line: &str) {
+        ensure_running(state);
+        if let Some(stdin) = state.stdin.as_mut()
+            && !write_line(stdin, line)
+        {
+            // The watchdog is gone: start a new one and give it everything.
+            state.stdin = None;
+            ensure_running(state);
+        }
+    }
+
+    pub(super) fn group(pgid: i32, add: bool) {
+        let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if add {
+            state.groups.insert(pgid);
+            send(&mut state, &format!("+{pgid}"));
+        } else {
+            state.groups.remove(&pgid);
+            if state.stdin.is_some() {
+                send(&mut state, &format!("-{pgid}"));
             }
         }
-        if let Some(stdin) = link.as_mut()
-            && writeln!(stdin, "{line}")
-                .and_then(|()| stdin.flush())
-                .is_err()
-        {
-            *link = None;
-        }
+    }
+
+    pub(super) fn task_db(line: String) {
+        let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
+        state.task_db = Some(line.clone());
+        send(&mut state, &format!("T{line}"));
     }
 }
 
 #[cfg(not(all(unix, not(test))))]
 mod link {
-    pub(super) fn send(_line: &str) {}
+    pub(super) fn group(_pgid: i32, _add: bool) {}
+    pub(super) fn task_db(_line: String) {}
 }
 
 /// Ask the watchdog to kill this process group if the agent dies.
 pub fn register_group(pgid: i32) {
     if pgid > 1 {
-        link::send(&format!("+{pgid}"));
+        link::group(pgid, true);
     }
 }
 
 /// The group ended normally; the watchdog must not signal a recycled id.
 pub fn unregister_group(pgid: i32) {
     if pgid > 1 {
-        link::send(&format!("-{pgid}"));
+        link::group(pgid, false);
     }
 }
 
 /// Ask the watchdog to mark this agent's `running` task rows lost if it dies.
-pub fn register_task_db(path: &Path) {
-    link::send(&format!("T{}", path.display()));
+/// `boot_id` is the owner identity those rows were written with: rows of any
+/// other owner are never touched.
+pub fn register_task_db(path: &Path, boot_id: &str) {
+    let path = path.display().to_string();
+    if path.contains(['\n', '\t']) || boot_id.contains(['\n', '\t']) {
+        return;
+    }
+    link::task_db(format!("{boot_id}\t{path}"));
 }
 
 /// The watchdog process. Never returns.
+///
+/// It only acts for the process that started it: a manual run, or a run whose
+/// parent is not `parent_pid`, exits at once without reading anything.
 #[cfg(unix)]
 pub fn run_watchdog(parent_pid: i64) -> ! {
     use std::io::BufRead;
 
+    // SAFETY: getppid has no preconditions and takes no pointers.
+    let actual_parent = i64::from(unsafe { libc::getppid() });
+    if parent_pid <= 1 || actual_parent != parent_pid {
+        std::process::exit(0);
+    }
     let mut groups: HashSet<i32> = HashSet::new();
-    let mut task_db: Option<std::path::PathBuf> = None;
+    let mut task_db: Option<(String, std::path::PathBuf)> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
         match kind {
             "+" => {
-                if let Ok(pgid) = rest.parse() {
+                if let Ok(pgid) = rest.parse::<i32>()
+                    && pgid > 1
+                {
                     groups.insert(pgid);
                 }
             }
@@ -123,20 +207,26 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
                     groups.remove(&pgid);
                 }
             }
-            "T" => task_db = Some(std::path::PathBuf::from(rest)),
+            "T" => {
+                if let Some((boot_id, path)) = rest.split_once('\t') {
+                    task_db = Some((boot_id.to_string(), std::path::PathBuf::from(path)));
+                }
+            }
             _ => {}
         }
     }
     // The pipe closed: the agent is gone.
     for pgid in groups {
-        // SAFETY: a negative pid addresses the registered group only; no
-        // pointers are passed.
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+        if let Some(group) = pgid.checked_neg().filter(|_| pgid > 1) {
+            // SAFETY: a negative pid addresses the registered group only; no
+            // pointers are passed.
+            unsafe {
+                libc::kill(group, libc::SIGKILL);
+            }
         }
     }
-    if let Some(path) = task_db {
-        let _ = mark_tasks_lost(&path, parent_pid);
+    if let Some((boot_id, path)) = task_db {
+        let _ = mark_tasks_lost(&path, parent_pid, &boot_id);
     }
     std::process::exit(0)
 }
@@ -146,9 +236,10 @@ pub fn run_watchdog(_parent_pid: i64) -> ! {
     std::process::exit(0)
 }
 
-/// Mark every task still `running` for `owner_pid` as lost, the same
-/// transition the recovery pass makes for a dead owner.
-pub fn mark_tasks_lost(db: &Path, owner_pid: i64) -> rusqlite::Result<usize> {
+/// Mark every task still `running` for this owner as lost, the transition the
+/// recovery pass makes for a dead owner. A row whose terminal settlement is
+/// already in progress is left to the recovery pass, which promotes it.
+pub fn mark_tasks_lost(db: &Path, owner_pid: i64, owner_boot_id: &str) -> rusqlite::Result<usize> {
     let conn = rusqlite::Connection::open(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute(
@@ -156,8 +247,13 @@ pub fn mark_tasks_lost(db: &Path, owner_pid: i64) -> rusqlite::Result<usize> {
             SET status = 'lost',
                 error = COALESCE(error, 'task owner is no longer available'),
                 finished_at = ?1
-          WHERE status = 'running' AND owner_pid = ?2",
-        rusqlite::params![chrono::Utc::now().to_rfc3339(), owner_pid],
+          WHERE status = 'running'
+            AND owner_pid = ?2
+            AND owner_boot_id = ?3
+            AND NOT EXISTS (
+                SELECT 1 FROM terminal_settlement_intents i WHERE i.task_id = tasks.id
+            )",
+        rusqlite::params![chrono::Utc::now().to_rfc3339(), owner_pid, owner_boot_id],
     )
 }
 
@@ -172,16 +268,21 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL,
-                owner_pid INTEGER NOT NULL, error TEXT, finished_at TEXT);
-             INSERT INTO tasks (id, status, owner_pid) VALUES
-                ('mine', 'running', 4242),
-                ('other', 'running', 7),
-                ('done', 'completed', 4242);",
+                owner_pid INTEGER NOT NULL, owner_boot_id TEXT NOT NULL DEFAULT '',
+                error TEXT, finished_at TEXT);
+             CREATE TABLE terminal_settlement_intents (task_id TEXT PRIMARY KEY);
+             INSERT INTO tasks (id, status, owner_pid, owner_boot_id) VALUES
+                ('mine', 'running', 4242, 'boot-a'),
+                ('other', 'running', 7, 'boot-a'),
+                ('reused_pid', 'running', 4242, 'boot-b'),
+                ('settling', 'running', 4242, 'boot-a'),
+                ('done', 'completed', 4242, 'boot-a');
+             INSERT INTO terminal_settlement_intents (task_id) VALUES ('settling');",
         )
         .unwrap();
         drop(conn);
 
-        assert_eq!(mark_tasks_lost(&path, 4242).unwrap(), 1);
+        assert_eq!(mark_tasks_lost(&path, 4242, "boot-a").unwrap(), 1);
 
         let conn = rusqlite::Connection::open(&path).unwrap();
         let status = |id: &str| -> String {
@@ -190,6 +291,16 @@ mod tests {
         };
         assert_eq!(status("mine"), "lost");
         assert_eq!(status("other"), "running");
+        assert_eq!(
+            status("reused_pid"),
+            "running",
+            "another boot's row is not ours"
+        );
+        assert_eq!(
+            status("settling"),
+            "running",
+            "left to the settlement recovery"
+        );
         assert_eq!(status("done"), "completed");
     }
 
@@ -223,7 +334,7 @@ mod tests {
                 "child_reaper::tests::watchdog_entry",
                 "--nocapture",
             ])
-            .env("ZEROCLAW_TEST_WATCHDOG", "1")
+            .env("ZEROCLAW_TEST_WATCHDOG", std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -265,8 +376,32 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn watchdog_entry() {
-        if std::env::var_os("ZEROCLAW_TEST_WATCHDOG").is_some() {
-            run_watchdog(i64::from(std::process::id()));
+        if let Some(parent) = std::env::var("ZEROCLAW_TEST_WATCHDOG")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            run_watchdog(parent);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watchdog_run_by_anyone_but_its_parent_exits_without_acting() {
+        use std::process::{Command, Stdio};
+
+        // Claims a parent that is not the process that started it.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "child_reaper::tests::watchdog_entry",
+                "--nocapture",
+            ])
+            .env("ZEROCLAW_TEST_WATCHDOG", "2")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }

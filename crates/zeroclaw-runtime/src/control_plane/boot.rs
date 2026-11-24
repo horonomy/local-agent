@@ -86,7 +86,7 @@ impl ControlPlaneRecoveryOwner {
     }
 }
 
-fn process_identity() -> &'static str {
+pub(crate) fn process_identity() -> &'static str {
     static IDENTITY: OnceLock<String> = OnceLock::new();
     IDENTITY.get_or_init(|| {
         let pid = std::process::id();
