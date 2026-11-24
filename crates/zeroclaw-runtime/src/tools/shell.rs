@@ -36,8 +36,22 @@ impl ChildGroupGuard {
 
     fn disarm(&self) {
         let pgid = self.pgid.swap(0, std::sync::atomic::Ordering::AcqRel);
-        crate::child_reaper::unregister_group(pgid);
+        // A command that backgrounded something (`cmd &`) returns while its
+        // descendants are still in the group. Those must still be reaped if the
+        // agent dies, so the group stays registered until it is empty.
+        if pgid > 1 && group_is_empty(pgid) {
+            crate::child_reaper::unregister_group(pgid);
+        }
     }
+}
+
+/// No process is left in the group, so its id may be reused and is no longer
+/// worth watching.
+#[cfg(unix)]
+fn group_is_empty(pgid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists; no pointers are passed.
+    let result = unsafe { libc::kill(-pgid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(unix)]

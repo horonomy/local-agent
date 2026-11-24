@@ -33,13 +33,19 @@ from typing import Any, Mapping
 import golden_journey as base
 from autonomy_journey import POLL_INTERVAL, _log_tail, _sigkill_group, _spawn
 
-VARIANTS = ("normal_exit", "sigterm", "sigkill")
+VARIANTS = ("normal_exit", "sigterm", "sigkill", "backgrounded_sigterm", "backgrounded_sigkill")
+# The worker backgrounds its sleep, so the shell command returns at once and the
+# sleep is left running in the group: nothing is waiting on it any more.
+BACKGROUNDED = {"backgrounded_sigterm", "backgrounded_sigkill"}
 MARKER_SECONDS = "31337"  # unique `sleep` duration the worker runs
 WORKER_PROMPT = "WORKER_TASK run the long synthetic step"
 PARENT_PROMPT = "PARENT_TASK start the background worker, then wrap up."
 SEE_DEADLINE = 25.0
 GRACE_SECONDS = 12.0
-PARENT_HOLD_SECONDS = {"normal_exit": 4.0, "sigterm": 30.0, "sigkill": 30.0}
+PARENT_HOLD_SECONDS = {
+    "normal_exit": 4.0, "sigterm": 30.0, "sigkill": 30.0,
+    "backgrounded_sigterm": 30.0, "backgrounded_sigkill": 30.0,
+}
 
 
 def marker_pids() -> list[int] | None:
@@ -135,6 +141,7 @@ class TwoAgentProvider:
     """Loopback provider for a parent agent and its delegated worker."""
 
     parent_hold: float
+    worker_command: str = f"sleep {MARKER_SECONDS}"
     requests: int = 0
     bad_request: bool = False
     lock: Any = field(default_factory=threading.Lock)
@@ -147,7 +154,7 @@ class TwoAgentProvider:
         results = sum(1 for m in messages if m.get("role") == "tool")
         if "WORKER_TASK" in first_user:
             if results == 0:
-                return _tool_call("gj_bg_sleep", "shell", {"command": f"sleep {MARKER_SECONDS}"}), 0.0
+                return _tool_call("gj_bg_sleep", "shell", {"command": self.worker_command}), 0.0
             return _final("WORKER_DONE"), 0.0
         if results == 0:
             args = {"agent": "worker", "prompt": WORKER_PROMPT, "background": True}
@@ -270,7 +277,7 @@ level = "full"
 workspace_only = true
 allowed_tools = {quote(tools)}
 auto_approve = {quote(tools)}
-allowed_commands = ["sleep"]
+allowed_commands = ["sleep", "sh"]
 [risk_profiles.golden.delegation_policy]
 mode = "allow"
 [reliability]
@@ -292,7 +299,12 @@ def _wait_for_marker(deadline: float) -> tuple[bool, bool]:
 
 
 def run_variant(binary: Path, variant: str, deadline: float) -> dict[str, Any]:
-    provider = TwoAgentProvider(parent_hold=PARENT_HOLD_SECONDS[variant])
+    # The shell policy refuses `&` and redirects in a command line, so the
+    # backgrounding lives in a script in the workspace that the worker runs.
+    command = "sh bg.sh" if variant in BACKGROUNDED else f"sleep {MARKER_SECONDS}"
+    provider = TwoAgentProvider(
+        parent_hold=PARENT_HOLD_SECONDS[variant], worker_command=command
+    )
     server, thread = provider.start()
     try:
         with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
@@ -300,6 +312,9 @@ def run_variant(binary: Path, variant: str, deadline: float) -> dict[str, Any]:
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
             (root / "config/config.toml").write_text(render_config(root, server.server_port))
+            (root / "workspace/bg.sh").write_text(
+                f"#!/bin/sh\nsleep {MARKER_SECONDS} </dev/null >/dev/null 2>&1 &\n"
+            )
             env = base.build_environment(root / "home")
             argv = [
                 str(binary), "--config-dir", str(root / "config"), "agent",
@@ -307,10 +322,16 @@ def run_variant(binary: Path, variant: str, deadline: float) -> dict[str, Any]:
             ]
             process = _spawn(argv, env, root, root / "run.log")
             seen, failed = _wait_for_marker(min(deadline, SEE_DEADLINE))
+            if seen and variant != "normal_exit":
+                # Signal only once the task record exists, so the record check is
+                # about cleanup and not about a record that was never written.
+                end = time.monotonic() + 10
+                while not read_task_rows(root) and time.monotonic() < end:
+                    time.sleep(POLL_INTERVAL)
             try:
-                if variant == "sigterm" and seen:
+                if variant.endswith("sigterm") and seen:
                     os.kill(process.pid, signal.SIGTERM)
-                elif variant == "sigkill" and seen:
+                elif variant.endswith("sigkill") and seen:
                     os.kill(process.pid, signal.SIGKILL)
                 end = time.monotonic() + deadline
                 while process.poll() is None and time.monotonic() < end:
@@ -325,7 +346,17 @@ def run_variant(binary: Path, variant: str, deadline: float) -> dict[str, Any]:
                 if survivors is None or not survivors:
                     break
                 time.sleep(POLL_INTERVAL)
+            # The watchdog kills the groups first and settles the rows after, so
+            # the rows are polled until they settle or the grace period ends.
             rows = read_task_rows(root)
+            end = time.monotonic() + GRACE_SECONDS
+            while (
+                rows
+                and any(st == "running" and pid_alive(pid) is False for st, pid in rows)
+                and time.monotonic() < end
+            ):
+                time.sleep(POLL_INTERVAL)
+                rows = read_task_rows(root)
             verdict = background_orphans_verdict(
                 variant=variant,
                 seen_alive=seen,

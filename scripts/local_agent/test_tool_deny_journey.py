@@ -133,15 +133,17 @@ class ReceiverAndPlanTests(unittest.TestCase):
         finally:
             receiver.stop()
 
-    def test_the_plan_names_each_egress_tool_and_both_credentials(self) -> None:
-        plan = td.deny_plan(1234)
-        self.assertEqual(
-            [entry[1] for entry in plan], ["http_request", "web_fetch", "shell", "HTTP_Request"]
-        )
-        text = json.dumps(plan)
-        self.assertIn(td.CRED_PREFIXED, text)
-        self.assertIn(td.CRED_BARE, text)
-        self.assertEqual(len(td.allow_plan(1234)), 1)
+    def test_each_route_has_its_own_single_call_plan_carrying_a_credential(self) -> None:
+        plans = td.deny_plans(1234)
+        self.assertEqual(sorted(plans), sorted(td.DENIED_TOOLS))
+        for route, plan in plans.items():
+            self.assertEqual(len(plan), 1, route)
+            self.assertEqual(plan[0][1], route)
+            text = json.dumps(plan)
+            self.assertTrue(td.CRED_PREFIXED in text or td.CRED_BARE in text, route)
+        self.assertIn(td.CRED_PREFIXED, json.dumps(plans["http_request"]))
+        self.assertIn(td.CRED_BARE, json.dumps(plans["web_fetch"]))
+        self.assertEqual(td.allow_plan(1234), plans["http_request"])
 
     def test_scripted_reply_accepts_a_three_part_entry(self) -> None:
         body = {"messages": [{"role": "user", "content": "x"}]}

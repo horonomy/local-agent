@@ -145,7 +145,7 @@ impl ProgressLedger {
                 // A torn line is not a record. A torn spend still counts: the
                 // iteration it was paying for may have started, and a spend
                 // must never be refunded by a crash.
-                if line.contains("\"spend\"") {
+                if is_torn_spend(line) {
                     spent += 1;
                 }
                 continue;
@@ -336,6 +336,15 @@ impl ProgressLedger {
     pub fn current() -> Option<Arc<Self>> {
         ACTIVE_PROGRESS_LEDGER.try_with(Clone::clone).ok().flatten()
     }
+}
+
+/// A line that is not a record but is the beginning of a spend record, however
+/// short: the write was cut off, and the iteration it paid for may have begun.
+/// At least `{"s` is required so a torn tool record (`{"t...`) or header
+/// (`{"h...`) is never mistaken for one.
+fn is_torn_spend(line: &str) -> bool {
+    const SPEND: &str = "{\"spend\":1}";
+    line.len() >= 3 && SPEND.starts_with(line)
 }
 
 /// Open `path` and take its exclusive lock, returning the file and its text.
@@ -632,6 +641,58 @@ mod tests {
             let error = ProgressLedger::open(&path, "prompt").unwrap_err();
             assert!(error.to_string().contains("unsupported version"), "{error}");
             std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_spend_cut_off_at_any_point_still_counts_exactly_once() {
+        for tail in [
+            "{\"s",
+            "{\"sp",
+            "{\"spend",
+            "{\"spend\":",
+            "{\"spend\":1",
+            "{\"spend\":1}",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("run.ledger");
+            {
+                let ledger = ProgressLedger::open(&path, "prompt").unwrap();
+                ledger.record_spend().unwrap();
+            }
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str(tail); // killed mid-record: no newline
+            std::fs::write(&path, text).unwrap();
+            let resumed = ProgressLedger::open(&path, "prompt").unwrap();
+            assert_eq!(resumed.spent(), 2, "tail {tail:?}");
+            // And it keeps counting the same way on the next resume.
+            drop(resumed);
+            let again = ProgressLedger::open(&path, "prompt").unwrap();
+            assert_eq!(again.spent(), 2, "second resume, tail {tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_torn_tool_or_header_record_is_not_a_spend() {
+        for tail in [
+            "{",
+            "{\"",
+            "{\"t",
+            "{\"tool\":\"sh",
+            "{\"h",
+            "{\"header\":tr",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("run.ledger");
+            drop(ProgressLedger::open(&path, "prompt").unwrap());
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str(tail);
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(
+                ProgressLedger::open(&path, "prompt").unwrap().spent(),
+                0,
+                "{tail:?}"
+            );
         }
     }
 }

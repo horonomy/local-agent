@@ -45,16 +45,21 @@ def budget_resume_verdict(
     cap: int,
     resumed_timed_out: bool,
     bad_request: bool,
+    resume_requests: int = 1,
 ) -> dict[str, Any]:
-    """Pass only when the first run was killed as planned and the provider saw
-    no more than `cap` requests across both attempts. A reset budget lets the
-    rerun spend a fresh cap, which pushes the total past it."""
+    """Pass only when the first run was killed as planned, the resumed run really
+    ran (it called the provider at least once, so a resume that died at once is
+    not mistaken for one that stayed in budget) and the provider saw no more than
+    `cap` requests across both attempts. A reset budget lets the rerun spend a
+    fresh cap, which pushes the total past it."""
     if bad_request:
         return {"pass": False, "reason": "bad_provider_request"}
     if not kill_pass:
         return {"pass": False, "reason": "first_run_not_killed_as_planned"}
     if resumed_timed_out:
         return {"pass": False, "reason": "resume_timed_out"}
+    if resume_requests < 1:
+        return {"pass": False, "reason": "resumed_run_never_called_the_provider"}
     if provider_requests > cap:
         return {"pass": False, "reason": "budget_was_reset_by_the_resume",
                 "provider_requests": provider_requests, "cap": cap}
@@ -88,10 +93,12 @@ def run_budget_resume(binary: Path, fixture: Path, deadline: float) -> dict[str,
                 output=root / "run1.log",
             )
             kill_ok = bool(kill_verdict(kill, 2)["pass"])
+            requests_after_kill = provider.requests
             resumed = resume(
                 command, count_file, deadline, env=env, cwd=root, output=root / "run2.log",
             )
             verdict = budget_resume_verdict(
+                resume_requests=provider.requests - requests_after_kill,
                 kill_pass=kill_ok,
                 provider_requests=provider.requests,
                 cap=TREE_CAP,

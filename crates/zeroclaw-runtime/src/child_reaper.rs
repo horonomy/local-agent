@@ -33,14 +33,14 @@ mod link {
     struct State {
         stdin: Option<ChildStdin>,
         groups: BTreeSet<i32>,
-        task_db: Option<String>,
+        task_dbs: BTreeSet<String>,
         spawn_failures: u32,
     }
 
     static STATE: Mutex<State> = Mutex::new(State {
         stdin: None,
         groups: BTreeSet::new(),
-        task_db: None,
+        task_dbs: BTreeSet::new(),
         spawn_failures: 0,
     });
 
@@ -68,7 +68,13 @@ mod link {
             });
         }
         let mut child = command.spawn().ok()?;
-        child.stdin.take()
+        let stdin = child.stdin.take();
+        // Reap it when it exits, so a watchdog that dies while the agent lives
+        // does not linger as a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        stdin
     }
 
     fn write_line(stdin: &mut ChildStdin, line: &str) -> bool {
@@ -83,8 +89,8 @@ mod link {
             return false;
         };
         let mut ok = true;
-        if let Some(task_db) = &state.task_db {
-            ok = write_line(&mut stdin, &format!("T{task_db}"));
+        for task_db in &state.task_dbs {
+            ok = ok && write_line(&mut stdin, &format!("T{task_db}"));
         }
         for pgid in &state.groups {
             ok = ok && write_line(&mut stdin, &format!("+{pgid}"));
@@ -140,7 +146,7 @@ mod link {
 
     pub(super) fn task_db(line: String) {
         let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
-        state.task_db = Some(line.clone());
+        state.task_dbs.insert(line.clone());
         send(&mut state, &format!("T{line}"));
     }
 }
@@ -190,7 +196,7 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
         std::process::exit(0);
     }
     let mut groups: HashSet<i32> = HashSet::new();
-    let mut task_db: Option<(String, std::path::PathBuf)> = None;
+    let mut task_dbs: Vec<(String, std::path::PathBuf)> = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
@@ -209,7 +215,7 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
             }
             "T" => {
                 if let Some((boot_id, path)) = rest.split_once('\t') {
-                    task_db = Some((boot_id.to_string(), std::path::PathBuf::from(path)));
+                    task_dbs.push((boot_id.to_string(), std::path::PathBuf::from(path)));
                 }
             }
             _ => {}
@@ -225,7 +231,7 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
             }
         }
     }
-    if let Some((boot_id, path)) = task_db {
+    for (boot_id, path) in task_dbs {
         let _ = mark_tasks_lost(&path, parent_pid, &boot_id);
     }
     std::process::exit(0)

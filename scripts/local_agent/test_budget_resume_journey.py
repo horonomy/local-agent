@@ -27,6 +27,10 @@ class BudgetResumeVerdictTests(unittest.TestCase):
         self.assertFalse(self.verdict(resumed_timed_out=True)["pass"])
         self.assertFalse(self.verdict(bad_request=True)["pass"])
 
+    def test_a_resume_that_never_called_the_provider_is_not_a_pass(self) -> None:
+        self.assertEqual(self.verdict(resume_requests=0)["reason"],
+                         "resumed_run_never_called_the_provider")
+
     def test_too_few_requests_means_the_premise_failed(self) -> None:
         self.assertEqual(self.verdict(provider_requests=1)["reason"],
                          "premise_failed_too_few_requests")

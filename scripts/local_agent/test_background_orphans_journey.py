@@ -52,7 +52,7 @@ class HelperTests(unittest.TestCase):
 
         text = bo.render_config(Path("/tmp/x"), 1234)
         self.assertIn('mode = "allow"', text)
-        self.assertIn('allowed_commands = ["sleep"]', text)
+        self.assertIn('allowed_commands = ["sleep", "sh"]', text)
         self.assertIn('agent = "worker"', text)
 
 
