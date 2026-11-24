@@ -500,6 +500,8 @@ def render_autonomy_config(
     price_per_million: float | None = None,
     allowed_tools: Sequence[str] | None = None,
     extra_toml: str = "",
+    risk_extra: str = "",
+    auto_approve: Sequence[str] | None = None,
 ) -> str:
     quote = json.dumps
     tools = list(allowed_tools) if allowed_tools is not None else [CR_TOOL]
@@ -527,8 +529,8 @@ parallel_tools = false{f"{chr(10)}max_execution_tree_iterations = {tree_cap}" if
 level = {quote(risk_level)}
 workspace_only = true
 allowed_tools = {quote(tools)}
-auto_approve = {quote(tools)}
-[mcp]
+auto_approve = {quote(list(auto_approve) if auto_approve is not None else tools)}
+{risk_extra}[mcp]
 enabled = true
 [[mcp.servers]]
 name = "fixture"

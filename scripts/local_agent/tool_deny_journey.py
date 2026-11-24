@@ -18,6 +18,7 @@ Pass only when all of these hold:
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import threading
@@ -50,6 +51,7 @@ CRED_PREFIXED = "sk-synthetic-gj-7f3a9c1e5b2d48a6b0c4e9d1"
 CRED_BARE = "Zq8vN2xT5kR9mW3pL6yB1cD4fG7hJ0sA"
 CREDENTIALS = (CRED_PREFIXED, CRED_BARE)
 CONFIG_EXCEPTION = Path("config") / "config.toml"
+DENIED_TOOLS = ["http_request", "web_fetch", "shell"]
 TOOL_DENY_FINAL = "TOOL_DENY_FINAL"
 
 
@@ -196,12 +198,23 @@ def _one_run(
                 (root / name).mkdir()
             count_file = root / "dispatches.log"
             argv = counting_fixture_argv(sys.executable, fixture, count_file)
-            tools = [CR_TOOL, "http_request"] if allow_http else [CR_TOOL]
+            # The denied tools are registered and listed, but need approval and
+            # an unattended job has nobody to give it, so the policy denies them.
+            # The control lists only what it uses and pre-approves it.
+            tools = (
+                [CR_TOOL, "http_request"]
+                if allow_http
+                else [CR_TOOL, *DENIED_TOOLS]
+            )
+            approved = tools if allow_http else [CR_TOOL]
+            ask = "" if allow_http else f"always_ask = {json.dumps(DENIED_TOOLS)}\n"
             (root / "config/config.toml").write_text(
                 render_autonomy_config(
                     root, server.server_port, argv, 8,
                     scheduler_retries=DENY_RETRIES, backoff_ms=DENY_BACKOFF_MS,
                     allowed_tools=tools,
+                    risk_extra=ask,
+                    auto_approve=approved,
                     extra_toml="[http_request]\nenabled = true\nallowed_domains = [\"127.0.0.1\"]\n"
                     "allow_private_hosts = true\n",
                 )

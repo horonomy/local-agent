@@ -524,6 +524,34 @@ pub(crate) async fn prepare_tool_calls(
                 .await
             {
                 ApprovalGateOutcome::Proceed { approved } => approved,
+                // Nobody can approve in an unattended turn, so a call that needs
+                // approval is denied; that ends the turn like any other denial.
+                ApprovalGateOutcome::Deny(outcome) if ctx.abort_on_policy_denial => {
+                    if policy_ask {
+                        ctx.policy.reject(
+                            &call_id,
+                            &resolved_policy_name(
+                                tools_registry,
+                                activated_tools,
+                                &tool_name,
+                                &call_id,
+                            ),
+                            &tool_args,
+                        );
+                    }
+                    abandon_prepared_context(ctx, &hook_context, &tool_name).await;
+                    if let Some(tx) = ctx.event_tx {
+                        emit_tool_call_pair(tx, call, &outcome).await;
+                    }
+                    for (retained_context, retained_tool) in &retained_hook_contexts {
+                        abandon_prepared_context(ctx, retained_context, retained_tool).await;
+                    }
+                    return Err(TurnStop::fatal(
+                        TurnStopCode::PolicyDenied,
+                        format!("blocked by security policy: {}", outcome.output),
+                    )
+                    .into());
+                }
                 ApprovalGateOutcome::Deny(outcome) | ApprovalGateOutcome::Replace(outcome) => {
                     // An operator "no" (or a replacement) on a policy Ask
                     // leaves a rejected receipt and drops the ticket.
