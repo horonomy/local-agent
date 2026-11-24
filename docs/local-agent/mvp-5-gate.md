@@ -1,0 +1,79 @@
+# MVP 5.0 gate: unattended and scheduled autonomy (HORO-2617)
+
+Status: **not passed.** Local-equivalent evidence exists for the hermetic rows
+at `dd544648c`; the packaged-binary budgets, the desktop smoke on a release
+candidate and the published-artifact checks have not been run. Nothing here is
+required-CI PASS: hosted CI is unavailable (organisation Actions budget is
+exhausted), so every result below is `LOCAL_EQUIVALENT`.
+
+The catalogue is `scripts/local_agent/mvp5_journeys.py`. Run
+`python3 -m unittest test_mvp5_journeys` from `scripts/local_agent` to check
+that every cited Rust test, golden case and script still exists. That proves
+catalogue consistency only; it executes no journey.
+
+## Evidence types
+
+- **hermetic**: a Rust test cited by name, or a golden journey run against a
+  loopback scripted provider and a counting MCP fixture. No real model, no
+  real network, no OS scheduler.
+- **NOT_VERIFIED**: no evidence exists; the owner action is named.
+- **DEFERRED**: out of scope for this gate until a founder decision makes it a
+  release criterion.
+
+## Checklist
+
+| Criterion | Row | Evidence | Status at `dd544648c` |
+|---|---|---|---|
+| Session state written atomically and privately | MVP5-H1 | Rust tests in `agent/history.rs` | Covered by `zeroclaw-runtime --lib`: 5949 passed, 0 failed, 9 ignored (LOCAL_EQUIVALENT) |
+| `cron run-due` runs due jobs once under an exclusive lock, no listener | MVP5-H2 | Rust tests; golden `scheduled_due`, `scheduled_concurrent_once` | lib suite as above; both golden cases PASS on the packaged `dist` binary |
+| Scheduled agent job bounded; policy denial not retried | MVP5-H3 | Rust tests; golden `scheduled_policy_deny` | lib suite as above; golden PASS |
+| Retries spend one execution-tree budget | MVP5-H4 | Rust tests; golden `retry_budget_shared` | lib suite as above; golden PASS |
+| Killed single-shot run resumes from a digest-only ledger | MVP5-H5 | Rust tests in `agent/progress_ledger.rs`; golden `crash_resume` | lib suite as above; golden PASS |
+| Job claimed by a dead runner resumes once | MVP5-H6 | Rust tests in `cron/scheduler.rs`; golden `scheduled_crash_resume` | lib suite as above; golden PASS |
+| Cost limit stops the run before the next provider call | MVP5-H7 | golden `cost_budget_stop` | PASS |
+| Agent leaves no process behind in its own group (process half only) | MVP5-H8 | golden `exit_no_orphans` | PASS |
+| `local-agent-minimal` stays exactly `agent-core` | MVP5-H9 | `tests/component/minimal_profile_feature_graph.rs` | NOT re-run at this SHA (a component test, not in `--lib`); passed for 4.0 |
+| Cumulative golden journeys (4.0's nine plus eight new) | MVP5-G1 | `golden_journey.py --binary <packaged zeroclaw>` | **17 of 17 PASS** on the `dist` binary built from `dd544648c` (sha256 `fc2c11eae2ac779116071c0796c186785f1f03853e2106b51c0398f564e0b19d`, 19.6 MB) |
+| Budgets: size, cold start, idle memory, listeners, idle tree | MVP5-B1 | `binary_size_report.py`, `runtime_bench.py`, `process_tree_bench.py`, `listener_probe.py` | Partial: size 19.6 MB against the 25 MB budget (unstripped `dist` file; the stripped artifact is not yet measured); `process_tree_bench` exit 0 with no failures. `runtime_bench` NOT_RUN: refused ("a heavy Local Agent build holds the admission lock"). Cold start and idle RSS NOT_VERIFIED |
+
+## Not verified or deferred
+
+| Row | What is missing | Owner action |
+|---|---|---|
+| MVP5-N1 | Background delegate task records and `cancel_all_background_tasks` on exit are not exercised. | Build a two-agent scripted-provider journey, or record DEFERRED at the 5.0 release decision. |
+| MVP5-N2 | Whether a resumed process restarts its execution-tree cap is unprobed. | Probe; document the per-invocation bound or add the carry-over. |
+| MVP5-N3 | A tool denied by the policy gate in a scheduled job, with a digest-only audit record, is untested. | Add a tool-denial variant of `scheduled_policy_deny` that checks `policy-audit.jsonl`. |
+| MVP5-N4 | `max_actions_per_hour` is a **per-process** budget (founder decision D3). A scheduled job that starts a new process starts a new count. | Documented here; state it in operator documentation. |
+| MVP5-N5 | Multi-hour soak, a real OS trigger, cloud-LLM nondeterminism, Linux, Windows, Intel. | DEFERRED: founder decision when any becomes a release criterion. |
+| MVP5-N6 | Required hosted CI and signed builds. | DEFERRED: restore Actions budget; Developer-ID signing and notarization. |
+
+## Known limits of the autonomy evidence
+
+- Journey counts bind to tool names, not call identifiers, because MCP request
+  ids restart per process.
+- The kill in the crash journeys may land during the second call rather than
+  between calls; the verdict uses totals and a provider hold for that reason.
+- The agent exits on the default SIGTERM, so MCP child cleanup relies on
+  stdin end-of-file.
+- The ledger records digests only (tool name, argument hash, result hash,
+  state); it never stores a prompt or an output.
+- The golden journeys ran on a binary built from `dd544648c`. Later commits
+  (for example the formatting-only PR #120) need a rerun against the release
+  candidate built from the promotion merge commit.
+
+## Measured baseline of the local check set at `dd544648c`
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | exit 1 (4 hunks in code merged earlier; fixed by PR #120) |
+| `cargo clippy -p zeroclaw-runtime --lib --tests -- -D warnings` | exit 0 |
+| `cargo test -p zeroclaw-runtime --lib` | exit 0, 5949 passed, 0 failed, 9 ignored |
+| `python3 -m unittest discover -s scripts/local_agent -p "test_*.py"` | exit 1, 178 tests: 3 failures and 1 error, all in `test_problem_ledger.py`, which calls `python3.13`; that interpreter is not installed on this machine |
+
+## What this gate does not say
+
+- It does not claim required-CI PASS.
+- It does not cover a real OS scheduler, a real model, long soak, or any
+  platform other than macOS on Apple silicon.
+- It does not cover the packaged artifact: release candidate, clean install,
+  desktop smoke and post-publication checks happen at release time.
