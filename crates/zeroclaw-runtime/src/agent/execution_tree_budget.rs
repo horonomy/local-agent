@@ -41,6 +41,18 @@ pub struct ExecutionTreeBudget {
     journal: Arc<Mutex<Option<Arc<ProgressLedger>>>>,
 }
 
+/// Detaches a run's ledger from its budget when the run ends.
+#[derive(Debug)]
+pub struct LedgerAttachment {
+    journal: Arc<Mutex<Option<Arc<ProgressLedger>>>>,
+}
+
+impl Drop for LedgerAttachment {
+    fn drop(&mut self) {
+        *self.journal.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 task_local! {
     static ACTIVE_EXECUTION_TREE_BUDGET: Option<ExecutionTreeBudget>;
 }
@@ -76,18 +88,29 @@ impl ExecutionTreeBudget {
     /// earlier process of the same run already spent: a resumed run continues
     /// from the iterations it has left, it does not start again from the cap.
     ///
+    /// A tree that is already journaled keeps its ledger (a nested run shares
+    /// its parent's spending, it does not take it over) and `None` is returned.
+    /// Otherwise the returned guard detaches the ledger when dropped, so the
+    /// tree never keeps a finished run's ledger (and its lock) alive.
+    ///
     /// Fails closed: if the ledger cannot record its cap, the tree is refused.
     pub fn attach_ledger(
         &self,
         ledger: Arc<ProgressLedger>,
-    ) -> Result<(), ExecutionTreeBudgetExhausted> {
+    ) -> Result<Option<LedgerAttachment>, ExecutionTreeBudgetExhausted> {
+        let mut journal = self.journal.lock().unwrap_or_else(|p| p.into_inner());
+        if journal.is_some() {
+            return Ok(None);
+        }
         let allowed = ledger
             .bind_tree_limit(self.limit)
             .map_err(|_| ExecutionTreeBudgetExhausted)?;
         let left = allowed.saturating_sub(ledger.spent());
         self.remaining.fetch_min(left, Ordering::AcqRel);
-        *self.journal.lock().unwrap_or_else(|p| p.into_inner()) = Some(ledger);
-        Ok(())
+        *journal = Some(ledger);
+        Ok(Some(LedgerAttachment {
+            journal: Arc::clone(&self.journal),
+        }))
     }
 
     #[must_use]
@@ -337,5 +360,48 @@ mod tests {
         assert!(child.reserve().is_ok());
         assert!(budget.reserve().is_ok());
         assert_eq!(ledger.spent(), 2);
+    }
+
+    #[test]
+    fn a_finished_run_detaches_so_the_next_attempt_can_open_the_ledger() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        let budget = ExecutionTreeBudget::root(5);
+        {
+            let ledger = std::sync::Arc::new(super::ProgressLedger::open(&path, "prompt").unwrap());
+            let guard = budget.attach_ledger(ledger).unwrap();
+            assert!(budget.reserve().is_ok());
+            drop(guard);
+        }
+        // The scheduler's budget outlives the attempt; a retry reopens the file.
+        let ledger = std::sync::Arc::new(super::ProgressLedger::open(&path, "prompt").unwrap());
+        let _guard = budget.attach_ledger(ledger).unwrap();
+        assert_eq!(budget.remaining(), 4);
+        assert!(budget.reserve().is_ok());
+    }
+
+    #[test]
+    fn a_nested_run_does_not_take_over_its_parents_journal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let parent_ledger = std::sync::Arc::new(
+            super::ProgressLedger::open(&dir.path().join("parent.ledger"), "p").unwrap(),
+        );
+        let nested_ledger = std::sync::Arc::new(
+            super::ProgressLedger::open(&dir.path().join("nested.ledger"), "n").unwrap(),
+        );
+        let budget = ExecutionTreeBudget::root(5);
+        let _parent = budget
+            .attach_ledger(std::sync::Arc::clone(&parent_ledger))
+            .unwrap();
+        assert!(
+            budget
+                .child()
+                .attach_ledger(std::sync::Arc::clone(&nested_ledger))
+                .unwrap()
+                .is_none()
+        );
+        assert!(budget.child().reserve().is_ok());
+        assert_eq!(parent_ledger.spent(), 1);
+        assert_eq!(nested_ledger.spent(), 0);
     }
 }

@@ -91,6 +91,24 @@ struct Inner {
     /// The tree cap recorded when the run first had one, so a resume cannot
     /// raise it by changing configuration.
     tree_limit: Option<usize>,
+    /// A write failed part way. The file may now end in a partial record, so
+    /// nothing more is appended: a later record would be glued onto it.
+    poisoned: bool,
+}
+
+impl Inner {
+    /// Append one record and fsync it. A failure poisons the ledger.
+    fn append(&mut self, record: &str) -> Result<()> {
+        if self.poisoned {
+            bail!("progress ledger is unusable after a failed write");
+        }
+        let written = writeln!(self.file, "{record}").and_then(|()| self.file.sync_data());
+        if let Err(error) = written {
+            self.poisoned = true;
+            return Err(error.into());
+        }
+        Ok(())
+    }
 }
 
 /// An append-only, digest-only record of tool calls for one run.
@@ -123,8 +141,13 @@ impl ProgressLedger {
         // the next record is, it must start on its own line or it is lost too.
         let torn = !existing.is_empty() && !existing.ends_with('\n');
         for line in existing.lines() {
-            // A torn last line is ignored.
             let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+                // A torn line is not a record. A torn spend still counts: the
+                // iteration it was paying for may have started, and a spend
+                // must never be refunded by a crash.
+                if line.contains("\"spend\"") {
+                    spent += 1;
+                }
                 continue;
             };
             if record.get("header").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -218,6 +241,7 @@ impl ProgressLedger {
                 past,
                 spent,
                 tree_limit,
+                poisoned: false,
             }),
         })
     }
@@ -240,8 +264,7 @@ impl ProgressLedger {
             "args_sha256": digest,
             "state": "started",
         });
-        writeln!(inner.file, "{record}")?;
-        inner.file.sync_data()?;
+        inner.append(&record.to_string())?;
         Ok(LedgerDecision::Execute(CallHandle {
             tool: tool.to_string(),
             args_sha256: digest,
@@ -259,8 +282,7 @@ impl ProgressLedger {
             "result_sha256": hex::encode(Sha256::digest(output.as_bytes())),
         });
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        writeln!(inner.file, "{record}")?;
-        inner.file.sync_data()?;
+        inner.append(&record.to_string())?;
         Ok(())
     }
 
@@ -275,8 +297,7 @@ impl ProgressLedger {
     /// the iteration.
     pub fn record_spend(&self) -> Result<()> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        writeln!(inner.file, "{{\"spend\":1}}")?;
-        inner.file.sync_data()?;
+        inner.append("{\"spend\":1}")?;
         inner.spent += 1;
         Ok(())
     }
@@ -289,8 +310,7 @@ impl ProgressLedger {
         if let Some(recorded) = inner.tree_limit {
             return Ok(recorded.min(configured));
         }
-        writeln!(inner.file, "{{\"tree_limit\":{configured}}}")?;
-        inner.file.sync_data()?;
+        inner.append(&format!("{{\"tree_limit\":{configured}}}"))?;
         inner.tree_limit = Some(configured);
         Ok(configured)
     }

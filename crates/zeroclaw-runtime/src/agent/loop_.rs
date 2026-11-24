@@ -1175,12 +1175,15 @@ async fn agent_turn_with_sop_reassembly(
         });
     // A run with a progress ledger pays for its iterations in that ledger, so
     // a crash and resume continues from what is left.
-    if let (Some(budget), Some(ledger)) = (
+    // Held until this turn returns: the guard detaches the ledger.
+    let _ledger_attachment = if let (Some(budget), Some(ledger)) = (
         shared_budget.as_ref(),
         crate::agent::progress_ledger::ProgressLedger::current(),
     ) {
-        budget.attach_ledger(ledger)?;
-    }
+        budget.attach_ledger(ledger)?
+    } else {
+        None
+    };
     #[cfg(test)]
     if let Some(hook) = AGENT_TURN_SOP_REASSEMBLY_TEST_HOOK
         .lock()
@@ -1582,9 +1585,12 @@ pub async fn run(
     )?;
     // A budget a caller (the scheduler) already holds for this run is made
     // durable in this run's ledger too.
-    if let (Some(ledger), Some(budget)) = (&progress_ledger, ExecutionTreeBudget::current()) {
-        budget.attach_ledger(Arc::clone(ledger))?;
-    }
+    let ledger_attachment =
+        if let (Some(ledger), Some(budget)) = (&progress_ledger, ExecutionTreeBudget::current()) {
+            budget.attach_ledger(Arc::clone(ledger))?
+        } else {
+            None
+        };
     let turn = Box::pin(run_turn(
         config,
         agent_alias,
@@ -1608,6 +1614,7 @@ pub async fn run(
     {
         ledger.finish();
     }
+    drop(ledger_attachment);
     result
 }
 
