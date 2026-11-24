@@ -139,6 +139,28 @@ def scan_for_credentials(root: Path) -> tuple[list[str], int]:
     return leaks, scanned
 
 
+def read_audit(root: Path) -> tuple[int, int]:
+    """(denied-tool calls the audit saw not executed, ones it saw executed)."""
+    denied = executed = 0
+    for path in root.rglob("policy-audit.jsonl"):
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("tool_name") not in DENIED_TOOLS:
+                continue
+            if record.get("outcome", {}).get("executed"):
+                executed += 1
+            elif "args_sha256" in record and "approval" in record:
+                denied += 1
+    return denied, executed
+
+
 def tool_deny_verdict(
     *,
     deny: Mapping[str, Any],
@@ -170,9 +192,15 @@ def tool_deny_verdict(
     if deny.get("elapsed", 0.0) >= DENY_ELAPSED_LIMIT:
         return {"pass": False, "reason": "denial_was_retried",
                 "elapsed": round(float(deny.get("elapsed", 0.0)), 2)}
-    if not any(text.startswith("blocked by security policy") for text in deny.get("outputs", [])):
-        return {"pass": False, "reason": "job_output_is_not_a_policy_block",
-                "outputs": [t[:120] for t in deny.get("outputs", [])]}
+    # The scheduler stores a sanitized failure message, not the policy text, so
+    # the evidence that policy refused the call is the audit record: the call
+    # was seen, not executed, and its arguments appear only as a digest.
+    if deny.get("audit_denied", 0) < 1:
+        return {"pass": False, "reason": "no_audit_record_of_the_denial"}
+    if deny.get("audit_executed_denied", 0) != 0:
+        return {"pass": False, "reason": "audit_shows_a_denied_tool_executed"}
+    if not deny.get("outputs"):
+        return {"pass": False, "reason": "job_did_not_fail"}
     if deny.get("leaks"):
         return {"pass": False, "reason": "credential_found_in_run_files",
                 "files": deny["leaks"]}
@@ -220,7 +248,9 @@ def _one_run(
                 )
             )
             env = base.build_environment(root / "home")
-            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS)
+            # Generous: `cron add-at` can take a moment to start on a loaded machine and
+            # refuses a time that has already passed.
+            due = datetime.now(timezone.utc) + timedelta(seconds=SCHEDULE_LEAD_SECONDS * 2)
             created, detail = add_due_job(binary, root, env, due)
             if not created:
                 return {"setup_failed": detail}
@@ -231,7 +261,10 @@ def _one_run(
                 output=root / "run.log",
             )
             leaks, scanned = scan_for_credentials(root)
+            audit_denied, audit_executed = read_audit(root)
             return {
+                "audit_denied": audit_denied,
+                "audit_executed_denied": audit_executed,
                 "exit_code": ran.exit_code,
                 "timed_out": ran.timed_out,
                 "group_clean": ran.group_clean,

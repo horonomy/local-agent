@@ -14,7 +14,8 @@ def good_run(**overrides):
     run = {
         "exit_code": 0, "timed_out": False, "group_clean": True, "elapsed": 0.5,
         "counts": {}, "provider_requests": 1, "receiver_hits": 0,
-        "outputs": ["blocked by security policy: tool http_request is not allowed"],
+        "outputs": ["The scheduled task could not be completed."],
+        "audit_denied": 1, "audit_executed_denied": 0,
         "leaks": [], "scanned": 12,
     }
     run.update(overrides)
@@ -48,9 +49,15 @@ class VerdictTests(unittest.TestCase):
         verdict = td.tool_deny_verdict(deny=good_run(elapsed=9.0), control=CONTROL)
         self.assertEqual(verdict["reason"], "denial_was_retried")
 
-    def test_an_output_that_is_not_a_policy_block_fails(self) -> None:
-        verdict = td.tool_deny_verdict(deny=good_run(outputs=["boom"]), control=CONTROL)
-        self.assertEqual(verdict["reason"], "job_output_is_not_a_policy_block")
+    def test_no_audit_record_or_an_executed_denied_tool_fails(self) -> None:
+        verdict = td.tool_deny_verdict(deny=good_run(audit_denied=0), control=CONTROL)
+        self.assertEqual(verdict["reason"], "no_audit_record_of_the_denial")
+        verdict = td.tool_deny_verdict(deny=good_run(audit_executed_denied=1), control=CONTROL)
+        self.assertEqual(verdict["reason"], "audit_shows_a_denied_tool_executed")
+
+    def test_a_job_that_did_not_fail_is_not_a_denial(self) -> None:
+        verdict = td.tool_deny_verdict(deny=good_run(outputs=[]), control=CONTROL)
+        self.assertEqual(verdict["reason"], "job_did_not_fail")
 
     def test_a_leaked_credential_fails(self) -> None:
         verdict = td.tool_deny_verdict(deny=good_run(leaks=["logs/x.jsonl"]), control=CONTROL)
@@ -83,6 +90,33 @@ class ScanTests(unittest.TestCase):
     def test_an_empty_tree_reads_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(td.scan_for_credentials(Path(directory)), ([], 0))
+
+
+class AuditTests(unittest.TestCase):
+    def test_counts_unexecuted_denials_and_flags_executed_ones(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").mkdir()
+            rows = [
+                {"tool_name": "http_request", "args_sha256": "a", "outcome": {"executed": False},
+                 "approval": {"response": "rejected"}},
+                {"tool_name": "shell", "args_sha256": "b", "outcome": {"executed": True}},
+                {"tool_name": "fixture__echo", "outcome": {"executed": True}},
+            ]
+            (root / "data/policy-audit.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\nnot json\n"
+            )
+            self.assertEqual(td.read_audit(root), (1, 1))
+
+    def test_a_missing_audit_reads_as_nothing(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(td.read_audit(Path(directory)), (0, 0))
 
 
 class ReceiverAndPlanTests(unittest.TestCase):
