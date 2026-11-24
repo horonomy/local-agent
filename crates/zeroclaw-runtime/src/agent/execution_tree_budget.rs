@@ -289,9 +289,13 @@ mod tests {
     ) -> (ExecutionTreeBudget, std::sync::Arc<super::ProgressLedger>) {
         let ledger = std::sync::Arc::new(super::ProgressLedger::open(path, "prompt").unwrap());
         let budget = ExecutionTreeBudget::root(limit);
-        budget
-            .attach_ledger(std::sync::Arc::clone(&ledger))
-            .unwrap();
+        // The attachment guard detaches on drop; these tests keep the run
+        // attached for their whole life, so the guard is deliberately leaked.
+        std::mem::forget(
+            budget
+                .attach_ledger(std::sync::Arc::clone(&ledger))
+                .unwrap(),
+        );
         (budget, ledger)
     }
 
@@ -353,13 +357,17 @@ mod tests {
         let path = dir.path().join("run.ledger");
         let ledger = std::sync::Arc::new(super::ProgressLedger::open(&path, "prompt").unwrap());
         let budget = ExecutionTreeBudget::root(5);
-        budget
+        let _guard = budget
             .attach_ledger(std::sync::Arc::clone(&ledger))
             .unwrap();
         assert!(budget.reserve().is_ok());
-        budget
-            .attach_ledger(std::sync::Arc::clone(&ledger))
-            .unwrap();
+        // An already-journaled tree keeps its ledger and is not charged again.
+        assert!(
+            budget
+                .attach_ledger(std::sync::Arc::clone(&ledger))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(budget.remaining(), 4);
         assert_eq!(ledger.spent(), 1);
     }
