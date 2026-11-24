@@ -18,13 +18,13 @@ class CatalogueTests(unittest.TestCase):
 
     def test_required_rows_are_present(self) -> None:
         ids = {j.id for j in cat.JOURNEYS}
-        self.assertTrue({f"MVP5-H{n}" for n in range(1, 10)} <= ids)
+        self.assertTrue({f"MVP5-H{n}" for n in range(1, 13)} <= ids)
         self.assertTrue({"MVP5-G1", "MVP5-B1"} <= ids)
 
     def test_cumulative_golden_row_lists_four_zero_plus_the_new_cases(self) -> None:
         row = next(j for j in cat.JOURNEYS if j.id == "MVP5-G1")
         self.assertEqual(len(cat.FOUR_ZERO_GOLDEN), 9)
-        self.assertEqual(len(cat.FIVE_ZERO_GOLDEN), 8)
+        self.assertEqual(len(cat.FIVE_ZERO_GOLDEN), 12)
         self.assertEqual(
             set(row.golden_cases), set(cat.FOUR_ZERO_GOLDEN) | set(cat.FIVE_ZERO_GOLDEN)
         )
@@ -59,7 +59,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_hermetic_without_citation_and_open_with_citation_are_detected(self) -> None:
         hermetic = next(j for j in cat.JOURNEYS if j.id == "MVP5-H7")
-        open_row = next(j for j in cat.JOURNEYS if j.id == "MVP5-N1")
+        open_row = next(j for j in cat.JOURNEYS if j.id == "MVP5-N4")
         problems = cat.find_problems(
             REPO,
             (
