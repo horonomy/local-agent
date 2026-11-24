@@ -65,7 +65,7 @@ catalogue consistency only; it executes no journey.
 
 | Check | Result |
 |---|---|
-| `cargo fmt --all -- --check` | exit 1 (4 hunks in code merged earlier; fixed by PR #120) |
+| `cargo fmt --all -- --check` | exit 1 (4 hunks in code merged earlier). Fixed by PR #120, merged as `e206ceed4`; the local-CI recorder on that PR's head `46292c1ff` ran fmt, clippy and the lib test, all exit 0 |
 | `cargo clippy -p zeroclaw-runtime --lib --tests -- -D warnings` | exit 0 |
 | `cargo test -p zeroclaw-runtime --lib` | exit 0, 5949 passed, 0 failed, 9 ignored |
 | `python3 -m unittest discover -s scripts/local_agent -p "test_*.py"` | exit 1, 178 tests: 3 failures and 1 error, all in `test_problem_ledger.py`, which calls `python3.13`; that interpreter is not installed on this machine |
