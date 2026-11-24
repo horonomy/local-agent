@@ -81,6 +81,10 @@ FIVE_ZERO_GOLDEN = (
     "scheduled_policy_deny",
     "cost_budget_stop",
     "exit_no_orphans",
+    "scheduled_tool_deny",
+    "budget_resume",
+    "concurrent_resume",
+    "background_no_orphans",
 )
 
 JOURNEYS: tuple[Journey, ...] = (
@@ -229,30 +233,58 @@ JOURNEYS: tuple[Journey, ...] = (
         ),
     ),
     Journey(
-        "MVP5-N1",
-        "background delegate task records and cancel_all_background_tasks on exit",
-        NOT_VERIFIED,
-        ("No background-task record is left running after exit 0 or SIGTERM.",),
-        owner_action="Build a delegate-agent background journey (two-agent scripted "
-        "provider) or record it DEFERRED at the 5.0 release decision.",
+        "MVP5-H10",
+        "background work stops with its parent: exit, SIGTERM and SIGKILL, processes and task rows",
+        HERMETIC,
+        ("A unique sleep run by a background delegate (foreground or backgrounded by a "
+         "script) is gone after the parent exits, is sent SIGTERM or is killed with "
+         "SIGKILL, and no task row stays running for a dead owner.",),
+        rust_tests=_t(
+            "crates/zeroclaw-runtime/src/child_reaper.rs",
+            "the_watchdog_kills_a_registered_group_when_its_pipe_closes",
+            "a_dead_owners_running_rows_become_lost_and_others_are_left_alone",
+            "a_watchdog_run_by_anyone_but_its_parent_exits_without_acting",
+        ),
+        golden_cases=("background_no_orphans",),
     ),
     Journey(
-        "MVP5-N2",
-        "the execution-tree budget across a resumed run",
-        NOT_VERIFIED,
-        ("A resumed run does not get a fresh cap that lets the total exceed the "
-         "configured limit.",),
-        owner_action="Probe whether a resumed process restarts its cap; document the "
-        "per-invocation bound or add the carry-over.",
+        "MVP5-H11",
+        "the execution-tree budget survives a crash and resume, and a ledger has one owner",
+        HERMETIC,
+        ("A resumed run continues from the iterations it has left; a larger limit on resume "
+         "buys nothing; a spend cut off at any point counts once; a second opener of a held "
+         "ledger is refused.",),
+        rust_tests=_t(
+            "crates/zeroclaw-runtime/src/agent/progress_ledger.rs",
+            "a_second_opener_of_a_held_ledger_is_refused_without_touching_it",
+            "a_ledger_removed_by_its_owner_is_never_used_by_a_waiter",
+            "a_spend_cut_off_at_any_point_still_counts_exactly_once",
+        )
+        + _t(
+            "crates/zeroclaw-runtime/src/agent/execution_tree_budget.rs",
+            "a_resumed_run_continues_from_what_is_left_and_is_never_refunded",
+            "a_larger_configured_limit_on_resume_buys_nothing",
+            "spending_after_the_ledger_detached_is_refused_not_lost",
+        ),
+        golden_cases=("budget_resume", "concurrent_resume"),
     ),
     Journey(
-        "MVP5-N3",
-        "a tool denied by the policy gate in a scheduled job, with a digest-only audit record",
-        NOT_VERIFIED,
-        ("The denied tool is never dispatched, the job gets one attempt and the audit "
-         "record holds only digests.",),
-        owner_action="Add a tool-denial variant of scheduled_policy_deny that checks "
-        "policy-audit.jsonl.",
+        "MVP5-H12",
+        "a scheduled job cannot run a policy-denied tool, is not retried, delivers nothing and leaks no credential",
+        HERMETIC,
+        ("For each egress route (http_request, web_fetch, shell curl) the job makes one "
+         "provider request, the receiver sees zero connections while a positive control "
+         "reaches it, the audit holds only a digest and no synthetic credential is in any "
+         "file the run wrote.",),
+        rust_tests=_t(
+            "crates/zeroclaw-runtime/src/agent/turn/call_prep.rs",
+            "a_denied_call_ends_an_unattended_turn_and_nothing_else_in_the_round_runs",
+        )
+        + _t(
+            "crates/zeroclaw-runtime/src/cron/scheduler.rs",
+            "only_recoverable_agent_failures_are_retried",
+        ),
+        golden_cases=("scheduled_tool_deny",),
     ),
     Journey(
         "MVP5-N4",
