@@ -268,7 +268,9 @@ mod tests {
         else {
             panic!("a new call must execute");
         };
-        ledger.complete(&call, "SECRET-PLAINTEXT-OUTPUT", true).unwrap();
+        ledger
+            .complete(&call, "SECRET-PLAINTEXT-OUTPUT", true)
+            .unwrap();
 
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(!bytes.contains("SECRET-PLAINTEXT-ARGUMENT"));
