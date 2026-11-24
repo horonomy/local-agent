@@ -213,15 +213,6 @@ impl ProgressLedger {
         }
 
         if torn {
-            // A spend record cut short by a kill was begun: the iteration it
-            // paid for may have started, so it counts as spent, never refunded.
-            if existing
-                .lines()
-                .last()
-                .is_some_and(|l| l.contains("\"spend\""))
-            {
-                spent += 1;
-            }
             writeln!(file)?;
             file.sync_data()?;
         }

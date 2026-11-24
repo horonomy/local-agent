@@ -286,17 +286,19 @@ mod tests {
     fn resumed(
         path: &std::path::Path,
         limit: usize,
-    ) -> (ExecutionTreeBudget, std::sync::Arc<super::ProgressLedger>) {
+    ) -> (
+        ExecutionTreeBudget,
+        std::sync::Arc<super::ProgressLedger>,
+        Option<super::LedgerAttachment>,
+    ) {
         let ledger = std::sync::Arc::new(super::ProgressLedger::open(path, "prompt").unwrap());
         let budget = ExecutionTreeBudget::root(limit);
-        // The attachment guard detaches on drop; these tests keep the run
-        // attached for their whole life, so the guard is deliberately leaked.
-        std::mem::forget(
-            budget
-                .attach_ledger(std::sync::Arc::clone(&ledger))
-                .unwrap(),
-        );
-        (budget, ledger)
+        // The caller holds the guard: while it lives the run is attached, and
+        // dropping it ends the run and releases the ledger's lock.
+        let guard = budget
+            .attach_ledger(std::sync::Arc::clone(&ledger))
+            .unwrap();
+        (budget, ledger, guard)
     }
 
     #[test]
@@ -304,21 +306,22 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("run.ledger");
         {
-            let (budget, _ledger) = resumed(&path, 5);
+            let (budget, _ledger, _guard) = resumed(&path, 5);
             assert!(budget.reserve().is_ok());
             assert!(budget.reserve().is_ok());
             // The process dies here: the budget and the ledger handle are dropped.
         }
-        let (budget, _ledger) = resumed(&path, 5);
+        let (budget, _ledger, _guard) = resumed(&path, 5);
         assert_eq!(budget.remaining(), 3);
         for _ in 0..3 {
             assert!(budget.reserve().is_ok());
         }
         assert_eq!(budget.reserve(), Err(ExecutionTreeBudgetExhausted));
         // A third process of the same run has nothing left either.
+        drop(_guard);
         drop(budget);
         drop(_ledger);
-        let (budget, _ledger) = resumed(&path, 5);
+        let (budget, _ledger, _guard) = resumed(&path, 5);
         assert_eq!(budget.remaining(), 0);
         assert_eq!(budget.reserve(), Err(ExecutionTreeBudgetExhausted));
     }
@@ -328,11 +331,11 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("run.ledger");
         {
-            let (budget, _ledger) = resumed(&path, 3);
+            let (budget, _ledger, _guard) = resumed(&path, 3);
             assert!(budget.reserve().is_ok());
             assert!(budget.reserve().is_ok());
         }
-        let (budget, _ledger) = resumed(&path, 100);
+        let (budget, _ledger, _guard) = resumed(&path, 100);
         assert_eq!(budget.remaining(), 1);
     }
 
@@ -341,13 +344,13 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("run.ledger");
         {
-            let (budget, _ledger) = resumed(&path, 4);
+            let (budget, _ledger, _guard) = resumed(&path, 4);
             assert!(budget.reserve().is_ok());
         }
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str("{\"spend"); // the kill landed mid-record
         std::fs::write(&path, text).unwrap();
-        let (budget, _ledger) = resumed(&path, 4);
+        let (budget, _ledger, _guard) = resumed(&path, 4);
         assert_eq!(budget.remaining(), 2);
     }
 
@@ -376,7 +379,7 @@ mod tests {
     fn children_spend_into_the_same_ledger() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("run.ledger");
-        let (budget, ledger) = resumed(&path, 6);
+        let (budget, ledger, _guard) = resumed(&path, 6);
         let child = budget.child();
         assert!(child.reserve().is_ok());
         assert!(budget.reserve().is_ok());
