@@ -23,17 +23,16 @@ ZeroClaw distribution. See [Provenance and attribution](#provenance-and-attribut
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> MVP 4.0 added opt-in browser, desktop-control and capture tools. The `MVP-4.0` tarball
-> contains them but they are disabled until you switch them on in config and grant them to an
-> agent; they are not part of the `local-agent-minimal` source profile. What they do, their limits and
+> MVP 4.0 added opt-in browser, desktop-control and capture tools. Their config switches
+> default to off, they need a grant in the agent's risk profile, and they are not part of the
+> `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## Hand it a chore, then check its work
 
 You have a folder of code and a dull job: find every `TODO` and `FIXME` and say
 why each one matters. Give that job to Local Agent, go do something else, and
-come back to two things: the file it wrote, and a local record of every tool it
-used to write it.
+come back to the file it wrote and a local log of the tool decisions behind it.
 
 ```sh
 zeroclaw agent -a helper -m "Use file_read on src/billing.py and src/auth.py. \
@@ -51,9 +50,13 @@ file_read   fs_read   allow  local_allow
 file_write  fs_write  allow  local_allow
 ```
 
-Two reads and one write is the whole story, so you can tell a report built from
-your files from one the model made up. The log keeps the tool, the decision and a
-SHA-256 of the arguments, never the arguments or file contents.
+Check the file first: does it exist, and do its quotes match your source? The log is
+a decision log, not proof the work succeeded: a run that failed before writing the
+report still logged the same three decisions. What it can show is what the agent
+was allowed to touch. A report with no `file_read` decision behind it was not built
+from your files. The log keeps the tool, the decision and a SHA-256 of the
+arguments, never the arguments or file contents, and it does not cover every
+path (see the known gaps above).
 
 What to know before you try it:
 

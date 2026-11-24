@@ -87,7 +87,7 @@ cat ~/agent-work/TODO-report.md
 jq -c '{tool: .tool_name, capability, decision: .decision.effective, reason: .decision.reason}' ~/.zeroclaw/data/policy-audit.jsonl
 ```
 
-A good run shows two `file_read` records and one `file_write`, all `allow` / `local_allow`. The file is yours to read before you trust it. Local models fail here more often than hosted ones: in five identical runs with `mistral-nemo` on the `MVP-4.0` tarball, one finished and four stopped with `The model provider returned an invalid semantic completion` and wrote nothing. If the log has no `file_read` records, the report was not built from your files.
+Read the file first: it should exist and quote your source. The log is a decision log, not an execution log, so it cannot confirm the work happened: a run that failed before writing the report still logged `file_read`, `file_read` and `file_write` (all `allow` / `local_allow`). What the log can show is what the agent was permitted to touch. A report with no `file_read` decision behind it was not built from your files. A small local model is unreliable here (a hosted model was not tried): in five identical runs with `mistral-nemo` on the `MVP-4.0` tarball, one finished and four stopped with `The model provider returned an invalid semantic completion` and wrote nothing. 
 
 The log is [digest-only](aasm-policy-ipc.md): tool, capability, decision and a hash of the arguments, not paths or contents. It does not record a refusal by the workspace boundary. Tools not in `auto_approve` ask first, and with no terminal the ask is denied.
 
