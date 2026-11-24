@@ -1173,17 +1173,6 @@ async fn agent_turn_with_sop_reassembly(
                 )
             })
         });
-    // A run with a progress ledger pays for its iterations in that ledger, so
-    // a crash and resume continues from what is left.
-    // Held until this turn returns: the guard detaches the ledger.
-    let _ledger_attachment = if let (Some(budget), Some(ledger)) = (
-        shared_budget.as_ref(),
-        crate::agent::progress_ledger::ProgressLedger::current(),
-    ) {
-        budget.attach_ledger(ledger)?
-    } else {
-        None
-    };
     #[cfg(test)]
     if let Some(hook) = AGENT_TURN_SOP_REASSEMBLY_TEST_HOOK
         .lock()
@@ -1583,14 +1572,6 @@ pub async fn run(
         overrides.progress_ledger_path.as_deref(),
         message.as_deref(),
     )?;
-    // A budget a caller (the scheduler) already holds for this run is made
-    // durable in this run's ledger too.
-    let ledger_attachment =
-        if let (Some(ledger), Some(budget)) = (&progress_ledger, ExecutionTreeBudget::current()) {
-            budget.attach_ledger(Arc::clone(ledger))?
-        } else {
-            None
-        };
     let turn = Box::pin(run_turn(
         config,
         agent_alias,
@@ -1614,8 +1595,20 @@ pub async fn run(
     {
         ledger.finish();
     }
-    drop(ledger_attachment);
     result
+}
+
+/// Make `budget` pay into the active run's progress ledger, if there is one.
+fn attach_active_ledger(
+    budget: Option<&ExecutionTreeBudget>,
+) -> Result<Option<crate::agent::execution_tree_budget::LedgerAttachment>> {
+    match (
+        budget,
+        crate::agent::progress_ledger::ProgressLedger::current(),
+    ) {
+        (Some(budget), Some(ledger)) => Ok(budget.attach_ledger(ledger)?),
+        _ => Ok(None),
+    }
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -2409,6 +2402,9 @@ async fn run_turn(
                         )
                     })
             });
+            // The budget this turn really spends from pays into the run's
+            // progress ledger; the guard detaches it when the turn ends.
+            let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
             // One-shot transcript: no prior trim ran, so no crumb exists.
             let mut history_has_trim_breadcrumb = false;
 
@@ -3045,6 +3041,7 @@ async fn run_turn(
                             )
                         })
                 });
+                let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
 
                 // Set up streaming channel so tool progress and response
                 // content are printed progressively instead of buffered.

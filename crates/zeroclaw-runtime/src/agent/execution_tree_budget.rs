@@ -30,6 +30,17 @@ impl fmt::Display for ExecutionTreeBudgetExhausted {
 
 impl std::error::Error for ExecutionTreeBudgetExhausted {}
 
+/// Whether this tree's spending is being made durable.
+#[derive(Debug)]
+enum Journal {
+    /// No ledger was ever attached: the tree is in-memory only.
+    Never,
+    Attached(Arc<ProgressLedger>),
+    /// A ledger was attached and its run has ended. Spending now would not be
+    /// recorded, so it is refused until a ledger is attached again.
+    Detached,
+}
+
 #[derive(Clone, Debug)]
 pub struct ExecutionTreeBudget {
     remaining: Arc<AtomicUsize>,
@@ -38,18 +49,18 @@ pub struct ExecutionTreeBudget {
     limit: usize,
     /// The progress ledger that makes spending durable, shared by every clone
     /// and child of this tree.
-    journal: Arc<Mutex<Option<Arc<ProgressLedger>>>>,
+    journal: Arc<Mutex<Journal>>,
 }
 
 /// Detaches a run's ledger from its budget when the run ends.
 #[derive(Debug)]
 pub struct LedgerAttachment {
-    journal: Arc<Mutex<Option<Arc<ProgressLedger>>>>,
+    journal: Arc<Mutex<Journal>>,
 }
 
 impl Drop for LedgerAttachment {
     fn drop(&mut self) {
-        *self.journal.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.journal.lock().unwrap_or_else(|p| p.into_inner()) = Journal::Detached;
     }
 }
 
@@ -70,7 +81,7 @@ impl ExecutionTreeBudget {
             remaining: Arc::new(AtomicUsize::new(limit)),
             role: ExecutionTreeBudgetRole::Root,
             limit,
-            journal: Arc::new(Mutex::new(None)),
+            journal: Arc::new(Mutex::new(Journal::Never)),
         }
     }
 
@@ -99,7 +110,7 @@ impl ExecutionTreeBudget {
         ledger: Arc<ProgressLedger>,
     ) -> Result<Option<LedgerAttachment>, ExecutionTreeBudgetExhausted> {
         let mut journal = self.journal.lock().unwrap_or_else(|p| p.into_inner());
-        if journal.is_some() {
+        if matches!(*journal, Journal::Attached(_)) {
             return Ok(None);
         }
         let allowed = ledger
@@ -107,7 +118,7 @@ impl ExecutionTreeBudget {
             .map_err(|_| ExecutionTreeBudgetExhausted)?;
         let left = allowed.saturating_sub(ledger.spent());
         self.remaining.fetch_min(left, Ordering::AcqRel);
-        *journal = Some(ledger);
+        *journal = Journal::Attached(ledger);
         Ok(Some(LedgerAttachment {
             journal: Arc::clone(&self.journal),
         }))
@@ -146,11 +157,13 @@ impl ExecutionTreeBudget {
             {
                 // Durable before the work it pays for. A failed write is not
                 // refunded: an unrecorded spend must never become free work.
-                let journal = self
-                    .journal
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
+                let journal = match &*self.journal.lock().unwrap_or_else(|p| p.into_inner()) {
+                    Journal::Never => None,
+                    Journal::Attached(ledger) => Some(Arc::clone(ledger)),
+                    // The run that paid into a ledger is over: refuse rather
+                    // than spend where nothing is recorded.
+                    Journal::Detached => return Err(ExecutionTreeBudgetExhausted),
+                };
                 if let Some(ledger) = journal
                     && ledger.record_spend().is_err()
                 {
@@ -403,5 +416,22 @@ mod tests {
         assert!(budget.child().reserve().is_ok());
         assert_eq!(parent_ledger.spent(), 1);
         assert_eq!(nested_ledger.spent(), 0);
+    }
+
+    #[test]
+    fn spending_after_the_ledger_detached_is_refused_not_lost() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        let ledger = std::sync::Arc::new(super::ProgressLedger::open(&path, "prompt").unwrap());
+        let budget = ExecutionTreeBudget::root(5);
+        let child = budget.child();
+        let guard = budget
+            .attach_ledger(std::sync::Arc::clone(&ledger))
+            .unwrap();
+        assert!(child.reserve().is_ok());
+        drop(guard);
+        // A straggler (a detached worker) must not spend where nothing records it.
+        assert_eq!(child.reserve(), Err(ExecutionTreeBudgetExhausted));
+        assert_eq!(ledger.spent(), 1);
     }
 }
