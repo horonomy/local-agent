@@ -182,6 +182,17 @@ pub fn register_task_db(path: &Path, boot_id: &str) {
     link::task_db(format!("{boot_id}\t{path}"));
 }
 
+/// How often the watchdog forgets groups that have no members left.
+#[cfg(unix)]
+const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(unix)]
+fn group_has_no_members(pgid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists; no pointers are passed.
+    let result = unsafe { libc::kill(-pgid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 /// The watchdog process. Never returns.
 ///
 /// It only acts for the process that started it: a manual run, or a run whose
@@ -197,28 +208,49 @@ pub fn run_watchdog(parent_pid: i64) -> ! {
     }
     let mut groups: HashSet<i32> = HashSet::new();
     let mut task_dbs: Vec<(String, std::path::PathBuf)> = Vec::new();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
-        match kind {
-            "+" => {
-                if let Ok(pgid) = rest.parse::<i32>()
-                    && pgid > 1
-                {
-                    groups.insert(pgid);
+
+    // Lines arrive on a thread so this loop can also wake on a timer.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+        // Dropping the sender is how the loop learns the pipe closed.
+    });
+    loop {
+        match rx.recv_timeout(PRUNE_EVERY) {
+            Ok(line) => {
+                let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+                match kind {
+                    "+" => {
+                        if let Ok(pgid) = rest.parse::<i32>()
+                            && pgid > 1
+                        {
+                            groups.insert(pgid);
+                        }
+                    }
+                    "-" => {
+                        if let Ok(pgid) = rest.parse::<i32>() {
+                            groups.remove(&pgid);
+                        }
+                    }
+                    "T" => {
+                        if let Some((boot_id, path)) = rest.split_once('\t') {
+                            task_dbs.push((boot_id.to_string(), std::path::PathBuf::from(path)));
+                        }
+                    }
+                    _ => {}
                 }
             }
-            "-" => {
-                if let Ok(pgid) = rest.parse::<i32>() {
-                    groups.remove(&pgid);
-                }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // A group with no members left may have its id reused by an
+                // unrelated process; forget it before that can matter.
+                groups.retain(|pgid| !group_has_no_members(*pgid));
             }
-            "T" => {
-                if let Some((boot_id, path)) = rest.split_once('\t') {
-                    task_dbs.push((boot_id.to_string(), std::path::PathBuf::from(path)));
-                }
-            }
-            _ => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     // The pipe closed: the agent is gone.
