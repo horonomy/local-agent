@@ -26,23 +26,28 @@ struct ChildGroupGuard {
 impl ChildGroupGuard {
     fn new(child_pid: Option<u32>) -> Self {
         let pgid = child_pid.and_then(|p| i32::try_from(p).ok()).unwrap_or(0);
+        // If the agent itself is killed, Drop never runs: the watchdog reaps
+        // this group instead.
+        crate::child_reaper::register_group(pgid);
         Self {
             pgid: std::sync::atomic::AtomicI32::new(pgid),
         }
     }
 
     fn disarm(&self) {
-        self.pgid.store(0, std::sync::atomic::Ordering::Release);
+        let pgid = self.pgid.swap(0, std::sync::atomic::Ordering::AcqRel);
+        crate::child_reaper::unregister_group(pgid);
     }
 }
 
 #[cfg(unix)]
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        let pgid = self.pgid.load(std::sync::atomic::Ordering::Acquire);
+        let pgid = self.pgid.swap(0, std::sync::atomic::Ordering::AcqRel);
         if pgid <= 0 {
             return;
         }
+        crate::child_reaper::unregister_group(pgid);
         ::zeroclaw_log::record!(
             WARN,
             ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Kill)

@@ -9154,6 +9154,21 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
 }
 
 fn main() -> Result<()> {
+    // The cleanup watchdog is this binary re-run with a private first argument.
+    // It never loads configuration and never returns.
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|a| a == zeroclaw_runtime::child_reaper::WATCHDOG_ARG)
+        {
+            let parent = args
+                .next()
+                .and_then(|a| a.to_str().and_then(|s| s.parse::<i64>().ok()))
+                .unwrap_or(0);
+            zeroclaw_runtime::child_reaper::run_watchdog(parent);
+        }
+    }
     let command = Cli::command();
 
     // Locale detection runs while clap builds localized help, so expose the CLI

@@ -1490,6 +1490,10 @@ def run_autonomy_case(
             else budget_resume_journey.run_concurrent_resume
         )
         return runner(binary, fixture, deadline)
+    if mode == "background_no_orphans":
+        import background_orphans_journey  # circular at import time
+
+        return background_orphans_journey.run_background_no_orphans(binary, fixture, deadline)
     if mode == "scheduled_tool_deny":
         from tool_deny_journey import run_scheduled_tool_deny  # circular at import time
 
