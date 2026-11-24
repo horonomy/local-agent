@@ -54,6 +54,10 @@ pub(crate) struct TurnCtx<'a> {
     /// AcceptedRoute, the AcceptedRoute tuple is the authoritative identity
     /// and this field is ignored.
     pub(crate) serving_model: Option<String>,
+    /// End the turn at the first policy denial instead of reporting it to the
+    /// model. Set for unattended (scheduled) turns: nobody can act on a denial
+    /// there, and a model that keeps asking is probing the policy.
+    pub(crate) abort_on_policy_denial: bool,
 }
 
 /// Lightweight metadata for turn-level event emission.
@@ -106,6 +110,7 @@ impl<'a> TurnCtx<'a> {
             parent_agent_alias: self.parent_agent_alias,
             serving_provider_name: Some(provider_name.to_string()),
             serving_model: Some(model.to_string()),
+            abort_on_policy_denial: self.abort_on_policy_denial,
         }
     }
 

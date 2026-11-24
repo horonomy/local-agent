@@ -1883,6 +1883,7 @@ async fn run_tool_call_loop_impl<'a>(
         parent_agent_alias,
         serving_provider_name: None,
         serving_model: None,
+        abort_on_policy_denial: ingress.origin == zeroclaw_api::ingress::TurnOrigin::Cron,
     };
 
     // Cross-agent SOP step contexts memoized for the WHOLE turn (see the
@@ -6508,6 +6509,7 @@ mod active_route_context_tests {
             parent_agent_alias: None,
             serving_provider_name: None,
             serving_model: None,
+            abort_on_policy_denial: false,
         };
         let call_ctx = base_ctx.for_route("custom.vision", "vision-model", vision_limits);
         let response = ChatResponse {
