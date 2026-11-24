@@ -231,28 +231,25 @@ JOURNEYS: tuple[Journey, ...] = (
     Journey(
         "MVP5-N1",
         "background delegate task records and cancel_all_background_tasks on exit",
-        NOT_VERIFIED,
+        DEFERRED,
         ("No background-task record is left running after exit 0 or SIGTERM.",),
-        owner_action="Build a delegate-agent background journey (two-agent scripted "
-        "provider) or record it DEFERRED at the 5.0 release decision.",
+        owner_action="Trigger: delegate agents become part of an unattended 5.0 flow. Owner: Local Agent session. Then build a two-agent scripted-provider journey checking that no background-task record outlives exit 0 or SIGTERM.",
     ),
     Journey(
         "MVP5-N2",
         "the execution-tree budget across a resumed run",
-        NOT_VERIFIED,
+        DEFERRED,
         ("A resumed run does not get a fresh cap that lets the total exceed the "
          "configured limit.",),
-        owner_action="Probe whether a resumed process restarts its cap; document the "
-        "per-invocation bound or add the carry-over.",
+        owner_action="Per-invocation bound documented: the budget is an in-memory counter that starts from the full limit in every process, so a resumed run gets a fresh cap (code read, not run). Trigger: a total cap across crash-resume becomes a requirement. Owner: Local Agent session. Then persist the spent count in the progress ledger.",
     ),
     Journey(
         "MVP5-N3",
         "a tool denied by the policy gate in a scheduled job, with a digest-only audit record",
-        NOT_VERIFIED,
+        DEFERRED,
         ("The denied tool is never dispatched, the job gets one attempt and the audit "
          "record holds only digests.",),
-        owner_action="Add a tool-denial variant of scheduled_policy_deny that checks "
-        "policy-audit.jsonl.",
+        owner_action="Trigger: a scheduled job is allowed to call a policy-gated tool. Owner: Local Agent session. Then add a tool-denial variant of scheduled_policy_deny that checks policy-audit.jsonl.",
     ),
     Journey(
         "MVP5-N4",

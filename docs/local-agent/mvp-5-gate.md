@@ -40,9 +40,9 @@ catalogue consistency only; it executes no journey.
 
 | Row | What is missing | Owner action |
 |---|---|---|
-| MVP5-N1 | Background delegate task records and `cancel_all_background_tasks` on exit are not exercised. | Build a two-agent scripted-provider journey, or record DEFERRED at the 5.0 release decision. |
-| MVP5-N2 | Whether a resumed process restarts its execution-tree cap is unprobed. | Probe; document the per-invocation bound or add the carry-over. |
-| MVP5-N3 | A tool denied by the policy gate in a scheduled job, with a digest-only audit record, is untested. | Add a tool-denial variant of `scheduled_policy_deny` that checks `policy-audit.jsonl`. |
+| MVP5-N1 | Background delegate task records and `cancel_all_background_tasks` on exit are not exercised. | **DEFERRED.** Trigger: delegate agents become part of an unattended 5.0 flow. Owner: Local Agent session. Then build a two-agent scripted-provider journey. |
+| MVP5-N2 | The execution-tree budget is an in-memory counter that starts from the full limit in every process (code read of `execution_tree_budget.rs`, not a run), so a resumed run gets a fresh cap: the bound is per invocation. | **DEFERRED** as a carry-over. Trigger: a total cap across crash-resume becomes a requirement. Owner: Local Agent session. Then persist the spent count in the progress ledger. |
+| MVP5-N3 | A tool denied by the policy gate in a scheduled job, with a digest-only audit record, is untested. | **DEFERRED.** Trigger: a scheduled job is allowed to call a policy-gated tool. Owner: Local Agent session. Then add a tool-denial variant of `scheduled_policy_deny` checking `policy-audit.jsonl`. |
 | MVP5-N4 | `max_actions_per_hour` is a **per-process** budget (founder decision D3). A scheduled job that starts a new process starts a new count. | Documented here; state it in operator documentation. |
 | MVP5-N5 | Multi-hour soak, a real OS trigger, cloud-LLM nondeterminism, Linux, Windows, Intel. | DEFERRED: founder decision when any becomes a release criterion. |
 | MVP5-N6 | Required hosted CI and signed builds. | DEFERRED: restore Actions budget; Developer-ID signing and notarization. |
