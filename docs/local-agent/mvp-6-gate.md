@@ -1,0 +1,58 @@
+# MVP 6.0 gate: cross-platform productization and independent release QA (HORO-2375)
+
+Status: **not started.** This page is the skeleton: every criterion and every
+support-matrix cell is listed with its true status, and none is `PASS` yet.
+Nothing here is required-CI PASS: hosted CI is unavailable (the organisation
+Actions budget is exhausted), so every future result is `LOCAL_EQUIVALENT`.
+MVP 6.0 produces a release candidate. It does not publish, tag or release.
+That needs the founder's separate approval.
+
+## Evidence types
+
+- **local**: run on this macOS arm64 machine against the packaged archive.
+- **container**: run inside a Linux arm64 container on this machine. It is
+  labelled as container evidence and is never reported as real hardware.
+- **NOT_RUN**: planned, not executed.
+- **NOT_VERIFIED**: no evidence exists; the owner action is named.
+- **UNSUPPORTED**: the product does not provide the capability on that target,
+  so the target is labelled unsupported instead of tested. A cell is never
+  `PASS` by being skipped.
+
+## Support matrix (HORO-2411, HORO-2414)
+
+The ticket asks for a clear supported matrix and says unsupported targets are
+tested or explicitly labelled. The starting statuses below come from reading
+the repository; each is rechecked when its row runs.
+
+| Target | Status | Basis and owner action |
+|---|---|---|
+| macOS arm64 | NOT_RUN (supported, local) | Everything can run here: build, packager, install and uninstall, golden journeys, desktop smoke, benches. |
+| Linux arm64 | NOT_RUN (supported, container) | Build and journeys can run in a Docker container; desktop control is UNSUPPORTED on Linux (the only backend is `computer_use_macos.rs`). A fat-LTO build may exceed the container's 8 GB; any fallback profile is labelled and is not the shipped binary. |
+| macOS x86_64 | NOT_VERIFIED | No Intel hardware on this machine. Needs another host or session; until then it is labelled not tested. |
+| Linux x86_64 | NOT_VERIFIED | Emulation at most; labelled not tested until a host exists. |
+| Windows x86_64 | UNSUPPORTED | The background-work watchdog and the private-file mode for the ledger and session state are unix-only (`child_reaper.rs`, `progress_ledger.rs`), and the golden-journey harness is POSIX-only. Supporting Windows is a product change, not a test gap. |
+
+## Checklist
+
+| Criterion | Row | Evidence | Status |
+|---|---|---|---|
+| First-use journey needs no hand-edited undocumented config; no heavy runtime at idle; every permission prompt is actionable | MVP6-U1 (HORO-2410) | A pseudo-terminal journey on the packaged binary | NOT_RUN |
+| Clean install and uninstall, and reverse compatibility, on each supported target; unsupported targets labelled | MVP6-I1 (HORO-2411) | Install into a clean HOME, run journeys, uninstall, diff the file manifest | NOT_RUN |
+| Two builds of the same commit from different checkout paths give the same hash, or the difference is recorded and explained | MVP6-I2 (HORO-2411) | Two `dist` builds compared by sha256 | NOT_RUN |
+| License obligations are met and discoverable in the archive; no unreviewed binary media, JSON or log artifacts | MVP6-L1 (HORO-2412) | `cargo deny check`; a third-party license bundle; a feature-scoped dependency list that equals the shipped feature closure | NOT_RUN |
+| Provenance and software bill of materials | MVP6-L2 (HORO-2412) | Checksums, a recorded build recipe and the dependency list. Hosted attestation and notarization are unavailable and are not claimed | NOT_RUN; attestation DEFERRED |
+| Docs home is Local Agent, links and navigation resolve, no stale upstream commands or URLs outside attributed history, docs deploy cannot target the upstream site | MVP6-D1 (HORO-2435) | `cargo mdbook` build and the docs gates | NOT_RUN |
+| A stale command, dead link, wrong docs URL, misconfigured CNAME and a navigation omission are each caught; attribution false positives controlled | MVP6-D2 (HORO-2436) | A gate test with deliberately stale fixtures | NOT_RUN |
+| Offline-versus-local distinctions, no all-plugin compatibility claim, instructions reproduce with synthetic data | MVP6-D3 (HORO-2413) | Docs review against a local synthetic journey | NOT_RUN |
+| Cumulative golden journeys, tool permissions, install and uninstall, failure handling, no-leak and adversarial cases on each supported target; failures classified accurately; no hidden unsupported-platform claim | MVP6-E1 (HORO-2414) | `golden_journey.py` and the new cases, per target | NOT_RUN |
+| Independent release-candidate QA: READY_FOR_RELEASE only on actual evidence and approved scope; unresolved critical or high findings block | MVP6-Q1 (HORO-2415) | An independent session on the extracted archive | NOT_RUN |
+
+## Rules for this page
+
+- A row moves to `PASS` only with the command, the exact commit tested and the
+  result in the cell. A skipped row stays `NOT_RUN`.
+- A deferred or simplified criterion is recorded with its owner and trigger,
+  reported as `DEFERRED` or `NOT_VERIFIED`, and the milestone is not closed as
+  fully passing while one remains.
+- The release-candidate archive checksum is kept local. No screenshots, logs,
+  traces or JSON evidence are uploaded; only sanitized text lands here.
