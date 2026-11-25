@@ -1189,6 +1189,11 @@ Examples:
         #[arg(long)]
         session_state_file: Option<PathBuf>,
 
+        /// With --message: keep a digest-only progress ledger here so a killed
+        /// run can be rerun with the same prompt and not repeat completed calls
+        #[arg(long, requires = "message")]
+        progress_ledger: Option<PathBuf>,
+
         /// Model provider to use (openrouter, anthropic, openai, openai-codex)
         #[arg(short = 'p', long = "model-provider", alias = "provider")]
         model_provider: Option<String>,
@@ -9049,13 +9054,13 @@ fn minimal_profile_repair_command(command: &Commands) -> bool {
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_profile_cli_provider(command: &Commands) -> Option<&str> {
     match command {
-        Commands::Agent { model_provider, .. } => model_provider.as_deref(),
-        Commands::Models {
+        Commands::Agent { model_provider, .. }
+        | Commands::Models {
             model_command:
                 ModelCommands::Refresh { model_provider, .. }
                 | ModelCommands::List { model_provider, .. },
-        } => model_provider.as_deref(),
-        Commands::Doctor {
+        }
+        | Commands::Doctor {
             doctor_command:
                 Some(
                     DoctorCommands::Models { model_provider, .. }
@@ -9149,6 +9154,21 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
 }
 
 fn main() -> Result<()> {
+    // The cleanup watchdog is this binary re-run with a private first argument.
+    // It never loads configuration and never returns.
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|a| a == zeroclaw_runtime::child_reaper::WATCHDOG_ARG)
+        {
+            let parent = args
+                .next()
+                .and_then(|a| a.to_str().and_then(|s| s.parse::<i64>().ok()))
+                .unwrap_or(0);
+            zeroclaw_runtime::child_reaper::run_watchdog(parent);
+        }
+    }
     let command = Cli::command();
 
     // Locale detection runs while clap builds localized help, so expose the CLI
@@ -10320,6 +10340,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
             agent: agent_alias,
             message,
             session_state_file,
+            progress_ledger,
             model_provider,
             model,
             temperature,
@@ -10383,6 +10404,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     execution_capability: standalone_authority
                         .as_ref()
                         .map(|authority| authority.execution_capability()),
+                    progress_ledger_path: progress_ledger,
                     ..Default::default()
                 },
             ))
@@ -12335,6 +12357,9 @@ Add pricing to the active provider profile or supply a catalog entry."
             tools,
         } => handle_estop_command(&config, estop_command, level, domains, tools),
 
+        Commands::Cron {
+            cron_command: CronCommands::RunDue,
+        } => Box::pin(cron::run_due(&config)).await,
         Commands::Cron { cron_command } => cron::handle_command(cron_command, &config),
 
         Commands::Models { model_command } => {

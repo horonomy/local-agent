@@ -272,7 +272,10 @@ class GovernanceUnitTests(unittest.TestCase):
             runner.GOVERNANCE_MODES,
             ("policy_deny", "policy_ask_denied", "audit_record", "managed_unavailable"),
         )
-        self.assertEqual(runner.ALL_CASES, runner.MODES + runner.GOVERNANCE_MODES)
+        self.assertEqual(
+            runner.ALL_CASES,
+            runner.MODES + runner.GOVERNANCE_MODES + runner.AUTONOMY_MODES,
+        )
 
     def test_denial_text_is_the_policy_gate_message(self) -> None:
         self.assertEqual(

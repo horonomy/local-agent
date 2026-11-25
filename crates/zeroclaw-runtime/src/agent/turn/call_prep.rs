@@ -430,6 +430,20 @@ pub(crate) async fn prepare_tool_calls(
                 if let Some(tx) = ctx.event_tx {
                     emit_tool_call_pair(tx, call, &outcome).await;
                 }
+                if ctx.abort_on_policy_denial {
+                    // Unattended turn: end it here. Nothing else in this round
+                    // runs, and the model is never shown the denial to argue
+                    // with. Calls prepared earlier in the batch are abandoned,
+                    // never executed.
+                    for (retained_context, retained_tool) in &retained_hook_contexts {
+                        abandon_prepared_context(ctx, retained_context, retained_tool).await;
+                    }
+                    return Err(TurnStop::fatal(
+                        TurnStopCode::PolicyDenied,
+                        format!("blocked by security policy: {}", outcome.output),
+                    )
+                    .into());
+                }
                 ordered_results[idx] =
                     Some((tool_name.clone(), call.tool_call_id.clone(), outcome));
                 continue;
@@ -510,6 +524,34 @@ pub(crate) async fn prepare_tool_calls(
                 .await
             {
                 ApprovalGateOutcome::Proceed { approved } => approved,
+                // Nobody can approve in an unattended turn, so a call that needs
+                // approval is denied; that ends the turn like any other denial.
+                ApprovalGateOutcome::Deny(outcome) if ctx.abort_on_policy_denial => {
+                    if policy_ask {
+                        ctx.policy.reject(
+                            &call_id,
+                            &resolved_policy_name(
+                                tools_registry,
+                                activated_tools,
+                                &tool_name,
+                                &call_id,
+                            ),
+                            &tool_args,
+                        );
+                    }
+                    abandon_prepared_context(ctx, &hook_context, &tool_name).await;
+                    if let Some(tx) = ctx.event_tx {
+                        emit_tool_call_pair(tx, call, &outcome).await;
+                    }
+                    for (retained_context, retained_tool) in &retained_hook_contexts {
+                        abandon_prepared_context(ctx, retained_context, retained_tool).await;
+                    }
+                    return Err(TurnStop::fatal(
+                        TurnStopCode::PolicyDenied,
+                        format!("blocked by security policy: {}", outcome.output),
+                    )
+                    .into());
+                }
                 ApprovalGateOutcome::Deny(outcome) | ApprovalGateOutcome::Replace(outcome) => {
                     // An operator "no" (or a replacement) on a policy Ask
                     // leaves a rejected receipt and drops the ticket.
@@ -789,6 +831,7 @@ mod tests {
             parent_agent_alias: None,
             serving_provider_name: None,
             serving_model: None,
+            abort_on_policy_denial: false,
         }
     }
 
@@ -1344,6 +1387,73 @@ mod tests {
             outcome.output.contains("denied by policy"),
             "{}",
             outcome.output
+        );
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_denied_call_ends_an_unattended_turn_and_nothing_else_in_the_round_runs() {
+        use zeroclaw_api::turn_stop::{TurnStopClass, TurnStopCode, turn_stop};
+        let observer = NoopObserver;
+        let pacing = PacingConfig::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let gate = enforcing_gate(&["shell"], &[]);
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let registry = policy_registry(&runs);
+        // An allowed call first, then the denied one, then another allowed call.
+        let calls = [
+            parsed_call("file_read", serde_json::json!({}), "call-1"),
+            parsed_call("shell", serde_json::json!({"command": "curl x"}), "call-2"),
+            parsed_call("file_read", serde_json::json!({}), "call-3"),
+        ];
+
+        // Attended turn: the denial is reported to the model and the turn goes on.
+        let attended = TurnCtx {
+            policy: &gate,
+            ..lifecycle_ctx(&observer, &pacing, &tx, None, None)
+        };
+        let (mut seen, mut prompt_seen) = (HashSet::new(), HashSet::new());
+        let prepared = prepare_tool_calls(
+            &attended,
+            &registry,
+            None,
+            &calls,
+            &mut seen,
+            &mut prompt_seen,
+            0,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.executable_calls.len(), 2);
+
+        // Unattended turn: the same batch ends the turn with a fatal stop.
+        let unattended = TurnCtx {
+            policy: &gate,
+            abort_on_policy_denial: true,
+            ..lifecycle_ctx(&observer, &pacing, &tx, None, None)
+        };
+        let (mut seen, mut prompt_seen) = (HashSet::new(), HashSet::new());
+        let error = prepare_tool_calls(
+            &unattended,
+            &registry,
+            None,
+            &calls,
+            &mut seen,
+            &mut prompt_seen,
+            0,
+            false,
+        )
+        .await
+        .err()
+        .expect("a denial must end an unattended turn");
+        let stop = turn_stop(&error).expect("the abort is a typed stop");
+        assert_eq!(stop.code, TurnStopCode::PolicyDenied);
+        assert_eq!(stop.class, TurnStopClass::Fatal);
+        assert!(
+            stop.detail.starts_with("blocked by security policy: "),
+            "{}",
+            stop.detail
         );
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
     }

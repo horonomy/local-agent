@@ -1398,6 +1398,17 @@ pub fn apply_text_tool_prompt_policy(
 
 #[derive(Default)]
 pub struct AgentRunOverrides {
+    /// Where to keep the digest-only progress ledger of a single-shot run, so a
+    /// killed run can resume without repeating completed side effects. `None`
+    /// keeps the run stateless.
+    pub progress_ledger_path: Option<PathBuf>,
+    /// Leave the ledger in place when the run succeeds. The caller then owns
+    /// its removal (the scheduler removes it only after the run is recorded).
+    pub keep_progress_ledger: bool,
+    /// A root execution-tree budget shared by several `run` calls that make up
+    /// one logical job (scheduler retries). When `Some`, the run spends from it
+    /// instead of opening its own, so retries cannot multiply the cap.
+    pub execution_tree_budget: Option<ExecutionTreeBudget>,
     pub security: Option<Arc<SecurityPolicy>>,
     pub memory: Option<Arc<dyn Memory>>,
     pub is_subagent: bool,
@@ -1522,8 +1533,86 @@ fn project_cli_terminal_completion_error(error: anyhow::Error) -> anyhow::Error 
     anyhow::Error::msg(user_message)
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+/// Open the progress ledger for a run, if one was asked for. A ledger belongs to
+/// a single-shot run, which is one with a message: the CLI passes
+/// `interactive = true` even for `--message`, so the message alone decides.
+fn open_progress_ledger(
+    path: Option<&std::path::Path>,
+    message: Option<&str>,
+) -> Result<Option<Arc<crate::agent::progress_ledger::ProgressLedger>>> {
+    match (path, message) {
+        (None, _) => Ok(None),
+        (Some(path), Some(prompt)) => Ok(Some(Arc::new(
+            crate::agent::progress_ledger::ProgressLedger::open(path, prompt)?,
+        ))),
+        (Some(_), None) => anyhow::bail!("a progress ledger needs a single-shot --message run"),
+    }
+}
+
+/// Run one agent turn. A thin wrapper that owns the progress ledger and boxes
+/// the (very large) turn future, so the ledger code adds nothing to its stack
+/// frame: a debug build of the cron tests overflows its stack otherwise.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
+    config: Config,
+    agent_alias: &str,
+    message: Option<String>,
+    provider_override: Option<String>,
+    model_override: Option<String>,
+    temperature: Option<f64>,
+    peripheral_overrides: Vec<String>,
+    interactive: bool,
+    session_state_file: Option<PathBuf>,
+    allowed_tools: Option<Vec<String>>,
+    origin: TurnOrigin,
+    overrides: AgentRunOverrides,
+) -> Result<String> {
+    let keep_progress_ledger = overrides.keep_progress_ledger;
+    let progress_ledger = open_progress_ledger(
+        overrides.progress_ledger_path.as_deref(),
+        message.as_deref(),
+    )?;
+    let turn = Box::pin(run_turn(
+        config,
+        agent_alias,
+        message,
+        provider_override,
+        model_override,
+        temperature,
+        peripheral_overrides,
+        interactive,
+        session_state_file,
+        allowed_tools,
+        origin,
+        overrides,
+    ));
+    // `None` shadows any enclosing run's ledger: a nested run never shares it.
+    let result =
+        crate::agent::progress_ledger::ProgressLedger::scope(progress_ledger.clone(), turn).await;
+    if let Some(ledger) = progress_ledger
+        && result.is_ok()
+        && !keep_progress_ledger
+    {
+        ledger.finish();
+    }
+    result
+}
+
+/// Make `budget` pay into the active run's progress ledger, if there is one.
+fn attach_active_ledger(
+    budget: Option<&ExecutionTreeBudget>,
+) -> Result<Option<crate::agent::execution_tree_budget::LedgerAttachment>> {
+    match (
+        budget,
+        crate::agent::progress_ledger::ProgressLedger::current(),
+    ) {
+        (Some(budget), Some(ledger)) => Ok(budget.attach_ledger(ledger)?),
+        _ => Ok(None),
+    }
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn run_turn(
     mut config: Config,
     agent_alias: &str,
     message: Option<String>,
@@ -1538,6 +1627,7 @@ pub async fn run(
     mut overrides: AgentRunOverrides,
 ) -> Result<String> {
     use ::zeroclaw_log::Instrument;
+    let execution_tree_budget_override = overrides.execution_tree_budget.clone();
     let execution_admission = if let Some(admission) = overrides.execution_admission.take() {
         Some(admission)
     } else if let Some(capability) = overrides.execution_capability.as_ref() {
@@ -2303,11 +2393,18 @@ pub async fn run(
                 ChatMessage::system(&system_prompt),
                 ChatMessage::user(&enriched),
             ];
-            let execution_tree_budget = ExecutionTreeBudget::current()
-                .map(|budget| budget.child())
-                .or_else(|| {
-                    ExecutionTreeBudget::from_limit(agent.resolved.max_execution_tree_iterations)
-                });
+            let execution_tree_budget = execution_tree_budget_override.clone().or_else(|| {
+                ExecutionTreeBudget::current()
+                    .map(|budget| budget.child())
+                    .or_else(|| {
+                        ExecutionTreeBudget::from_limit(
+                            agent.resolved.max_execution_tree_iterations,
+                        )
+                    })
+            });
+            // The budget this turn really spends from pays into the run's
+            // progress ledger; the guard detaches it when the turn ends.
+            let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
             // One-shot transcript: no prior trim ran, so no crumb exists.
             let mut history_has_trim_breadcrumb = false;
 
@@ -2935,13 +3032,16 @@ pub async fn run(
                 };
 
                 history.push(ChatMessage::user(&enriched));
-                let execution_tree_budget = ExecutionTreeBudget::current()
-                    .map(|budget| budget.child())
-                    .or_else(|| {
-                        ExecutionTreeBudget::from_limit(
-                            agent.resolved.max_execution_tree_iterations,
-                        )
-                    });
+                let execution_tree_budget = execution_tree_budget_override.clone().or_else(|| {
+                    ExecutionTreeBudget::current()
+                        .map(|budget| budget.child())
+                        .or_else(|| {
+                            ExecutionTreeBudget::from_limit(
+                                agent.resolved.max_execution_tree_iterations,
+                            )
+                        })
+                });
+                let _ledger_attachment = attach_active_ledger(execution_tree_budget.as_ref())?;
 
                 // Set up streaming channel so tool progress and response
                 // content are printed progressively instead of buffered.
@@ -4278,6 +4378,26 @@ async fn process_message_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_progress_ledger_follows_the_message_not_the_interactive_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.ledger");
+
+        assert!(open_progress_ledger(None, Some("m")).unwrap().is_none());
+        assert!(open_progress_ledger(None, None).unwrap().is_none());
+        // The CLI passes interactive = true even for --message; only the
+        // message decides, so a message run always gets its ledger.
+        assert!(
+            open_progress_ledger(Some(&path), Some("m"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(path.exists());
+        // No message means an interactive session: a ledger is refused.
+        let error = open_progress_ledger(Some(&path), None).unwrap_err();
+        assert!(error.to_string().contains("--message"));
+    }
+
     use super::{
         apply_text_tool_prompt_policy, effort_scoped_provider_config, effort_turn_route,
         estimate_history_tokens, load_interactive_session_history, make_query_summary,

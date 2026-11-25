@@ -153,6 +153,7 @@ cli-cron-remove-about = 移除计划任务
 cli-cron-update-about = 更新现有计划任务的一个或多个字段
 cli-cron-pause-about = 暂停计划任务
 cli-cron-resume-about = 恢复已暂停的任务
+cli-cron-run-due-about = 运行一次所有到期的计划任务后退出（无需守护进程）
 cli-auth-login-about = 使用 OAuth 登录（OpenAI Codex、Gemini 或 xAI）
 cli-auth-refresh-about = 使用刷新令牌刷新 OAuth 访问令牌
 cli-auth-logout-about = 移除认证配置文件
@@ -544,6 +545,9 @@ cli-cron-update-no-field = 必须至少提供 --expression、--tz、--command、
 cli-cron-removed = ✅ 已移除 cron 任务 {$id}
 cli-cron-paused = ⏸️  已暂停 cron 任务 {$id}
 cli-cron-resumed = ▶️  已恢复 cron 任务 {$id}
+cli-cron-run-due-done = ✅ 已运行所有到期的 cron 任务
+cli-cron-run-due-busy = ⏳ 另一个 cron run-due 正在运行，未执行任何任务
+cli-cron-run-due-disabled = 🚫 调度器已禁用（scheduler.enabled = false）；未运行任何任务
 cli-cron-expr = {"  "}表达式  : {$v}
 cli-cron-expr2 = {"  "}表达式: {$v}
 cli-cron-next = {"  "}下次  : {$v}
