@@ -58,6 +58,11 @@ class ActiveDocs(Fixture):
         self.assertEqual(len(findings), 1)
         self.assertIn("install.md:1", findings[0])
 
+    def test_other_upstream_hosts_are_caught(self) -> None:
+        for host in ("https://plugins.zeroclaw.com/x", "https://zeroclaw.ai", "https://docs.zeroclaw.org"):
+            write(self.root, "README.md", f"See {host}\n")
+            self.assertEqual(len(gate.active_findings(self.root)), 1, host)
+
     def test_upstream_release_download_link_is_not_an_attribution_link(self) -> None:
         write(self.root, "README.md", "curl https://github.com/zeroclaw-labs/zeroclaw/releases/latest\n")
         self.assertEqual(len(gate.active_findings(self.root)), 1)
@@ -138,6 +143,16 @@ class Commands(Fixture):
     def test_real_commands_and_config_paths_pass(self) -> None:
         write(self.root, "docs/book/src/local-agent/g.md", "```sh\nzeroclaw agent\n```\nConfig in `~/.zeroclaw/config.toml`.\n")
         self.assertEqual(gate.command_findings(self.root, self.commands), [])
+
+    def test_path_prefixed_spaced_and_tilde_fenced_commands_are_caught(self) -> None:
+        body = "~~~sh\n./zeroclaw bogus\ntarget/release/zeroclaw  other\n~~~\n"
+        write(self.root, "docs/book/src/local-agent/g.md", body)
+        names = [f.split("`")[1] for f in gate.command_findings(self.root, self.commands)]
+        self.assertEqual(names, ["zeroclaw bogus", "zeroclaw other"])
+
+    def test_missing_binary_is_a_clean_error(self) -> None:
+        with self.assertRaises(SystemExit):
+            gate.cli_commands("/nonexistent/zeroclaw")
 
     def test_prose_outside_code_is_ignored(self) -> None:
         write(self.root, "docs/book/src/local-agent/g.md", "zeroclaw frobnicate is mentioned in prose only.\n")
