@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -149,6 +150,11 @@ class Commands(Fixture):
         write(self.root, "docs/book/src/local-agent/g.md", body)
         names = [f.split("`")[1] for f in gate.command_findings(self.root, self.commands)]
         self.assertEqual(names, ["zeroclaw bogus", "zeroclaw other"])
+
+    def test_a_long_path_prefix_does_not_backtrack_exponentially(self) -> None:
+        started = time.monotonic()
+        self.assertEqual(gate.COMMAND.findall("./" * 60 + "x "), [])
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_missing_binary_is_a_clean_error(self) -> None:
         with self.assertRaises(SystemExit):
