@@ -91,6 +91,12 @@ class Build(Base):
         with self.assertRaisesRegex(pa.ArchiveError, "NOTICE"):
             self.build()
 
+    def test_a_version_or_target_with_a_path_separator_is_refused(self) -> None:
+        for version, target in (("../../esc", TARGET), (VERSION, "a/b"), ("", TARGET), ("MVP 6", TARGET)):
+            with self.subTest(version=version, target=target), self.assertRaisesRegex(pa.ArchiveError, "invalid"):
+                pa.build(self.binary, version, target, self.dir / "out", root=self.root)
+        self.assertFalse((self.dir / "out").exists())
+
     def test_a_missing_binary_stops_the_build(self) -> None:
         self.binary.unlink()
         with self.assertRaisesRegex(pa.ArchiveError, "binary not found"):
@@ -144,6 +150,76 @@ class Verify(Base):
         archive = self.forged(good_entries())
         (archive.parent / "SHA256SUMS").unlink()
         with self.assertRaisesRegex(pa.ArchiveError, "checksum file not found"):
+            pa.verify(archive)
+
+    def test_hostile_checksum_files_give_a_clean_error_not_a_traceback(self) -> None:
+        archive = self.forged(good_entries())
+        sums = archive.parent / "SHA256SUMS"
+        digest = pa.sha256_file(archive)
+        hostile = {
+            "one token": b"onlyonetoken\n",
+            "not utf-8": b"\xff\xfe\x00bad\n",
+            "trailing junk": f"{digest}  {archive.name} extra\n".encode(),
+            "path in name": f"{digest}  ../{archive.name}\n".encode(),
+            "short digest": f"{digest[:40]}  {archive.name}\n".encode(),
+            "listed twice": f"{digest}  {archive.name}\n{digest}  {archive.name}\n".encode(),
+        }
+        for label, content in hostile.items():
+            sums.write_bytes(content)
+            with self.subTest(label), self.assertRaises(pa.ArchiveError):
+                pa.verify(archive)
+
+    def test_an_uppercase_digest_is_accepted(self) -> None:
+        archive = self.forged(good_entries())
+        (archive.parent / "SHA256SUMS").write_text(f"{pa.sha256_file(archive).upper()}  {archive.name}\n", encoding="utf-8")
+        self.assertEqual(pa.verify(archive)["entries"], 6)
+
+    def test_a_truncated_archive_gives_a_clean_error(self) -> None:
+        archive = self.forged(good_entries())
+        archive.write_bytes(archive.read_bytes()[:-20])
+        self.write_sums(archive)
+        with self.assertRaisesRegex(pa.ArchiveError, "unreadable archive"):
+            pa.verify(archive)
+
+    def test_a_non_archive_file_gives_a_clean_error(self) -> None:
+        archive = self.dir / f"{STEM}.tar.gz"
+        archive.write_bytes(b"this is not gzip")
+        self.write_sums(archive)
+        with self.assertRaisesRegex(pa.ArchiveError, "unreadable archive"):
+            pa.verify(archive)
+
+    def test_a_symlink_named_like_the_binary_is_rejected_with_its_type(self) -> None:
+        archive = self.dir / f"{STEM}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            directory = tarfile.TarInfo(STEM)
+            directory.type = tarfile.DIRTYPE
+            tar.addfile(directory)
+            for name, (data, mode) in good_entries().items():
+                info = tarfile.TarInfo(f"{STEM}/{name}")
+                if name == pa.BINARY_NAME:
+                    info.type, info.linkname, info.mode = tarfile.SYMTYPE, "/bin/sh", 0o755
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = len(data), mode
+                    tar.addfile(info, io.BytesIO(data))
+        self.write_sums(archive)
+        with self.assertRaisesRegex(pa.ArchiveError, "wrong type"):
+            pa.verify(archive)
+
+    def test_an_extra_extended_header_is_rejected(self) -> None:
+        archive = self.dir / f"{STEM}.tar.gz"
+        with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+            directory = tarfile.TarInfo(STEM)
+            directory.type = tarfile.DIRTYPE
+            tar.addfile(directory)
+            for name, (data, mode) in good_entries().items():
+                info = tarfile.TarInfo(f"{STEM}/{name}")
+                info.size, info.mode = len(data), mode
+                if name == "NOTICE":
+                    info.pax_headers = {"comment": "smuggled"}
+                tar.addfile(info, io.BytesIO(data))
+        self.write_sums(archive)
+        with self.assertRaisesRegex(pa.ArchiveError, "extended header"):
             pa.verify(archive)
 
     def test_a_wrongly_named_archive_is_rejected(self) -> None:
