@@ -2,7 +2,7 @@
 
 Local Agent is a local-first personal AI agent that runs from a single Rust binary on your own machine. It is an independent derivative of ZeroClaw and is not an official ZeroClaw distribution (see [Provenance and attribution](#provenance-and-attribution)).
 
-MVP 2.0 is published as a pre-release (tag `MVP-2.0`, macOS aarch64 tarball and checksums; `MVP-1.0` remains available); MVP 3.0 is next (planned, not started). There is no installer, the product brand is undecided, and the executable and config directory still use upstream names (`zeroclaw`, `~/.zeroclaw`).
+MVP 4.0 is released as a pre-release; MVP 5.0 is in development and is not released. The `MVP-4.0` tag is a GitHub pre-release with a macOS aarch64 tarball and checksums (`MVP-1.0` to `MVP-3.0` remain available). There is no installer, the product brand is undecided, and the executable and config directory still use upstream names (`zeroclaw`, `~/.zeroclaw`).
 
 ## North star
 
@@ -17,7 +17,7 @@ The [minimal runtime profile](./setup/local-agent-minimal.md) (`local-agent-mini
 - agent memory, MCP servers over stdio granted per agent, and Skills
 - diagnostics and configuration commands
 
-It is standalone and does not require AASM. An optional, opt-in managed governance mode exists in the `release/mvp-3.0` source behind the `aasm-managed` build feature; it is not in this profile, not in the published MVP-1.0 and MVP-2.0 artifacts, and not verified against a live AASM runtime. See [AASM (optional)](./local-agent/aasm.md).
+It is standalone and does not require AASM. An optional, opt-in managed governance mode exists in the `release/mvp-3.0` source behind the `aasm-managed` build feature; it is not in this profile, not in any published artifact (`MVP-1.0` to `MVP-4.0`; see their release notes), and not verified against a live AASM runtime. See [AASM (optional)](./local-agent/aasm.md).
 
 The gateway, ACP bridge, messaging channels, the daemon and its listeners, relay and enrollment, the embedded web UI, voice wake, tunnels and the `service` commands that install or start a unit are not part of this profile. This site has no install or quickstart instructions for them as Local Agent features; see [what is excluded](./setup/local-agent-minimal.md#what-is-excluded).
 

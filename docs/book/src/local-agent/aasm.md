@@ -8,7 +8,7 @@ This page covers what the integration is, its six lifecycle states and what it d
 - [Policy decisions, IPC contract and audit](./aasm-policy-ipc.md): allow, ask, deny, audit, reason codes, approval receipts, cancellation and the local socket protocol.
 - [Threat model](./aasm-threat-model.md): what managed mode defends against and what it cannot.
 
-The architecture decision is [ADR-019](../architecture/decisions/ADR-019-policy-decision-contract.md). This section describes behavior of the source on `release/mvp-3.0`. It is **not part of the published MVP-1.0 or MVP-2.0 artifacts**, and this book does not claim any published binary includes the managed transport.
+The architecture decision is [ADR-019](../architecture/decisions/ADR-019-policy-decision-contract.md). This section describes behavior of the source on `release/mvp-3.0`. It is **not part of any published artifact (`MVP-1.0` to `MVP-4.0`; see their release notes)**, and this book does not claim any published binary includes the managed transport.
 
 ## What it is
 
