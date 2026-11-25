@@ -1,6 +1,6 @@
 # Browser, desktop control and capture
 
-These are opt-in Local Agent capabilities for MVP 4.0. None is in the default build, none is on by default, and only `computer_use` and `capture` on macOS have been exercised against a real window; nothing has been run against a real browser session (see [Not verified](#not-verified)).
+These are opt-in Local Agent capabilities for MVP 4.0. None is in the default build or the `local-agent-minimal` profile. They are compiled into the MVP-4.0 artifact (built with `local-agent-minimal,local-browser,local-desktop`), but are disabled until configured and granted; and only `computer_use` and `capture` on macOS have been exercised against a real window; nothing has been run against a real browser session (see [Not verified](#not-verified)).
 
 | Capability | Tool | Build feature | Config section |
 |---|---|---|---|

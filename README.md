@@ -80,9 +80,10 @@ code-signed.
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> MVP 4.0 added opt-in browser, desktop-control and capture tools. Their config switches
-> default to off, they need a grant in the agent's risk profile, and they are not part of the
-> `local-agent-minimal` source profile. What they do, their limits and
+> MVP 4.0 added opt-in browser, desktop-control and capture tools. They are compiled into the
+> MVP-4.0 artifact (built with `local-agent-minimal,local-browser,local-desktop`), but their
+> config switches default to off and they need a grant in the agent's risk profile; they are
+> not part of the `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
