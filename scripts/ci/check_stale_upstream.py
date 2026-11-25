@@ -33,7 +33,7 @@ UPSTREAM = re.compile(r"zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b", re
 ATTRIBUTION_URL = re.compile(r"https://github\.com/zeroclaw-labs/zeroclaw(?![\w/.-])")
 # `zeroclaw <command>`, also as `./zeroclaw`, `target/release/zeroclaw` or with extra spaces.
 # A command after global flags (`zeroclaw --config-dir x bogus`) is a known limit.
-COMMAND = re.compile(r"(?<![\w.~-])(?:\.{0,2}/|[\w.-]+/)*zeroclaw[ \t]+([A-Za-z][\w-]*)")
+COMMAND = re.compile(r"(?<![\w.~-])(?:[\w.-]*/)*zeroclaw[ \t]+([A-Za-z][\w-]*)")
 EXPECTED_REPO_URL = "https://github.com/horonomy/local-agent"
 SKIP_PARTS = {"target", "node_modules", ".git"}
 # Commands a page documents on purpose although the packaged binary lacks them. Each entry
