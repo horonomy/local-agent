@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Install and uninstall a verified Local Agent release archive (HORO-2411).
 
-`install` first runs the same verification as `package_archive.py verify`, then writes the
-archive's five files into `<prefix>/<archive name>/` and links `<bin-dir>/zeroclaw` to the
-binary. An `INSTALL_MANIFEST.json` records exactly what was written. `uninstall` removes only
-what that manifest lists. Your configuration directory is left alone unless you pass
-`--purge-config` together with an explicit `--config-dir`.
+`install` first runs the same verification as `package_archive.py verify`, stages the
+archive's five files in a hidden directory under the prefix, and only then moves them to
+`<prefix>/<archive name>/` and links `<bin-dir>/zeroclaw` to the binary. A failed install, or
+a failed `--replace`, leaves the previous state in place. An `INSTALL_MANIFEST.json` records
+exactly what was written. `uninstall` removes only what that manifest lists. Your
+configuration directory is left alone unless you pass `--purge-config` together with an
+explicit `--config-dir` that holds a `config.toml`.
 
 Local only: no network, no root. Paths come from constants, never from archive entries.
 
@@ -31,18 +33,61 @@ import package_archive as pa  # noqa: E402
 
 MANIFEST_NAME = "INSTALL_MANIFEST.json"
 LINK_NAME = pa.BINARY_NAME
-FORBIDDEN_ROOTS = (Path("/"), Path("/usr"), Path("/bin"), Path("/etc"), Path("/System"), Path("/Library"))
+CONFIG_MARKER = "config.toml"
+# Shared or system locations. Both the literal and the resolved form are refused, because
+# on macOS /etc, /var and /tmp resolve to /private/...
+SHARED_ROOTS = (
+    "/", "/usr", "/bin", "/sbin", "/etc", "/var", "/tmp", "/opt", "/home", "/root", "/mnt", "/srv",
+    "/private", "/private/etc", "/private/var", "/private/tmp", "/System", "/Library", "/Applications",
+    "/Users", "/Volumes",
+)
 
 
 class InstallError(Exception):
     pass
 
 
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
 def check_dir(path: Path, label: str) -> Path:
+    """Resolve a directory and refuse shared locations, the home directory and its parents."""
     resolved = path.expanduser().resolve()
-    if resolved in FORBIDDEN_ROOTS or resolved == Path.home().resolve():
+    home = Path.home().resolve()
+    shared = {Path(root) for root in SHARED_ROOTS} | {Path(root).resolve() for root in SHARED_ROOTS}
+    if resolved in shared or _same(resolved, home) or home.is_relative_to(resolved):
+        raise InstallError(f"refusing {label} {resolved}: choose a dedicated directory")
+    if any(_same(resolved, root) for root in shared if root.exists()):
         raise InstallError(f"refusing {label} {resolved}: choose a dedicated directory")
     return resolved
+
+
+def _ours(link: Path, prefix: Path) -> bool:
+    """True for a symlink that points at a zeroclaw binary inside one of our install dirs."""
+    if not link.is_symlink():
+        return False
+    destination = (link.parent / os.readlink(link)).resolve(strict=False)
+    return destination.name == pa.BINARY_NAME and destination.parent.parent == prefix and destination.parent.name.startswith("local-agent-minimal-")
+
+
+def _stage(archive: Path, stem: str, stage: Path, link: Path) -> None:
+    stage.mkdir(parents=True)
+    written: list[str] = []
+    with tarfile.open(archive, mode="r:gz") as tar:
+        for name in pa.EXPECTED_FILES:
+            handle = tar.extractfile(f"{stem}/{name}")
+            if handle is None:
+                raise InstallError(f"cannot read {name} from the archive")
+            destination = stage / name
+            destination.write_bytes(handle.read())
+            destination.chmod(0o755 if name == pa.BINARY_NAME else 0o644)
+            written.append(name)
+    manifest = {"archive": archive.name, "files": sorted(written), "link": str(link)}
+    (stage / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -> dict[str, object]:
@@ -54,35 +99,36 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
     stem = archive.name.removesuffix(".tar.gz")
     target = prefix / stem
     link = bin_dir / LINK_NAME
-    if target.exists():
-        if not replace:
-            raise InstallError(f"{target} already exists; uninstall it or pass --replace")
-        uninstall(prefix, bin_dir, stem)
-    if link.exists() or link.is_symlink():
-        if not (link.is_symlink() and Path(os.readlink(link)).parent.parent == prefix):
-            raise InstallError(f"{link} exists and is not a Local Agent link; not overwriting it")
-        link.unlink()
-    written: list[str] = []
-    target.mkdir(parents=True)
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise InstallError(f"{target} is a symlink; not following it")
+    if target.exists() and not replace:
+        raise InstallError(f"{target} already exists; uninstall it or pass --replace")
+    if (link.exists() or link.is_symlink()) and not _ours(link, prefix):
+        raise InstallError(f"{link} exists and is not a Local Agent link; not overwriting it")
+    pid = os.getpid()
+    stage = prefix / f".{stem}.staging-{pid}"
+    old = prefix / f".{stem}.old-{pid}"
+    pending_link = bin_dir / f".{LINK_NAME}.new-{pid}"
+    swapped = False
     try:
-        with tarfile.open(archive, mode="r:gz") as tar:
-            for name in pa.EXPECTED_FILES:
-                handle = tar.extractfile(f"{stem}/{name}")
-                if handle is None:
-                    raise InstallError(f"cannot read {name} from the archive")
-                destination = target / name
-                destination.write_bytes(handle.read())
-                destination.chmod(0o755 if name == pa.BINARY_NAME else 0o644)
-                written.append(name)
-        link.symlink_to(target / pa.BINARY_NAME)
-        manifest = {"archive": archive.name, "files": sorted(written), "link": str(link)}
-        (target / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        _stage(archive, stem, stage, link)
+        if target.exists():
+            os.rename(target, old)
+        os.rename(stage, target)
+        swapped = True
+        pending_link.symlink_to(target / pa.BINARY_NAME)
+        os.replace(pending_link, link)
     except BaseException:
-        shutil.rmtree(target, ignore_errors=True)
-        if link.is_symlink():
-            link.unlink()
+        shutil.rmtree(stage, ignore_errors=True)
+        if pending_link.is_symlink():
+            pending_link.unlink()
+        if swapped:
+            shutil.rmtree(target, ignore_errors=True)
+        if old.exists():
+            os.rename(old, target)
         raise
+    shutil.rmtree(old, ignore_errors=True)
     return {"installed": str(target), "binary": str(target / pa.BINARY_NAME), "link": str(link)}
 
 
@@ -97,7 +143,15 @@ def uninstall(
         if config_dir is None:
             raise InstallError("--purge-config needs an explicit --config-dir")
         config = check_dir(config_dir, "--config-dir")
+        if config_dir.is_symlink():
+            raise InstallError(f"--config-dir {config_dir} is a symlink; not following it")
+        if not (config / CONFIG_MARKER).is_file():
+            raise InstallError(f"--config-dir {config} has no {CONFIG_MARKER}; not a Local Agent config directory")
+        if config in (prefix, bin_dir) or prefix.is_relative_to(config) or bin_dir.is_relative_to(config):
+            raise InstallError("--config-dir must not contain the install prefix or bin directory")
     target = prefix / name
+    if target.is_symlink():
+        raise InstallError(f"{target} is a symlink; not following it")
     manifest_path = target / MANIFEST_NAME
     if not manifest_path.is_file():
         raise InstallError(f"no install manifest at {manifest_path}; nothing was removed")
@@ -121,7 +175,7 @@ def uninstall(
         raise InstallError(f"{target} still holds files that are not part of the install: {error}") from error
     link = bin_dir / LINK_NAME
     link_removed = False
-    if link.is_symlink() and Path(os.readlink(link)).parent == target:
+    if link.is_symlink() and (link.parent / os.readlink(link)).resolve(strict=False).parent == target:
         link.unlink()
         link_removed = True
     config_removed = False
