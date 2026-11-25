@@ -29,9 +29,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ACTIVE = ["README.md", "docs/book/src/introduction.md", "docs/book/src/local-agent"]
 INHERITED_ROOT = "docs/book/src"
 BASELINE = "scripts/ci/stale_upstream_baseline.json"
-UPSTREAM = re.compile(r"zeroclaw-labs|docs\.zeroclaw\.com|zeroclaw\.dev", re.IGNORECASE)
+UPSTREAM = re.compile(r"zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b", re.IGNORECASE)
 ATTRIBUTION_URL = re.compile(r"https://github\.com/zeroclaw-labs/zeroclaw(?![\w/.-])")
-COMMAND = re.compile(r"(?<![\w./~-])zeroclaw ([a-z][a-z0-9-]*)")
+# `zeroclaw <command>`, also as `./zeroclaw`, `target/release/zeroclaw` or with extra spaces.
+# A command after global flags (`zeroclaw --config-dir x bogus`) is a known limit.
+COMMAND = re.compile(r"(?<![\w.~-])(?:\.{0,2}/|[\w.-]+/)*zeroclaw[ \t]+([A-Za-z][\w-]*)")
 EXPECTED_REPO_URL = "https://github.com/horonomy/local-agent"
 SKIP_PARTS = {"target", "node_modules", ".git"}
 # Commands a page documents on purpose although the packaged binary lacks them. Each entry
@@ -141,7 +143,10 @@ def parse_commands(help_text: str) -> dict[str, str]:
 
 
 def cli_commands(binary: str) -> dict[str, str]:
-    result = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=30)
+    try:
+        result = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"could not run `{binary} --help`: {error}") from error
     commands = parse_commands(result.stdout)
     if not commands:
         raise SystemExit(f"could not read the command list from `{binary} --help`")
@@ -152,7 +157,7 @@ def code_segments(text: str) -> list[tuple[int, str]]:
     segments = []
     fenced = False
     for number, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("```"):
+        if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
         if fenced:
