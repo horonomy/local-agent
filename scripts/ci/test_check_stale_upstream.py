@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Deliberately stale fixtures for check_stale_upstream.py (HORO-2436)."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_stale_upstream as gate
+
+HELP = """The fastest, smallest AI assistant.
+
+Usage: zeroclaw [OPTIONS] <COMMAND>
+
+Commands:
+  quickstart    Create your first agent end-to-end
+  onboard       Deprecated. Use `zeroclaw quickstart`. Any flags error
+  agent         Start the AI agent loop
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+"""
+
+GOOD_TOML = (
+    'title = "Local Agent Docs"\n'
+    'git-repository-url = "https://github.com/horonomy/local-agent"\n'
+    'site-url = "/"\n'
+)
+
+
+def write(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        write(self.root, "docs/book/book.toml", GOOD_TOML)
+        write(self.root, "README.md", "Derived from [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw).\n")
+        write(self.root, "docs/book/src/introduction.md", "# Local Agent\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+
+class ActiveDocs(Fixture):
+    def test_attribution_link_to_the_upstream_repo_root_is_allowed(self) -> None:
+        self.assertEqual(gate.active_findings(self.root), [])
+
+    def test_upstream_docs_url_in_an_active_page_is_caught(self) -> None:
+        write(self.root, "docs/book/src/local-agent/install.md", "See https://docs.zeroclaw.com/install\n")
+        findings = gate.active_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("install.md:1", findings[0])
+
+    def test_upstream_release_download_link_is_not_an_attribution_link(self) -> None:
+        write(self.root, "README.md", "curl https://github.com/zeroclaw-labs/zeroclaw/releases/latest\n")
+        self.assertEqual(len(gate.active_findings(self.root)), 1)
+
+
+class BookConfig(Fixture):
+    def test_good_config_passes(self) -> None:
+        self.assertEqual(gate.book_toml_findings(self.root), [])
+
+    def test_wrong_docs_repo_url_is_caught(self) -> None:
+        write(self.root, "docs/book/book.toml", GOOD_TOML.replace("horonomy/local-agent", "zeroclaw-labs/zeroclaw"))
+        findings = gate.book_toml_findings(self.root)
+        self.assertTrue(any("names upstream" in f for f in findings))
+        self.assertTrue(any("must be" in f for f in findings))
+
+    def test_upstream_title_is_caught(self) -> None:
+        write(self.root, "docs/book/book.toml", GOOD_TOML.replace("Local Agent Docs", "ZeroClaw Docs"))
+        self.assertTrue(any("title names upstream" in f for f in gate.book_toml_findings(self.root)))
+
+    def test_missing_config_is_caught(self) -> None:
+        (self.root / "docs/book/book.toml").unlink()
+        self.assertEqual(gate.book_toml_findings(self.root), ["docs/book/book.toml: missing"])
+
+
+class Cname(Fixture):
+    def test_no_cname_passes(self) -> None:
+        self.assertEqual(gate.cname_findings(self.root), [])
+
+    def test_upstream_cname_is_caught(self) -> None:
+        write(self.root, "docs/book/CNAME", "docs.zeroclaw.com\n")
+        self.assertEqual(len(gate.cname_findings(self.root)), 1)
+
+    def test_local_agent_cname_passes(self) -> None:
+        write(self.root, "docs/book/CNAME", "docs.example-local-agent.test\n")
+        self.assertEqual(gate.cname_findings(self.root), [])
+
+
+class Ratchet(Fixture):
+    def test_inherited_references_can_go_down_but_not_up(self) -> None:
+        self.assertEqual(gate.ratchet_findings({"a.md": 2}, {"a.md": 3}), [])
+        self.assertEqual(gate.ratchet_findings({"a.md": 3}, {"a.md": 3}), [])
+        self.assertEqual(len(gate.ratchet_findings({"a.md": 4}, {"a.md": 3})), 1)
+
+    def test_a_new_file_with_upstream_references_is_caught(self) -> None:
+        self.assertEqual(len(gate.ratchet_findings({"new.md": 1}, {})), 1)
+
+    def test_counts_cover_only_inherited_pages(self) -> None:
+        write(self.root, "docs/book/src/foundations/f.md", "zeroclaw-labs\nzeroclaw-labs\n")
+        write(self.root, "docs/book/src/local-agent/a.md", "docs.zeroclaw.com\n")
+        self.assertEqual(gate.inherited_counts(self.root), {"docs/book/src/foundations/f.md": 2})
+
+    def test_end_to_end_a_new_reference_fails_the_run(self) -> None:
+        write(self.root, "docs/book/src/foundations/f.md", "zeroclaw-labs\n")
+        write(self.root, gate.BASELINE, json.dumps({"docs/book/src/foundations/f.md": 1}))
+        self.assertEqual(gate.run(self.root, None), [])
+        write(self.root, "docs/book/src/foundations/f.md", "zeroclaw-labs\nzeroclaw-labs\n")
+        self.assertEqual(len(gate.run(self.root, None)), 1)
+
+
+class Commands(Fixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.commands = gate.parse_commands(HELP)
+
+    def test_command_list_is_parsed_from_help(self) -> None:
+        self.assertEqual(set(self.commands), {"quickstart", "onboard", "agent", "help"})
+
+    def test_unknown_command_in_a_code_block_is_caught(self) -> None:
+        write(self.root, "docs/book/src/local-agent/g.md", "```sh\nzeroclaw frobnicate --now\n```\n")
+        findings = gate.command_findings(self.root, self.commands)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("frobnicate", findings[0])
+
+    def test_deprecated_command_is_caught(self) -> None:
+        write(self.root, "docs/book/src/local-agent/g.md", "Run `zeroclaw onboard` first.\n")
+        self.assertIn("deprecated", gate.command_findings(self.root, self.commands)[0])
+
+    def test_real_commands_and_config_paths_pass(self) -> None:
+        write(self.root, "docs/book/src/local-agent/g.md", "```sh\nzeroclaw agent\n```\nConfig in `~/.zeroclaw/config.toml`.\n")
+        self.assertEqual(gate.command_findings(self.root, self.commands), [])
+
+    def test_prose_outside_code_is_ignored(self) -> None:
+        write(self.root, "docs/book/src/local-agent/g.md", "zeroclaw frobnicate is mentioned in prose only.\n")
+        self.assertEqual(gate.command_findings(self.root, self.commands), [])
+
+    def test_a_documented_opt_in_command_is_a_controlled_false_positive(self) -> None:
+        write(self.root, "docs/book/src/local-agent/wasm-plugins.md", "`zeroclaw plugin list` exists only in an opt-in build.\n")
+        self.assertEqual(gate.command_findings(self.root, self.commands), [])
+        write(self.root, "docs/book/src/local-agent/other.md", "`zeroclaw plugin list`\n")
+        self.assertEqual(len(gate.command_findings(self.root, self.commands)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
