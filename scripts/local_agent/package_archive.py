@@ -23,15 +23,19 @@ import hashlib
 import io
 import json
 import platform
+import re
 import stat
 import sys
 import tarfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENCE_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "UPSTREAM.md")
 BINARY_NAME = "zeroclaw"
 EXPECTED_FILES = tuple(sorted((*LICENCE_FILES, BINARY_NAME)))
+NAME_PART = re.compile(r"[A-Za-z0-9._-]+")
+CHECKSUM_LINE = re.compile(r"([0-9a-fA-F]{64})  ([^\s/\\]+)")
 
 
 class ArchiveError(Exception):
@@ -70,6 +74,9 @@ def _info(name: str, size: int, mode: int, directory: bool = False) -> tarfile.T
 
 
 def build(binary: Path, version: str, target: str, out_dir: Path, root: Path = ROOT) -> dict[str, str]:
+    for label, value in (("version", version), ("target", target)):
+        if NAME_PART.fullmatch(value) is None:
+            raise ArchiveError(f"invalid {label}: {value!r} (letters, digits, dot, dash and underscore only)")
     if not binary.is_file():
         raise ArchiveError(f"binary not found: {binary}")
     sources = {name: root / name for name in LICENCE_FILES}
@@ -104,21 +111,53 @@ def verify(archive: Path, checksums: Path | None = None) -> dict[str, object]:
     sums = checksums or archive.parent / "SHA256SUMS"
     if not sums.is_file():
         raise ArchiveError(f"checksum file not found: {sums}")
-    recorded = dict(reversed(line.split(None, 1)) for line in sums.read_text(encoding="utf-8").splitlines() if line.strip())
-    if recorded.get(archive.name, "").strip() != digest:
+    if read_checksums(sums).get(archive.name) != digest:
         raise ArchiveError(f"SHA256SUMS does not match {archive.name}")
+    try:
+        binary_sha, entries = inspect(archive, stem)
+    except (EOFError, zlib.error, UnicodeDecodeError, tarfile.TarError) as error:
+        raise ArchiveError(f"unreadable archive: {error}") from error
+    return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha, "entries": entries}
+
+
+def read_checksums(path: Path) -> dict[str, str]:
+    """Parse `<sha256>  <file>` lines strictly; any other line, or a repeated name, is an error."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ArchiveError(f"{path.name} is not UTF-8 text") from error
+    recorded: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = CHECKSUM_LINE.fullmatch(line)
+        if match is None:
+            raise ArchiveError(f"{path.name}:{number}: not a `<sha256>  <file>` line")
+        name = match.group(2)
+        if name in recorded:
+            raise ArchiveError(f"{path.name}:{number}: {name} is listed twice")
+        recorded[name] = match.group(1).lower()
+    return recorded
+
+
+def inspect(archive: Path, stem: str) -> tuple[str, int]:
+    """Check the layout and the binary without extracting anything to disk."""
     members: dict[str, tarfile.TarInfo] = {}
     with tarfile.open(archive, mode="r:gz") as tar:
         for member in tar.getmembers():
             if member.name in members:
                 raise ArchiveError(f"duplicate entry: {member.name}")
+            stray = sorted(set(member.pax_headers) - {"path"})
+            if stray:
+                raise ArchiveError(f"unexpected extended header on {member.name}: {stray}")
             members[member.name] = member
         expected = {stem: "dir", **{f"{stem}/{name}": "file" for name in EXPECTED_FILES}}
         actual = {name.rstrip("/"): ("dir" if m.isdir() else "file" if m.isreg() else "other") for name, m in members.items()}
         if actual != expected:
             extra = sorted(set(actual) - set(expected))
             absent = sorted(set(expected) - set(actual))
-            raise ArchiveError(f"layout mismatch: unexpected {extra}, missing {absent}")
+            wrong = sorted(n for n in expected if n in actual and actual[n] != expected[n])
+            raise ArchiveError(f"layout mismatch: unexpected {extra}, missing {absent}, wrong type {wrong}")
         binary = members[f"{stem}/{BINARY_NAME}"]
         if not binary.mode & stat.S_IXUSR:
             raise ArchiveError("the binary is not executable")
@@ -127,8 +166,10 @@ def verify(archive: Path, checksums: Path | None = None) -> dict[str, object]:
         handle = tar.extractfile(binary)
         if handle is None:
             raise ArchiveError("the binary cannot be read")
-        binary_sha = hashlib.sha256(handle.read()).hexdigest()
-    return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha, "entries": len(actual)}
+        digest = hashlib.sha256()
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest(), len(actual)
 
 
 def main() -> int:
