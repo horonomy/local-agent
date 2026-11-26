@@ -35,9 +35,15 @@ def main():
         tags = [r["tagName"] for r in json.loads(out)]
     tag = newest_tag(tags)
     spaced = tag.replace("-", " ")
-    bad = [f for f in FILES if tag not in (t := Path(f).read_text()) and spaced not in t]
-    for f in bad:
-        print(f"{f}: does not name the newest release {tag}", file=sys.stderr)
+    bad = []
+    for f in FILES:
+        t = Path(f).read_text()
+        if tag not in t and spaced not in t:
+            print(f"{f}: does not name the newest release {tag}", file=sys.stderr)
+            bad.append(f)
+        elif re.search(re.escape(spaced) + r" is in development", t):
+            print(f"{f}: says {spaced} is in development, but it is published", file=sys.stderr)
+            bad.append(f)
     sys.exit(1 if bad else 0)
 
 
