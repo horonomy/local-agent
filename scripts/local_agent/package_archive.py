@@ -104,20 +104,24 @@ def build(binary: Path, version: str, target: str, out_dir: Path, root: Path = R
 def verify(archive: Path, checksums: Path | None = None) -> dict[str, object]:
     if not archive.is_file():
         raise ArchiveError(f"archive not found: {archive}")
-    stem = archive.name.removesuffix(".tar.gz")
-    if not stem.startswith("local-agent-minimal-") or archive.name == stem:
-        raise ArchiveError(f"unexpected archive name: {archive.name}")
-    digest = sha256_file(archive)
-    sums = checksums or archive.parent / "SHA256SUMS"
-    if not sums.is_file():
-        raise ArchiveError(f"checksum file not found: {sums}")
-    if read_checksums(sums).get(archive.name) != digest:
-        raise ArchiveError(f"SHA256SUMS does not match {archive.name}")
+    return verify_bytes(archive.read_bytes(), archive.name, checksums or archive.parent / "SHA256SUMS")
+
+
+def verify_bytes(data: bytes, name: str, checksums: Path) -> dict[str, object]:
+    """Verify archive bytes already in memory, so a caller can install exactly what was checked."""
+    stem = name.removesuffix(".tar.gz")
+    if not stem.startswith("local-agent-minimal-") or name == stem:
+        raise ArchiveError(f"unexpected archive name: {name}")
+    digest = hashlib.sha256(data).hexdigest()
+    if not checksums.is_file():
+        raise ArchiveError(f"checksum file not found: {checksums}")
+    if read_checksums(checksums).get(name) != digest:
+        raise ArchiveError(f"SHA256SUMS does not match {name}")
     try:
-        binary_sha, entries = inspect(archive, stem)
+        binary_sha, entries = inspect(io.BytesIO(data), stem)
     except (EOFError, zlib.error, UnicodeDecodeError, tarfile.TarError) as error:
         raise ArchiveError(f"unreadable archive: {error}") from error
-    return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha, "entries": entries}
+    return {"archive": name, "sha256": digest, "binary_sha256": binary_sha, "entries": entries}
 
 
 def read_checksums(path: Path) -> dict[str, str]:
@@ -140,10 +144,10 @@ def read_checksums(path: Path) -> dict[str, str]:
     return recorded
 
 
-def inspect(archive: Path, stem: str) -> tuple[str, int]:
+def inspect(archive: io.BytesIO, stem: str) -> tuple[str, int]:
     """Check the layout and the binary without extracting anything to disk."""
     members: dict[str, tarfile.TarInfo] = {}
-    with tarfile.open(archive, mode="r:gz") as tar:
+    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
         for member in tar.getmembers():
             if member.name in members:
                 raise ArchiveError(f"duplicate entry: {member.name}")

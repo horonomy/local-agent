@@ -20,7 +20,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import io
 import json
 import os
@@ -125,15 +124,12 @@ def _stage(data: bytes, stem: str, name_of_archive: str, stage: Path, link: Path
 
 
 def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -> dict[str, object]:
-    # Stage from the very bytes that were verified: read once, verify by path, and require the
-    # file to be unchanged afterwards, so a swapped archive cannot be installed unverified.
+    # Verify and stage the same in-memory bytes, so a swapped file cannot be installed unverified.
     data = archive.read_bytes()
     try:
-        pa.verify(archive)
+        pa.verify_bytes(data, archive.name, archive.parent / "SHA256SUMS")
     except pa.ArchiveError as error:
         raise InstallError(f"archive is not valid: {error}") from error
-    if pa.sha256_file(archive) != hashlib.sha256(data).hexdigest():
-        raise InstallError(f"{archive} changed while it was being verified; nothing was installed")
     prefix, bin_dir = check_dir(prefix, "--prefix"), check_dir(bin_dir, "--bin-dir")
     stem = archive.name.removesuffix(".tar.gz")
     target = prefix / stem
