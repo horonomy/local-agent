@@ -2033,6 +2033,12 @@ jobs:
         run: python3 scripts/ci/check_internal_docs_links.py
       - name: Docs link checker unit tests
         run: python3 scripts/ci/check_internal_docs_links_test.py
+      # Fails when README/mdBook status text does not name the newest published
+      # MVP-x.y release; lists releases through the API, so it needs the token.
+      - name: Release status text names the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/check_release_status.py
 
   # Guards Zerocode's RPC-only dependency boundary established in PR #7850; see the bespoke gate registry in README.md.
   zerocode-rpc-boundary:
