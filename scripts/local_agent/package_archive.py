@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Build and verify the Local Agent release archive (HORO-2411).
+
+`build` packs a binary and the licence files into
+`local-agent-minimal-<version>-<target>.tar.gz` plus a `SHA256SUMS` file. The archive is
+deterministic: entries are sorted, owner and time fields are fixed, and the gzip header
+carries no time, so the same inputs always give the same bytes. `verify` re-reads an
+archive and fails unless it has exactly the expected layout, an executable binary and a
+matching checksum file.
+
+Local only: nothing is uploaded, and the binary is never executed.
+
+Usage:
+  package_archive.py build --binary PATH --version MVP-6.0 [--target T] [--out-dir DIR]
+  package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import platform
+import re
+import stat
+import sys
+import tarfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LICENCE_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "UPSTREAM.md")
+BINARY_NAME = "zeroclaw"
+EXPECTED_FILES = tuple(sorted((*LICENCE_FILES, BINARY_NAME)))
+NAME_PART = re.compile(r"[A-Za-z0-9._-]+")
+CHECKSUM_LINE = re.compile(r"([0-9a-fA-F]{64})  ([^\s/\\]+)")
+
+
+class ArchiveError(Exception):
+    pass
+
+
+def default_target() -> str:
+    machine = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+        platform.machine().lower(), platform.machine().lower()
+    )
+    system = {"Darwin": "apple-darwin", "Linux": "unknown-linux-gnu"}.get(platform.system(), platform.system().lower())
+    return f"{machine}-{system}"
+
+
+def archive_stem(version: str, target: str) -> str:
+    return f"local-agent-minimal-{version}-{target}"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _info(name: str, size: int, mode: int, directory: bool = False) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.size = 0 if directory else size
+    info.mode = mode
+    info.type = tarfile.DIRTYPE if directory else tarfile.REGTYPE
+    info.mtime = 0
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
+def build(binary: Path, version: str, target: str, out_dir: Path, root: Path = ROOT) -> dict[str, str]:
+    for label, value in (("version", version), ("target", target)):
+        if NAME_PART.fullmatch(value) is None:
+            raise ArchiveError(f"invalid {label}: {value!r} (letters, digits, dot, dash and underscore only)")
+    if not binary.is_file():
+        raise ArchiveError(f"binary not found: {binary}")
+    sources = {name: root / name for name in LICENCE_FILES}
+    missing = [name for name, path in sources.items() if not path.is_file()]
+    if missing:
+        raise ArchiveError(f"missing licence files: {', '.join(missing)}")
+    sources[BINARY_NAME] = binary
+    stem = archive_stem(version, target)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / f"{stem}.tar.gz"
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        tar.addfile(_info(f"{stem}/", 0, 0o755, directory=True))
+        for name in EXPECTED_FILES:
+            data = sources[name].read_bytes()
+            mode = 0o755 if name == BINARY_NAME else 0o644
+            tar.addfile(_info(f"{stem}/{name}", len(data), mode), io.BytesIO(data))
+    with archive.open("wb") as handle, gzip.GzipFile(filename="", mode="wb", fileobj=handle, mtime=0) as gz:
+        gz.write(raw.getvalue())
+    digest = sha256_file(archive)
+    (out_dir / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    return {"archive": str(archive), "sha256": digest, "binary_sha256": sha256_file(binary)}
+
+
+def verify(archive: Path, checksums: Path | None = None) -> dict[str, object]:
+    if not archive.is_file():
+        raise ArchiveError(f"archive not found: {archive}")
+    stem = archive.name.removesuffix(".tar.gz")
+    if not stem.startswith("local-agent-minimal-") or archive.name == stem:
+        raise ArchiveError(f"unexpected archive name: {archive.name}")
+    digest = sha256_file(archive)
+    sums = checksums or archive.parent / "SHA256SUMS"
+    if not sums.is_file():
+        raise ArchiveError(f"checksum file not found: {sums}")
+    if read_checksums(sums).get(archive.name) != digest:
+        raise ArchiveError(f"SHA256SUMS does not match {archive.name}")
+    try:
+        binary_sha, entries = inspect(archive, stem)
+    except (EOFError, zlib.error, UnicodeDecodeError, tarfile.TarError) as error:
+        raise ArchiveError(f"unreadable archive: {error}") from error
+    return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha, "entries": entries}
+
+
+def read_checksums(path: Path) -> dict[str, str]:
+    """Parse `<sha256>  <file>` lines strictly; any other line, or a repeated name, is an error."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ArchiveError(f"{path.name} is not UTF-8 text") from error
+    recorded: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = CHECKSUM_LINE.fullmatch(line)
+        if match is None:
+            raise ArchiveError(f"{path.name}:{number}: not a `<sha256>  <file>` line")
+        name = match.group(2)
+        if name in recorded:
+            raise ArchiveError(f"{path.name}:{number}: {name} is listed twice")
+        recorded[name] = match.group(1).lower()
+    return recorded
+
+
+def inspect(archive: Path, stem: str) -> tuple[str, int]:
+    """Check the layout and the binary without extracting anything to disk."""
+    members: dict[str, tarfile.TarInfo] = {}
+    with tarfile.open(archive, mode="r:gz") as tar:
+        for member in tar.getmembers():
+            if member.name in members:
+                raise ArchiveError(f"duplicate entry: {member.name}")
+            stray = sorted(set(member.pax_headers) - {"path"})
+            if stray:
+                raise ArchiveError(f"unexpected extended header on {member.name}: {stray}")
+            members[member.name] = member
+        expected = {stem: "dir", **{f"{stem}/{name}": "file" for name in EXPECTED_FILES}}
+        actual = {name.rstrip("/"): ("dir" if m.isdir() else "file" if m.isreg() else "other") for name, m in members.items()}
+        if actual != expected:
+            extra = sorted(set(actual) - set(expected))
+            absent = sorted(set(expected) - set(actual))
+            wrong = sorted(n for n in expected if n in actual and actual[n] != expected[n])
+            raise ArchiveError(f"layout mismatch: unexpected {extra}, missing {absent}, wrong type {wrong}")
+        binary = members[f"{stem}/{BINARY_NAME}"]
+        if not binary.mode & stat.S_IXUSR:
+            raise ArchiveError("the binary is not executable")
+        if binary.size == 0:
+            raise ArchiveError("the binary is empty")
+        handle = tar.extractfile(binary)
+        if handle is None:
+            raise ArchiveError("the binary cannot be read")
+        digest = hashlib.sha256()
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest(), len(actual)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    build_cmd = sub.add_parser("build")
+    build_cmd.add_argument("--binary", type=Path, required=True)
+    build_cmd.add_argument("--version", required=True, help="for example MVP-6.0")
+    build_cmd.add_argument("--target", default=default_target())
+    build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
+    verify_cmd = sub.add_parser("verify")
+    verify_cmd.add_argument("archive", type=Path)
+    verify_cmd.add_argument("--checksums", type=Path)
+    args = parser.parse_args()
+    try:
+        result = (
+            build(args.binary, args.version, args.target, args.out_dir)
+            if args.command == "build"
+            else verify(args.archive, args.checksums)
+        )
+    except (ArchiveError, tarfile.TarError, OSError) as error:
+        print(f"package_archive: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
