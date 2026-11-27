@@ -149,6 +149,20 @@ class InstallAndUninstall(Base):
             self.install(replace=True)
         self.assertTrue((self.prefix / STEM / "user-notes.txt").is_file())
 
+    def test_a_directory_named_like_an_installed_file_is_refused_before_any_removal(self) -> None:
+        self.install()
+        target = self.prefix / STEM
+        (target / pa.BINARY_NAME).unlink()
+        (target / pa.BINARY_NAME).mkdir()
+        (target / pa.BINARY_NAME / "user.txt").write_text("mine\n", encoding="utf-8")
+        before = tree(self.home)
+        with self.assertRaisesRegex(ia.InstallError, "not part of the install"):
+            self.uninstall()
+        self.assertEqual(tree(self.home), before)
+        with self.assertRaisesRegex(ia.InstallError, "not part of the install"):
+            self.install(replace=True)
+        self.assertTrue((target / pa.BINARY_NAME / "user.txt").is_file())
+
     def test_an_archive_changed_after_verification_is_not_installed(self) -> None:
         real_verify = pa.verify
 
