@@ -93,7 +93,13 @@ def _owned_files(target: Path) -> list[str]:
     unknown = sorted(set(files) - set(pa.EXPECTED_FILES))
     if unknown:
         raise InstallError(f"manifest lists files this installer never writes: {unknown}")
-    extra = sorted(entry.name for entry in target.iterdir() if entry.name not in {*files, MANIFEST_NAME})
+    # Names alone are not enough: a directory called like an installed file would survive the
+    # unlink pass and leave a half-removed install, so every entry must be a file or a link.
+    extra = sorted(
+        entry.name
+        for entry in target.iterdir()
+        if entry.name not in {*files, MANIFEST_NAME} or not (entry.is_file() or entry.is_symlink())
+    )
     if extra:
         raise InstallError(f"{target} still holds files that are not part of the install: {extra}; nothing was removed")
     return files
@@ -150,8 +156,8 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
         _stage(data, stem, archive.name, stage, link)
         if target.exists():
             os.rename(target, old)
+        swapped = True  # set first: a failure between the rename and the flag must still roll back
         os.rename(stage, target)
-        swapped = True
         pending_link.symlink_to(target / pa.BINARY_NAME)
         os.replace(pending_link, link)
     except BaseException:
