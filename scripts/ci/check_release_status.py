@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when status text does not name the newest published MVP-x.y pre-release.
 
-Manual docs check (not wired into CI). Usage:
+Runs in the Docs Style job of .github/workflows/ci.yml. Usage:
   scripts/ci/check_release_status.py [--tags MVP-1.0,MVP-4.0]
 Without --tags the tags come from `gh release list`.
 """
