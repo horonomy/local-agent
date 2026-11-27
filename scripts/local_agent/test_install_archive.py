@@ -126,6 +126,42 @@ class InstallAndUninstall(Base):
             self.uninstall()
         self.assertTrue((self.prefix / STEM / "user-notes.txt").is_file())
 
+    def test_a_refused_uninstall_leaves_the_whole_install_intact(self) -> None:
+        self.install()
+        (self.prefix / STEM / "user-notes.txt").write_text("mine\n", encoding="utf-8")
+        before = tree(self.home)
+        with self.assertRaises(ia.InstallError):
+            self.uninstall()
+        self.assertEqual(tree(self.home), before, "a refused uninstall must not remove anything")
+        self.assertTrue((self.bin_dir / ia.LINK_NAME).exists(), "the link must still resolve")
+
+    def test_replace_refuses_a_directory_without_a_manifest(self) -> None:
+        (self.prefix / STEM).mkdir(parents=True)
+        (self.prefix / STEM / "precious.txt").write_text("data\n", encoding="utf-8")
+        with self.assertRaisesRegex(ia.InstallError, "no install manifest"):
+            self.install(replace=True)
+        self.assertTrue((self.prefix / STEM / "precious.txt").is_file())
+
+    def test_replace_refuses_an_install_that_holds_user_files(self) -> None:
+        self.install()
+        (self.prefix / STEM / "user-notes.txt").write_text("mine\n", encoding="utf-8")
+        with self.assertRaisesRegex(ia.InstallError, "not part of the install"):
+            self.install(replace=True)
+        self.assertTrue((self.prefix / STEM / "user-notes.txt").is_file())
+
+    def test_an_archive_changed_after_verification_is_not_installed(self) -> None:
+        real_verify = pa.verify
+
+        def verify_then_swap(archive: Path, *args: object, **kwargs: object) -> dict[str, object]:
+            result = real_verify(archive, *args, **kwargs)  # type: ignore[arg-type]
+            archive.write_bytes(archive.read_bytes() + b"tampered")
+            return result
+
+        with mock.patch.object(pa, "verify", verify_then_swap):
+            with self.assertRaisesRegex(ia.InstallError, "changed while it was being verified"):
+                self.install()
+        self.assertFalse((self.prefix / STEM).exists())
+
 
 class Safety(Base):
     def test_an_invalid_archive_installs_nothing(self) -> None:
