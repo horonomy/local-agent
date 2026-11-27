@@ -20,6 +20,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -74,27 +76,58 @@ def _ours(link: Path, prefix: Path) -> bool:
     return destination.name == pa.BINARY_NAME and destination.parent.parent == prefix and destination.parent.name.startswith("local-agent-minimal-")
 
 
-def _stage(archive: Path, stem: str, stage: Path, link: Path) -> None:
+def _owned_files(target: Path) -> list[str]:
+    """The files our manifest lists for an install directory, or an error if it holds anything else.
+
+    Uninstall and `--replace` both delete the directory, so both require that it is exactly what
+    this installer wrote: a readable manifest, only known file names, and no extra entries.
+    """
+    manifest_path = target / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise InstallError(f"no install manifest at {manifest_path}; nothing was removed")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        files = [str(item) for item in manifest["files"]]
+    except (ValueError, KeyError, TypeError) as error:
+        raise InstallError(f"unreadable manifest {manifest_path}: {error}") from error
+    unknown = sorted(set(files) - set(pa.EXPECTED_FILES))
+    if unknown:
+        raise InstallError(f"manifest lists files this installer never writes: {unknown}")
+    extra = sorted(entry.name for entry in target.iterdir() if entry.name not in {*files, MANIFEST_NAME})
+    if extra:
+        raise InstallError(f"{target} still holds files that are not part of the install: {extra}; nothing was removed")
+    return files
+
+
+def _stage(data: bytes, stem: str, name_of_archive: str, stage: Path, link: Path) -> None:
     stage.mkdir(parents=True)
     written: list[str] = []
-    with tarfile.open(archive, mode="r:gz") as tar:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         for name in pa.EXPECTED_FILES:
-            handle = tar.extractfile(f"{stem}/{name}")
+            try:
+                handle = tar.extractfile(f"{stem}/{name}")
+            except KeyError as error:
+                raise InstallError(f"{name} is missing from the archive") from error
             if handle is None:
                 raise InstallError(f"cannot read {name} from the archive")
             destination = stage / name
             destination.write_bytes(handle.read())
             destination.chmod(0o755 if name == pa.BINARY_NAME else 0o644)
             written.append(name)
-    manifest = {"archive": archive.name, "files": sorted(written), "link": str(link)}
+    manifest = {"archive": name_of_archive, "files": sorted(written), "link": str(link)}
     (stage / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -> dict[str, object]:
+    # Stage from the very bytes that were verified: read once, verify by path, and require the
+    # file to be unchanged afterwards, so a swapped archive cannot be installed unverified.
+    data = archive.read_bytes()
     try:
         pa.verify(archive)
     except pa.ArchiveError as error:
         raise InstallError(f"archive is not valid: {error}") from error
+    if pa.sha256_file(archive) != hashlib.sha256(data).hexdigest():
+        raise InstallError(f"{archive} changed while it was being verified; nothing was installed")
     prefix, bin_dir = check_dir(prefix, "--prefix"), check_dir(bin_dir, "--bin-dir")
     stem = archive.name.removesuffix(".tar.gz")
     target = prefix / stem
@@ -103,6 +136,8 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
         raise InstallError(f"{target} is a symlink; not following it")
     if target.exists() and not replace:
         raise InstallError(f"{target} already exists; uninstall it or pass --replace")
+    if target.exists():
+        _owned_files(target)  # --replace only ever replaces a directory this installer wrote
     if (link.exists() or link.is_symlink()) and not _ours(link, prefix):
         raise InstallError(f"{link} exists and is not a Local Agent link; not overwriting it")
     pid = os.getpid()
@@ -112,7 +147,7 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
     swapped = False
     try:
         bin_dir.mkdir(parents=True, exist_ok=True)
-        _stage(archive, stem, stage, link)
+        _stage(data, stem, archive.name, stage, link)
         if target.exists():
             os.rename(target, old)
         os.rename(stage, target)
@@ -152,17 +187,7 @@ def uninstall(
     target = prefix / name
     if target.is_symlink():
         raise InstallError(f"{target} is a symlink; not following it")
-    manifest_path = target / MANIFEST_NAME
-    if not manifest_path.is_file():
-        raise InstallError(f"no install manifest at {manifest_path}; nothing was removed")
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        files = [str(item) for item in manifest["files"]]
-    except (ValueError, KeyError, TypeError) as error:
-        raise InstallError(f"unreadable manifest {manifest_path}: {error}") from error
-    unknown = sorted(set(files) - set(pa.EXPECTED_FILES))
-    if unknown:
-        raise InstallError(f"manifest lists files this installer never writes: {unknown}")
+    files = _owned_files(target)  # refuses before anything is deleted
     removed: list[str] = []
     for item in [*files, MANIFEST_NAME]:
         path = target / item
