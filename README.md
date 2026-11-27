@@ -62,9 +62,9 @@ code-signed.
 
 ## Status
 
-> **MVP 4.0 is released as a pre-release; MVP 5.0 is in development and is not released.**
-> The `MVP-4.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
-> checksums (`MVP-1.0` to `MVP-3.0` remain available).
+> **MVP 5.0 is the latest release, published as an unsigned pre-release.**
+> The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
+> checksums (`MVP-1.0` to `MVP-4.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
 > package-manager distribution. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
@@ -80,9 +80,10 @@ code-signed.
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> MVP 4.0 added opt-in browser, desktop-control and capture tools. Their config switches
-> default to off, they need a grant in the agent's risk profile, and they are not part of the
-> `local-agent-minimal` source profile. What they do, their limits and
+> MVP 4.0 added opt-in browser, desktop-control and capture tools. They are compiled into the
+> MVP-4.0 artifact (built with `local-agent-minimal,local-browser,local-desktop`), but their
+> config switches default to off and they need a grant in the agent's risk profile; they are
+> not part of the `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
@@ -141,7 +142,7 @@ design. The exact list and behavior is in the
 ## Supported platforms, providers and build
 
 - **Build:** from source with Rust 1.96.0 or newer (edition 2024), or the
-  MVP-4.0 pre-release tarball (macOS aarch64).
+  MVP-5.0 pre-release tarball (macOS aarch64).
 - **OS:** exercised on macOS (`aarch64-apple-darwin`) only. The golden-journey
   runner is POSIX-only and the egress probe uses macOS `sandbox-exec`. Linux and
   Windows are **not verified** for this profile.
