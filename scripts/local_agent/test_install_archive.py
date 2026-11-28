@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import os
 import stat
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -163,18 +165,22 @@ class InstallAndUninstall(Base):
             self.install(replace=True)
         self.assertTrue((target / pa.BINARY_NAME / "user.txt").is_file())
 
-    def test_an_archive_changed_after_verification_is_not_installed(self) -> None:
-        real_verify = pa.verify
+    def test_the_installed_bytes_are_the_verified_bytes_even_if_the_file_is_swapped(self) -> None:
+        real_verify_bytes = pa.verify_bytes
+        verified = self.archive.read_bytes()
 
-        def verify_then_swap(archive: Path, *args: object, **kwargs: object) -> dict[str, object]:
-            result = real_verify(archive, *args, **kwargs)  # type: ignore[arg-type]
-            archive.write_bytes(archive.read_bytes() + b"tampered")
+        def verify_then_swap(data: bytes, *args: object, **kwargs: object) -> dict[str, object]:
+            result = real_verify_bytes(data, *args, **kwargs)  # type: ignore[arg-type]
+            self.archive.write_bytes(b"swapped after verification")
             return result
 
-        with mock.patch.object(pa, "verify", verify_then_swap):
-            with self.assertRaisesRegex(ia.InstallError, "changed while it was being verified"):
-                self.install()
-        self.assertFalse((self.prefix / STEM).exists())
+        with mock.patch.object(pa, "verify_bytes", verify_then_swap):
+            self.install()
+        installed = self.prefix / STEM / pa.BINARY_NAME
+        with tarfile.open(fileobj=io.BytesIO(verified), mode="r:gz") as tar:
+            handle = tar.extractfile(f"{STEM}/{pa.BINARY_NAME}")
+            assert handle is not None
+            self.assertEqual(installed.read_bytes(), handle.read())
 
 
 class Safety(Base):
