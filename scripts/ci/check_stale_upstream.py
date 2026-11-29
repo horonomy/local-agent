@@ -26,7 +26,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ACTIVE = ["README.md", "docs/book/src/introduction.md", "docs/book/src/local-agent"]
+ACTIVE = [
+    "README.md",
+    "docs/book/src/introduction.md",
+    "docs/book/src/local-agent",
+    "docs/book/src/setup/local-agent-minimal.md",
+]
 INHERITED_ROOT = "docs/book/src"
 BASELINE = "scripts/ci/stale_upstream_baseline.json"
 UPSTREAM = re.compile(r"zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b", re.IGNORECASE)
