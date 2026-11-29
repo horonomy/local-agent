@@ -18,7 +18,7 @@ STEM = pa.archive_stem(VERSION, TARGET)
 def make_root(directory: Path) -> Path:
     root = directory / "repo"
     root.mkdir()
-    for name in pa.LICENCE_FILES:
+    for name in (*pa.LICENCE_FILES, *pa.GENERATED_FILES):
         (root / name).write_text(f"{name} text\n", encoding="utf-8")
     return root
 
@@ -40,7 +40,7 @@ def forge(path: Path, entries: dict[str, tuple[bytes, int]], with_dir: bool = Tr
 
 
 def good_entries() -> dict[str, tuple[bytes, int]]:
-    entries = {name: (b"text", 0o644) for name in pa.LICENCE_FILES}
+    entries = {name: (b"text", 0o644) for name in (*pa.LICENCE_FILES, *pa.GENERATED_FILES)}
     entries[pa.BINARY_NAME] = (b"\x7fELF-fake", 0o755)
     return entries
 
@@ -110,7 +110,7 @@ class Verify(Base):
         return archive
 
     def test_a_correct_forged_archive_passes(self) -> None:
-        self.assertEqual(pa.verify(self.forged(good_entries()))["entries"], 6)
+        self.assertEqual(pa.verify(self.forged(good_entries()))["entries"], 1 + len(pa.EXPECTED_FILES))
 
     def test_an_appledouble_metadata_entry_is_rejected(self) -> None:
         entries = good_entries()
@@ -172,7 +172,7 @@ class Verify(Base):
     def test_an_uppercase_digest_is_accepted(self) -> None:
         archive = self.forged(good_entries())
         (archive.parent / "SHA256SUMS").write_text(f"{pa.sha256_file(archive).upper()}  {archive.name}\n", encoding="utf-8")
-        self.assertEqual(pa.verify(archive)["entries"], 6)
+        self.assertEqual(pa.verify(archive)["entries"], 1 + len(pa.EXPECTED_FILES))
 
     def test_a_truncated_archive_gives_a_clean_error(self) -> None:
         archive = self.forged(good_entries())

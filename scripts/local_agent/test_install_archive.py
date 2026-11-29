@@ -30,7 +30,7 @@ class Base(unittest.TestCase):
         self.dir = Path(self._tmp.name).resolve()
         repo = self.dir / "repo"
         repo.mkdir()
-        for name in pa.LICENCE_FILES:
+        for name in (*pa.LICENCE_FILES, *pa.GENERATED_FILES):
             (repo / name).write_text(f"{name}\n", encoding="utf-8")
         binary = self.dir / "built"
         binary.write_bytes(b"\x7fELF-fake")
