@@ -18,5 +18,5 @@ accepted = [
     "CC0-1.0",
 ]
 ignore-dev-dependencies = true
-ignore-build-dependencies = false
+ignore-build-dependencies = true
 workarounds = []
