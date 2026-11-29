@@ -62,7 +62,7 @@ code-signed.
 
 ## Status
 
-> **MVP 5.0 is released as a pre-release; MVP 6.0 is in development and is not released.**
+> **MVP 5.0 is the latest release, published as an unsigned pre-release.**
 > The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
 > checksums (`MVP-1.0` to `MVP-4.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
@@ -85,14 +85,6 @@ code-signed.
 > config switches default to off and they need a grant in the agent's risk profile; they are
 > not part of the `local-agent-minimal` source profile. What they do, their limits and
 > what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
->
-> MVP 5.0 hardened unattended work, on macOS and other unix systems only. A scheduled agent
-> job ends when a tool call is denied by policy instead of retrying; delegated background
-> work is stopped when the agent exits, is terminated or dies; and a resumed run keeps the
-> iteration budget it had left, including when two resumes race. Known limits: the cleanup
-> does not cover MCP server child processes, the durable budget does not cover interactive
-> or channel sessions, and a normal exit marks background tasks lost rather than cancelled.
-> Windows is not supported. The MVP-5.0 artifact is built with the same feature set as MVP-4.0.
 
 ## North star
 
