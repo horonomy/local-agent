@@ -97,14 +97,14 @@ The log is [digest-only](aasm-policy-ipc.md): tool, capability, decision and a h
 
 ## Install from an archive (MVP 6.0, in development)
 
-This applies to a locally built MVP 6.0 release-candidate archive, not to the published `MVP-5.0` tarball. The archive holds eight files: `zeroclaw`, `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, `UPSTREAM.md`, `SBOM.cdx.json` and `THIRD_PARTY_LICENSES.md` (the last two cover the `local-agent-minimal` profile only), next to a `SHA256SUMS` file. `scripts/local_agent/install_archive.py` verifies the archive and its checksum before it writes anything:
+This applies to a locally built MVP 6.0 release-candidate archive, not to the published `MVP-5.0` tarball. The archive holds seven files: `zeroclaw`, `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, `UPSTREAM.md`, `SBOM.cdx.json` and `THIRD_PARTY_LICENSES.md` (the last two cover the `local-agent-minimal` profile only), next to a `SHA256SUMS` file. `scripts/local_agent/install_archive.py` verifies the archive and its checksum before it writes anything:
 
 ```sh
 python3 -I scripts/local_agent/install_archive.py install ARCHIVE --prefix ~/local-agent --bin-dir ~/local-agent/bin
-python3 -I scripts/local_agent/install_archive.py uninstall --prefix ~/local-agent --bin-dir ~/local-agent/bin --name <installed directory name>
+python3 -I scripts/local_agent/install_archive.py uninstall --prefix ~/local-agent --bin-dir ~/local-agent/bin --name <archive name without .tar.gz>
 ```
 
-Install refuses shared system locations, never overwrites a file that is not its own link, and records what it wrote in `INSTALL_MANIFEST.json`; uninstall removes only what that manifest lists. Your configuration directory is kept unless you pass `--purge-config` with an explicit `--config-dir` that holds a `config.toml`. Nothing is uploaded and no root access is used.
+Install refuses shared system locations and an existing install directory (pass `--replace` to replace one this installer wrote), never overwrites a file that is not its own link, and records what it wrote in `INSTALL_MANIFEST.json`; uninstall removes only what that manifest lists. Your configuration directory is kept unless you pass `--purge-config` with an explicit `--config-dir` that holds a `config.toml`. Nothing is uploaded and no root access is used.
 
 ## Platform
 

@@ -2,7 +2,7 @@
 
 Local Agent is a local-first personal AI agent that runs from a single Rust binary on your own machine. It is an independent derivative of ZeroClaw and is not an official ZeroClaw distribution (see [Provenance and attribution](#provenance-and-attribution)).
 
-MVP 5.0 is the latest release, published as an unsigned pre-release. The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and checksums (`MVP-1.0` to `MVP-4.0` remain available). MVP 6.0 (a release candidate with an archive install and uninstall script, a software bill of materials and a third-party licence bundle) is in development and is not released; nothing about it is published. The published artifact has no installer, the product brand is undecided, and the executable and config directory still use upstream names (`zeroclaw`, `~/.zeroclaw`).
+MVP 5.0 is the latest release, published as an unsigned pre-release. The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and checksums (`MVP-1.0` to `MVP-4.0` remain available). MVP 6.0 (release-candidate work: an archive install and uninstall script, a software bill of materials and a third-party licence bundle) is in development and is not released; nothing about it is published. The published artifact has no installer, the product brand is undecided, and the executable and config directory still use upstream names (`zeroclaw`, `~/.zeroclaw`).
 
 ## North star
 
