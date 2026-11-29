@@ -66,7 +66,10 @@ code-signed.
 > The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
 > checksums (`MVP-1.0` to `MVP-4.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
-> package-manager distribution. The product brand is undecided; "Local Agent" is
+> package-manager distribution for it. MVP 6.0 is in development and is not
+> released; it adds a local archive install and uninstall script (see
+> [Getting Started](docs/book/src/local-agent/getting-started.md)), but nothing
+> about it is published. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
 > upstream names (`zeroclaw`, `~/.zeroclaw`). Only what is listed under
 > [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 added MCP
