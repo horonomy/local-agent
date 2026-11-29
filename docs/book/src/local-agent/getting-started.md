@@ -1,6 +1,6 @@
 # Getting Started
 
-Local Agent MVP 5.0 is published only as a pre-release tarball (macOS aarch64, not code-signed or notarized) with no installer. You can download it from the `MVP-5.0` GitHub release or build the `local-agent-minimal` profile from source and run the resulting `zeroclaw` executable (the executable and config directory still use upstream names).
+Local Agent MVP 5.0 is published only as a pre-release tarball (macOS aarch64, not code-signed or notarized) with no installer. MVP 6.0 is in development and is not released; it adds an archive install and uninstall script for local use, described under [Install from an archive](#install-from-an-archive-mvp-60-in-development). You can download it from the `MVP-5.0` GitHub release or build the `local-agent-minimal` profile from source and run the resulting `zeroclaw` executable (the executable and config directory still use upstream names).
 
 ## Build
 
@@ -33,7 +33,7 @@ Without `-m` the agent starts an interactive chat session; with `-m` it answers 
 
 ## Hand it a task and check the work
 
-This is the first result worth getting: give the agent a chore, leave, and read what it did. It uses a local [Ollama](https://ollama.com) model so nothing leaves your machine; any provider you configure works the same way, and a hosted provider receives everything the agent reads.
+This is the first result worth getting: give the agent a chore, leave, and read what it did. It uses a local [Ollama](https://ollama.com) model, so inference stays on your machine. That is local, not offline: model catalog lookups, update checks, sign-in flows and some tools can still reach the network (see [what is not covered](../setup/local-agent-minimal.md)). Any provider you configure works the same way, and a hosted provider receives everything the agent reads.
 
 Make a workspace folder with something to find:
 
@@ -93,7 +93,18 @@ The log is [digest-only](aasm-policy-ipc.md): tool, capability, decision and a h
 
 ## Check the setup
 
-`zeroclaw doctor`, `zeroclaw status` and `zeroclaw self-test` are available in this profile, as are `config`, `auth`, `memory`, `skills` and `security`, so a non-minimal config can be repaired.
+`zeroclaw doctor`, `zeroclaw status` and `zeroclaw self-test` are available in this profile (`zeroclaw self-test --quick` skips the network checks), as are `config`, `auth`, `memory`, `skills` and `security`, so a non-minimal config can be repaired.
+
+## Install from an archive (MVP 6.0, in development)
+
+This applies to a locally built MVP 6.0 release-candidate archive, not to the published `MVP-5.0` tarball. The archive holds eight files: `zeroclaw`, `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, `UPSTREAM.md`, `SBOM.cdx.json` and `THIRD_PARTY_LICENSES.md` (the last two cover the `local-agent-minimal` profile only), next to a `SHA256SUMS` file. `scripts/local_agent/install_archive.py` verifies the archive and its checksum before it writes anything:
+
+```sh
+python3 -I scripts/local_agent/install_archive.py install ARCHIVE --prefix ~/local-agent --bin-dir ~/local-agent/bin
+python3 -I scripts/local_agent/install_archive.py uninstall --prefix ~/local-agent --bin-dir ~/local-agent/bin --name <installed directory name>
+```
+
+Install refuses shared system locations, never overwrites a file that is not its own link, and records what it wrote in `INSTALL_MANIFEST.json`; uninstall removes only what that manifest lists. Your configuration directory is kept unless you pass `--purge-config` with an explicit `--config-dir` that holds a `config.toml`. Nothing is uploaded and no root access is used.
 
 ## Platform
 
