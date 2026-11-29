@@ -43,12 +43,48 @@ class NormaliseSbom(unittest.TestCase):
         self.assertNotEqual(first["serialNumber"], second["serialNumber"])
 
 
+def workspace_sbom() -> dict:
+    def comp(name: str, version: str = "1") -> dict:
+        return {"name": name, "version": version, "bom-ref": f"r#{name}@{version}"}
+
+    return {
+        "metadata": {
+            "component": {
+                "bom-ref": "root#zeroclaw@1",
+                "components": [
+                    {"name": "zeroclaw", "type": "application", "bom-ref": "a"},
+                    {"name": "zeroclaw-acp-bridge", "type": "application", "bom-ref": "b"},
+                ],
+            }
+        },
+        "components": [comp("serde"), comp("h2"), comp("serde", "2")],
+        "dependencies": [
+            {"ref": "root#zeroclaw@1", "dependsOn": ["r#serde@1", "r#h2@1"]},
+            {"ref": "r#h2@1", "dependsOn": ["r#serde@1"]},
+        ],
+    }
+
+
+class FilterToProfile(unittest.TestCase):
+    def test_components_outside_the_profile_and_their_edges_are_dropped(self) -> None:
+        out = grd.filter_to_profile(workspace_sbom(), {("serde", "1")})
+        self.assertEqual([(c["name"], c["version"]) for c in out["components"]], [("serde", "1")])
+        self.assertEqual([d["ref"] for d in out["dependencies"]], ["root#zeroclaw@1"])
+        self.assertEqual(out["dependencies"][0]["dependsOn"], ["r#serde@1"])
+
+    def test_a_binary_the_archive_does_not_ship_is_dropped(self) -> None:
+        out = grd.filter_to_profile(workspace_sbom(), {("serde", "1")})
+        self.assertEqual([c["name"] for c in out["metadata"]["component"]["components"]], ["zeroclaw"])
+
+
 class Generate(unittest.TestCase):
     def test_a_missing_tool_is_a_clear_error_and_leaves_no_scratch_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Cargo.toml").write_text("", encoding="utf-8")
             with (
+                mock.patch.object(grd, "check_lockfile"),
+                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
                 mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
                 mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
             ):
@@ -61,7 +97,11 @@ class Generate(unittest.TestCase):
             root = Path(tmp)
             leftover = root / f"{grd.TEMP_STEM}.json"
             leftover.write_text("keep", encoding="utf-8")
-            with mock.patch.object(grd, "_workspace_dirs", return_value=[root]):
+            with (
+                mock.patch.object(grd, "check_lockfile"),
+                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+                mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+            ):
                 with self.assertRaisesRegex(grd.GenerateError, "already exists"):
                     grd.generate(root / "out", "aarch64-apple-darwin", root)
             self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
