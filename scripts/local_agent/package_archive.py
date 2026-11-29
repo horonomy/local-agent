@@ -11,7 +11,7 @@ matching checksum file.
 Local only: nothing is uploaded, and the binary is never executed.
 
 Usage:
-  package_archive.py build --binary PATH --version MVP-6.0 [--target T] [--out-dir DIR]
+  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--target T] [--out-dir DIR]
   package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
 """
 
@@ -32,8 +32,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENCE_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "UPSTREAM.md")
+# Produced per release by generate_release_docs.py (HORO-2412), not kept in the repository.
+GENERATED_FILES = ("SBOM.cdx.json", "THIRD_PARTY_LICENSES.md")
 BINARY_NAME = "zeroclaw"
-EXPECTED_FILES = tuple(sorted((*LICENCE_FILES, BINARY_NAME)))
+EXPECTED_FILES = tuple(sorted((*LICENCE_FILES, *GENERATED_FILES, BINARY_NAME)))
 NAME_PART = re.compile(r"[A-Za-z0-9._-]+")
 CHECKSUM_LINE = re.compile(r"([0-9a-fA-F]{64})  ([^\s/\\]+)")
 
@@ -73,16 +75,19 @@ def _info(name: str, size: int, mode: int, directory: bool = False) -> tarfile.T
     return info
 
 
-def build(binary: Path, version: str, target: str, out_dir: Path, root: Path = ROOT) -> dict[str, str]:
+def build(
+    binary: Path, version: str, target: str, out_dir: Path, root: Path = ROOT, generated_dir: Path | None = None
+) -> dict[str, str]:
     for label, value in (("version", version), ("target", target)):
         if NAME_PART.fullmatch(value) is None:
             raise ArchiveError(f"invalid {label}: {value!r} (letters, digits, dot, dash and underscore only)")
     if not binary.is_file():
         raise ArchiveError(f"binary not found: {binary}")
     sources = {name: root / name for name in LICENCE_FILES}
+    sources.update({name: (generated_dir or root) / name for name in GENERATED_FILES})
     missing = [name for name, path in sources.items() if not path.is_file()]
     if missing:
-        raise ArchiveError(f"missing licence files: {', '.join(missing)}")
+        raise ArchiveError(f"missing licence or generated files: {', '.join(missing)}")
     sources[BINARY_NAME] = binary
     stem = archive_stem(version, target)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -184,13 +189,14 @@ def main() -> int:
     build_cmd.add_argument("--version", required=True, help="for example MVP-6.0")
     build_cmd.add_argument("--target", default=default_target())
     build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
+    build_cmd.add_argument("--generated-dir", type=Path, required=True, help="holds SBOM.cdx.json and THIRD_PARTY_LICENSES.md")
     verify_cmd = sub.add_parser("verify")
     verify_cmd.add_argument("archive", type=Path)
     verify_cmd.add_argument("--checksums", type=Path)
     args = parser.parse_args()
     try:
         result = (
-            build(args.binary, args.version, args.target, args.out_dir)
+            build(args.binary, args.version, args.target, args.out_dir, generated_dir=args.generated_dir)
             if args.command == "build"
             else verify(args.archive, args.checksums)
         )
