@@ -25,6 +25,8 @@ fn ingress_commands_are_refused_before_any_setup() {
     for (args, surface) in [
         (vec!["daemon"], "daemon"),
         (vec!["gateway"], "gateway"),
+        (vec!["desktop"], "desktop"),
+        (vec!["desktop", "--install"], "desktop"),
         (vec!["acp"], "acp"),
         (vec!["channel", "start"], "channel start"),
         (vec!["service", "install"], "service"),
@@ -59,6 +61,10 @@ fn ingress_commands_are_refused_before_any_setup() {
                 "`zeroclaw {surface}` is not available in the local-agent-minimal profile"
             )),
             "refusal for `{surface}` must name the profile; got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("curl -fsSL") && !stderr.contains("zeroclaw-labs"),
+            "refusal for `{surface}` must not point at the upstream installer; got: {stderr}"
         );
     }
 }

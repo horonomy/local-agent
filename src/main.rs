@@ -1194,7 +1194,8 @@ Examples:
         #[arg(long, requires = "message")]
         progress_ledger: Option<PathBuf>,
 
-        /// Model provider to use (openrouter, anthropic, openai, openai-codex)
+        /// Model provider to use (openrouter, anthropic, openai, openai-codex). The
+        /// local-agent-minimal profile accepts only a configured `<family>.<alias>`.
         #[arg(short = 'p', long = "model-provider", alias = "provider")]
         model_provider: Option<String>,
 
@@ -9145,6 +9146,9 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
         Commands::Service { .. } => Some("service"),
         Commands::Relay { .. } => Some("relay"),
         Commands::Gateway { .. } => Some("gateway"),
+        // The desktop companion needs the gateway; without this arm the standard-build
+        // install hint (an upstream `curl | sh` line) would be the refusal.
+        Commands::Desktop { .. } => Some("desktop"),
         Commands::Acp { .. } => Some("acp"),
         Commands::Channel {
             channel_command: zeroclaw::ChannelCommands::Start,
@@ -9731,7 +9735,8 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         // i18n-exempt: profile refusal must not depend on the runtime catalogue.
         bail!(
             "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
-             has no daemon, gateway, relay, service or channel-listener surface. Build the \
+             has no daemon, gateway, relay, service, desktop companion or channel-listener \
+             surface. Build the \
              standard profile (`cargo build --release`) to use it."
         );
     }
