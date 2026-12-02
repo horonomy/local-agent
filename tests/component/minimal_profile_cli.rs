@@ -70,6 +70,40 @@ fn ingress_commands_are_refused_before_any_setup() {
 }
 
 #[test]
+fn update_is_refused_offline_before_any_setup() {
+    for args in [
+        vec!["update"],
+        vec!["update", "--check"],
+        vec!["update", "--standard"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), &args);
+        assert!(
+            !output.status.success(),
+            "`zeroclaw {}` must be refused",
+            args.join(" ")
+        );
+        assert!(
+            std::fs::read_dir(config_dir.path())
+                .unwrap()
+                .next()
+                .is_none(),
+            "a refused update must not create config or state under the config dir"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            stderr
+                .contains("`zeroclaw update` is not available in the local-agent-minimal profile"),
+            "refusal must name the profile; got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("api.github.com") && !stderr.contains("zeroclaw-labs"),
+            "refusal must not point at the upstream release API; got: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn hostile_config_enabling_remote_surfaces_is_refused() {
     for (toml, needle) in [
         ("[wss]\nenabled = true\n", "[wss] enabled"),
