@@ -9159,7 +9159,10 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
 
 fn main() -> Result<()> {
     // The cleanup watchdog is this binary re-run with a private first argument.
-    // It never loads configuration and never returns.
+    // It never loads configuration and never returns. It belongs to the agent runtime,
+    // so a build without `agent-core` (the docs reference generator builds with only
+    // `schema-export`) has neither the crate nor children to reap.
+    #[cfg(feature = "agent-core")]
     {
         let mut args = std::env::args_os().skip(1);
         if args
