@@ -9159,7 +9159,10 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
 
 fn main() -> Result<()> {
     // The cleanup watchdog is this binary re-run with a private first argument.
-    // It never loads configuration and never returns.
+    // It never loads configuration and never returns. It belongs to the agent runtime,
+    // so a build without `agent-core` (the docs reference generator builds with only
+    // `schema-export`) has neither the crate nor children to reap.
+    #[cfg(feature = "agent-core")]
     {
         let mut args = std::env::args_os().skip(1);
         if args
@@ -9738,6 +9741,18 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
              has no daemon, gateway, relay, service, desktop companion or channel-listener \
              surface. Build the \
              standard profile (`cargo build --release`) to use it."
+        );
+    }
+
+    // `update` would call the upstream project's release API and could offer its builds.
+    // This profile is updated by installing a newer Local Agent release archive.
+    #[cfg(feature = "local-agent-minimal")]
+    if matches!(&cli.command, Commands::Update { .. }) {
+        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+        bail!(
+            "`zeroclaw update` is not available in the local-agent-minimal profile, which makes \
+             no network request to check or download releases. Install a newer Local Agent \
+             release archive to update it."
         );
     }
 
