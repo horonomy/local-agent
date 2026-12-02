@@ -9741,6 +9741,18 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         );
     }
 
+    // `update` would call the upstream project's release API and could offer its builds.
+    // This profile is updated by installing a newer Local Agent release archive.
+    #[cfg(feature = "local-agent-minimal")]
+    if matches!(&cli.command, Commands::Update { .. }) {
+        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+        bail!(
+            "`zeroclaw update` is not available in the local-agent-minimal profile, which makes \
+             no network request to check or download releases. Install a newer Local Agent \
+             release archive to update it."
+        );
+    }
+
     #[cfg(target_os = "macos")]
     if matches!(&cli.command, Commands::Daemon { .. }) {
         install_daemon_sigbus_reset()?;
