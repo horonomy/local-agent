@@ -4595,11 +4595,10 @@ mod registry_tests {
     fn english_tier_banner(name: &str, version: Option<&str>, tier: SkillTier) -> String {
         let version_label = version.unwrap_or("?");
         let args = [("name", name), ("version", version_label)];
-        let mut banner =
-            crate::i18n::get_english_cli_string_with_args(
-                install_tier_banner_key_for(tier, false),
-                &args,
-            );
+        let mut banner = crate::i18n::get_english_cli_string_with_args(
+            install_tier_banner_key_for(tier, false),
+            &args,
+        );
         if !banner.ends_with('\n') {
             banner.push('\n');
         }
@@ -4634,7 +4633,9 @@ mod registry_tests {
 
     #[test]
     fn minimal_profile_refuses_default_registry_but_honours_configured_url() {
-        let err = resolve_skills_registry_url(None, true).unwrap_err().to_string();
+        let err = resolve_skills_registry_url(None, true)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Local Agent"));
         assert!(err.contains("skills.registry_url"));
         assert!(!err.contains("zeroclaw-labs"));

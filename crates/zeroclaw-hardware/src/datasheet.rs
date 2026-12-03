@@ -100,7 +100,9 @@ fn datasheet_redirect_policy() -> reqwest::redirect::Policy {
 
 fn datasheet_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(zeroclaw_api::product_identity::user_agent_for("datasheet downloader"))
+        .user_agent(zeroclaw_api::product_identity::user_agent_for(
+            "datasheet downloader",
+        ))
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(DOWNLOAD_TIMEOUT)
         .redirect(datasheet_redirect_policy())
