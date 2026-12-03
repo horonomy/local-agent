@@ -215,3 +215,37 @@ fn doctor_reports_only_diagnostics_the_profile_has() {
         "minimal doctor must still check the workspace; got: {stdout}"
     );
 }
+
+#[test]
+fn help_marks_unavailable_commands_and_refuses_their_own_help() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let help = run_zeroclaw(config_dir.path(), &["--help"]);
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(help.status.success(), "top-level help must work");
+    for name in ["daemon", "gateway", "service", "relay", "desktop"] {
+        let line = stdout
+            .lines()
+            .find(|l| l.trim_start().starts_with(name))
+            .unwrap_or_else(|| panic!("`{name}` missing from help: {stdout}"));
+        assert!(
+            line.contains("unavailable in the local-agent-minimal profile"),
+            "help must mark `{name}` unavailable; got: {line}"
+        );
+    }
+
+    for args in [
+        vec!["service", "--help"],
+        vec!["relay", "-h"],
+        vec!["locales", "help"],
+    ] {
+        let output = run_zeroclaw(config_dir.path(), &args);
+        assert!(!output.status.success(), "{args:?} must be refused");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            text.contains("is not available in the local-agent-minimal profile")
+                && !text.contains("Usage:"),
+            "{args:?} must refuse instead of printing upstream usage; got: {text}"
+        );
+    }
+}

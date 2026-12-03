@@ -9128,6 +9128,52 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
     violations
 }
 
+/// Top-level commands the minimal profile always refuses, by clap name.
+#[cfg(feature = "local-agent-minimal")]
+const MINIMAL_UNAVAILABLE_COMMANDS: [&str; 8] = [
+    "daemon", "gateway", "desktop", "acp", "service", "relay", "update", "locales",
+];
+
+/// Marks the commands the minimal profile refuses so `--help` shows what is
+/// available and what is not, instead of advertising upstream functionality.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
+    for name in MINIMAL_UNAVAILABLE_COMMANDS {
+        cmd = cmd.mut_subcommand(name, |sub| {
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+            sub.about(format!(
+                "[unavailable in the local-agent-minimal profile] {about}"
+            ))
+        });
+    }
+    cmd
+}
+
+/// The unavailable command whose `--help` was requested, so it can be refused
+/// instead of printing the full upstream usage of a command that cannot run.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_unavailable_help_request(args: &[std::ffi::OsString]) -> Option<&'static str> {
+    let mut rest = args.iter().skip(1).map(|a| a.to_string_lossy());
+    let mut name = None;
+    while let Some(arg) = rest.next() {
+        if arg == "--config-dir" {
+            rest.next();
+        } else if arg.starts_with('-') {
+            continue;
+        } else {
+            name = Some(arg);
+            break;
+        }
+    }
+    let name = name?;
+    let known = MINIMAL_UNAVAILABLE_COMMANDS
+        .iter()
+        .copied()
+        .find(|c| *c == name)?;
+    rest.any(|a| a == "--help" || a == "-h" || a == "help")
+        .then_some(known)
+}
+
 /// Commands that start a listener, background service or channel receive loop.
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
@@ -9713,6 +9759,15 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     }
 
     let cmd = apply_i18n_to_command(command);
+    #[cfg(feature = "local-agent-minimal")]
+    let cmd = mark_minimal_unavailable(cmd);
+    #[cfg(feature = "local-agent-minimal")]
+    if let Some(surface) =
+        minimal_unavailable_help_request(&std::env::args_os().collect::<Vec<_>>())
+    {
+        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+        bail!("`zeroclaw {surface}` is not available in the local-agent-minimal profile.");
+    }
 
     if std::env::args_os().len() <= 1 {
         return print_no_command_help(cmd);
