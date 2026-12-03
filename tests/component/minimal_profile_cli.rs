@@ -150,12 +150,54 @@ fn default_config_is_not_refused_as_hostile() {
     );
 }
 
+/// Service-manager unit names are host-global, so no `service` subcommand may reach the
+/// service manager from this profile (an earlier QA run stopped another product's unit).
 #[test]
-fn service_teardown_stays_reachable_for_units_from_a_standard_build() {
-    let output = run_with_config("", &["service", "status"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn every_service_subcommand_is_refused_before_any_service_manager_call() {
+    for sub in [
+        vec!["install"],
+        vec!["start"],
+        vec!["stop"],
+        vec!["restart"],
+        vec!["status"],
+        vec!["uninstall"],
+        vec!["logs"],
+        vec!["run-launchd-daemon"],
+        vec!["run-windows-daemon"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["service"];
+        args.extend(sub.iter().copied());
+        let output = run_zeroclaw(config_dir.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            !output.status.success(),
+            "`zeroclaw {}` must be refused",
+            args.join(" ")
+        );
+        assert!(
+            stderr
+                .contains("`zeroclaw service` is not available in the local-agent-minimal profile"),
+            "`zeroclaw {}` must be refused by the profile, not run; got: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            std::fs::read_dir(config_dir.path())
+                .unwrap()
+                .next()
+                .is_none(),
+            "a refused service command must not create config or state"
+        );
+    }
+}
+
+#[test]
+fn status_does_not_report_a_host_service() {
+    let output = run_with_config("", &["status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "status must still run");
     assert!(
-        !stderr.contains("is not available in the local-agent-minimal profile"),
-        "service teardown/inspection must not be profile-refused; got: {stderr}"
+        !stdout.contains("Service:"),
+        "minimal status must not report a host service state; got: {stdout}"
     );
 }
