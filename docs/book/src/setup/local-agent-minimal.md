@@ -25,7 +25,7 @@ fails at compile time, so `--all-features` on the root crate intentionally does 
 | --- | --- |
 | `daemon-listeners`, `gateway`, `embedded-web`, `acp-bridge` | Not compiled in. Combining any of them with the profile is a `compile_error!`. The mTLS WebSocket server (`rpc::wss`) and the daemon and relay command bodies exist only with `daemon-listeners`. |
 | Every `channel-*` feature and the bundles `default-channels`, `channels-full` | Not compiled in. Adding one by hand is a `compile_error!`; a feature-graph test fails if a new `channel-*` feature is missing from the guard. A config that names a channel the build does not compile is refused (see below). |
-| `daemon`, `relay`, `gateway`, `acp`, `channel start` and the `service` commands that start or install a unit | Refused at startup, before config is loaded or any state is written. `service stop`, `uninstall`, `status` and `logs` stay available to remove a unit installed by a standard build. |
+| `daemon`, `relay`, `gateway`, `acp`, `channel start`, every `service` subcommand and `channel bind-telegram` | Refused at startup, before config is loaded or any state is written, and before any service manager is contacted: service-manager unit names are host-wide, so even `stop` or `uninstall` could act on another product's unit. `status` reports that the profile has no background service. |
 | `zeroclaw update` | Never replaces this binary with a standard release archive, with or without `--standard`. |
 | `[wss]`, `[relay]`, `[enroll]`, `[a2a.server]`, a tunnel provider | A config that enables one is refused instead of silently ignored. |
 

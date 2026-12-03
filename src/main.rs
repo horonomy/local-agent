@@ -9194,6 +9194,11 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
         Commands::Channel {
             channel_command: zeroclaw::ChannelCommands::Start,
         } => Some("channel start"),
+        // Saving a Telegram binding restarts the managed daemon service by its host-wide
+        // unit name, so it must not run from this profile either.
+        Commands::Channel {
+            channel_command: zeroclaw::ChannelCommands::BindTelegram { .. },
+        } => Some("channel bind-telegram"),
         _ => None,
     }
 }
@@ -11955,18 +11960,21 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
             );
             // The minimal profile has no service, and the host-global unit name could
             // belong to another product, so it is neither queried nor reported there.
-            if !cfg!(feature = "local-agent-minimal") {
-                if service::is_running(&config) {
-                    println!(
-                        "{}",
-                        t("cli-status-service-running", "🟢 Service:       running")
-                    );
-                } else {
-                    println!(
-                        "{}",
-                        t("cli-status-service-stopped", "🔴 Service:       stopped")
-                    );
-                }
+            if cfg!(feature = "local-agent-minimal") {
+                // i18n-exempt: profile-specific line, independent of the locale catalogue.
+                println!(
+                    "🔵 Service:       none (the local-agent-minimal profile has no background service)"
+                );
+            } else if service::is_running(&config) {
+                println!(
+                    "{}",
+                    t("cli-status-service-running", "🟢 Service:       running")
+                );
+            } else {
+                println!(
+                    "{}",
+                    t("cli-status-service-stopped", "🔴 Service:       stopped")
+                );
             }
             #[cfg(feature = "gateway")]
             {

@@ -164,6 +164,7 @@ fn every_service_subcommand_is_refused_before_any_service_manager_call() {
         vec!["logs"],
         vec!["run-launchd-daemon"],
         vec!["run-windows-daemon"],
+        vec!["run-openrc-log-writer", "stdout"],
     ] {
         let config_dir = tempfile::tempdir().unwrap();
         let mut args = vec!["service"];
@@ -196,9 +197,17 @@ fn status_does_not_report_a_host_service() {
     let output = run_with_config("", &["status"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "status must still run");
+    let service_lines: Vec<&str> = stdout.lines().filter(|l| l.contains("Service:")).collect();
+    assert_eq!(
+        service_lines.len(),
+        1,
+        "minimal status must have exactly one service line; got: {stdout}"
+    );
     assert!(
-        !stdout.contains("Service:"),
-        "minimal status must not report a host service state; got: {stdout}"
+        service_lines[0]
+            .contains("none (the local-agent-minimal profile has no background service)"),
+        "minimal status must say it has no service; got: {}",
+        service_lines[0]
     );
 }
 
@@ -248,4 +257,49 @@ fn help_marks_unavailable_commands_and_refuses_their_own_help() {
             "{args:?} must refuse instead of printing upstream usage; got: {text}"
         );
     }
+}
+
+/// No refused service command may reach a service manager. Fake managers that record
+/// a marker are the only executables on PATH, so a call would be seen, not run.
+#[test]
+#[cfg(unix)]
+fn refused_service_commands_never_invoke_a_service_manager() {
+    use std::os::unix::fs::PermissionsExt;
+    let fakes = tempfile::tempdir().unwrap();
+    let markers = tempfile::tempdir().unwrap();
+    for tool in [
+        "launchctl",
+        "systemctl",
+        "rc-service",
+        "journalctl",
+        "schtasks",
+    ] {
+        let path = fakes.path().join(tool);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'/{tool}\n",
+                markers.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for sub in ["stop", "uninstall", "status", "restart", "start", "install"] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
+            .arg("--config-dir")
+            .arg(config_dir.path())
+            .args(["service", sub])
+            .env_clear()
+            .env("PATH", fakes.path())
+            .env("LC_ALL", "C")
+            .output()
+            .expect("spawn zeroclaw");
+        assert!(!output.status.success(), "`service {sub}` must be refused");
+    }
+    assert!(
+        std::fs::read_dir(markers.path()).unwrap().next().is_none(),
+        "a refused service command reached a service manager"
+    );
 }
