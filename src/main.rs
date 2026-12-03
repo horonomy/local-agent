@@ -9133,16 +9133,9 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
 fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
     match command {
         Commands::Daemon { .. } => Some("daemon"),
-        // Teardown and inspection stay available so a unit installed by a standard
-        // build can be stopped and removed with this binary.
-        Commands::Service {
-            service_command:
-                zeroclaw::ServiceCommands::Stop
-                | zeroclaw::ServiceCommands::Uninstall
-                | zeroclaw::ServiceCommands::Status
-                | zeroclaw::ServiceCommands::Logs { .. },
-            ..
-        } => None,
+        // Every service subcommand is refused, teardown and inspection included: the
+        // service-manager unit names are host-global, so even `stop` or `uninstall` can
+        // act on a unit that belongs to another ZeroClaw-derived product.
         Commands::Service { .. } => Some("service"),
         Commands::Relay { .. } => Some("relay"),
         Commands::Gateway { .. } => Some("gateway"),
@@ -11905,16 +11898,20 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     "Runtime"
                 )
             );
-            if service::is_running(&config) {
-                println!(
-                    "{}",
-                    t("cli-status-service-running", "🟢 Service:       running")
-                );
-            } else {
-                println!(
-                    "{}",
-                    t("cli-status-service-stopped", "🔴 Service:       stopped")
-                );
+            // The minimal profile has no service, and the host-global unit name could
+            // belong to another product, so it is neither queried nor reported there.
+            if !cfg!(feature = "local-agent-minimal") {
+                if service::is_running(&config) {
+                    println!(
+                        "{}",
+                        t("cli-status-service-running", "🟢 Service:       running")
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        t("cli-status-service-stopped", "🔴 Service:       stopped")
+                    );
+                }
             }
             #[cfg(feature = "gateway")]
             {
