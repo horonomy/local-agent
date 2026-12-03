@@ -28,6 +28,7 @@ fn ingress_commands_are_refused_before_any_setup() {
         (vec!["desktop"], "desktop"),
         (vec!["desktop", "--install"], "desktop"),
         (vec!["acp"], "acp"),
+        (vec!["locales", "fetch", "ja"], "locales"),
         (vec!["channel", "start"], "channel start"),
         (vec!["service", "install"], "service"),
         (

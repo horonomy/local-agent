@@ -9150,6 +9150,8 @@ fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
         // install hint (an upstream `curl | sh` line) would be the refusal.
         Commands::Desktop { .. } => Some("desktop"),
         Commands::Acp { .. } => Some("acp"),
+        // `locales fetch` downloads translation files from the upstream project.
+        Commands::Locales { .. } => Some("locales"),
         Commands::Channel {
             channel_command: zeroclaw::ChannelCommands::Start,
         } => Some("channel start"),
