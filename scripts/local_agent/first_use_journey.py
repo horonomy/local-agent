@@ -20,6 +20,7 @@ import os
 import pty
 import re
 import select
+import signal
 import shutil
 import struct
 import subprocess
@@ -38,11 +39,18 @@ ROW_NAMES = ("Model provider", "Risk profile", "Memory", "Channels", "Peer group
 class Pty:
     def __init__(self, argv: list[str], env: dict[str, str], cwd: str) -> None:
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
-        self.proc = subprocess.Popen(
-            argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=cwd, close_fds=True
-        )
-        os.close(slave)
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
+            # Own session and process group so a stuck child and anything it spawned can be killed together.
+            self.proc = subprocess.Popen(
+                argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=cwd,
+                close_fds=True, start_new_session=True,
+            )
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
         self.text = ""
 
     def pump(self, seconds: float) -> None:
@@ -74,9 +82,19 @@ class Pty:
             self.pump(0.3)
         return needle in self.text[start:]
 
+    def wait_exit(self, deadline: float) -> None:
+        """Read output until the child exits or the deadline passes."""
+        end = time.time() + deadline
+        while self.proc.poll() is None and time.time() < end:
+            self.pump(0.3)
+        self.pump(0.3)
+
     def close(self) -> int | None:
         if self.proc.poll() is None:
-            self.proc.kill()
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         self.proc.wait()
         os.close(self.master)
         return self.proc.returncode
@@ -93,7 +111,7 @@ def cursor_row(screen: str) -> str | None:
     return last
 
 
-def goto_row(p: Pty, name: str, deadline: float) -> bool:
+def goto_row(p: Pty, name: str) -> bool:
     for _ in range(len(ROW_NAMES) + 1):
         p.pump(0.6)
         tail = p.text[-1500:]
@@ -128,7 +146,7 @@ def run_journey(binary: str, deadline: float) -> dict:
         try:
             steps["checklist_shown"] = p.expect("Create agent", deadline)
             # Model provider: open the selector, pick the local Ollama entry, keep defaults.
-            steps["provider_row"] = goto_row(p, "Model provider", deadline)
+            steps["provider_row"] = goto_row(p, "Model provider")
             p.send(ENTER)
             steps["provider_selector"] = p.expect("Provider type", deadline)
             picked = False
@@ -150,7 +168,7 @@ def run_journey(binary: str, deadline: float) -> dict:
                 p.send(ENTER)
             steps["provider_done"] = p.expect("[✓] Model provider", deadline, since=mark)
             # Risk profile: the first preset (Locked Down) is the default.
-            steps["risk_row"] = goto_row(p, "Risk profile", deadline)
+            steps["risk_row"] = goto_row(p, "Risk profile")
             mark = len(p.text)
             p.send(ENTER)
             steps["risk_selector"] = p.expect("Risk profile preset", deadline, since=mark)
@@ -158,7 +176,7 @@ def run_journey(binary: str, deadline: float) -> dict:
             p.send(ENTER)
             steps["risk_done"] = p.expect("[✓] Risk profile", deadline, since=mark)
             # Memory: the first backend (sqlite) is the default.
-            steps["memory_row"] = goto_row(p, "Memory", deadline)
+            steps["memory_row"] = goto_row(p, "Memory")
             mark = len(p.text)
             p.send(ENTER)
             steps["memory_selector"] = p.expect("Memory backend", deadline, since=mark)
@@ -166,7 +184,7 @@ def run_journey(binary: str, deadline: float) -> dict:
             p.send(ENTER)
             steps["memory_done"] = p.expect("[✓] Memory", deadline, since=mark)
             # Channels: open the selector and record what it offers.
-            steps["channels_row"] = goto_row(p, "Channels", deadline)
+            steps["channels_row"] = goto_row(p, "Channels")
             mark = len(p.text)
             p.send(ENTER)
             steps["channels_selector"] = p.expect("Add a channel", deadline, since=mark)
@@ -176,7 +194,7 @@ def run_journey(binary: str, deadline: float) -> dict:
             p.send(ENTER)
             steps["channels_done"] = p.expect("[✓] Channels", deadline, since=mark)
             # Peer groups: with no channels there is nothing to pair; open and observe.
-            steps["peers_row"] = goto_row(p, "Peer groups", deadline)
+            steps["peers_row"] = goto_row(p, "Peer groups")
             mark = len(p.text)
             p.send(ENTER)
             steps["peers_selector"] = p.expect("Peer groups (", deadline, since=mark)
@@ -184,7 +202,8 @@ def run_journey(binary: str, deadline: float) -> dict:
             p.send(ENTER)
             steps["peers_done"] = p.expect("[✓] Peer groups", deadline, since=mark)
             # Agent identity: type a synthetic alias.
-            steps["identity_row"] = goto_row(p, "Agent identity", deadline)
+            identity_start = len(p.text)
+            steps["identity_row"] = goto_row(p, "Agent identity")
             mark = len(p.text)
             p.send(ENTER)
             steps["identity_prompt"] = p.expect("Agent alias", deadline, since=mark)
@@ -207,7 +226,7 @@ def run_journey(binary: str, deadline: float) -> dict:
                 if "[✓] Agent identity" in p.text[mark:]:
                     break
             steps["identity_documents_skipped"] = skipped >= 1
-            steps["identity_done"] = p.expect("[✓] Agent identity", deadline, since=mark) or "[✓] Agent identity" in p.text[-3000:]
+            steps["identity_done"] = p.expect("[✓] Agent identity", deadline, since=identity_start) or "[✓] Agent identity" in p.text[identity_start:]
             p.pump(1.0)
             steps["create_unlocked"] = "(locked" not in p.text[-1500:]
             # Create: move the cursor onto the Create row, then press Enter.
@@ -219,9 +238,8 @@ def run_journey(binary: str, deadline: float) -> dict:
                     break
                 p.send(DOWN)
             steps["create_row"] = on_create
-            mark = len(p.text)
             p.send(ENTER)
-            p.pump(4.0)
+            p.wait_exit(deadline)
         finally:
             p.pump(0.5)
             shown = p.text
@@ -230,10 +248,14 @@ def run_journey(binary: str, deadline: float) -> dict:
             run_cmd(binary, env, str(home), cfg, args, deadline)
             for args in (["doctor"], ["status"], ["agents", "list"])
         ]
-        listed = subprocess.run(
-            [binary, "--config-dir", str(cfg), "agents", "list"],
-            env=env, cwd=str(home), capture_output=True, timeout=deadline,
-        )
+        try:
+            listed = subprocess.run(
+                [binary, "--config-dir", str(cfg), "agents", "list"],
+                env=env, cwd=str(home), capture_output=True, timeout=deadline,
+            )
+            listed_output = listed.stdout + listed.stderr
+        except subprocess.TimeoutExpired:
+            listed_output = b""
         leftover = subprocess.run(
             ["pgrep", "-f", str(cfg)], capture_output=True, text=True
         ).stdout.split()
@@ -244,7 +266,7 @@ def run_journey(binary: str, deadline: float) -> dict:
             "screen_has_rows": all(n in shown for n in ROW_NAMES),
             "created_message": "Quickstart complete" in shown,
             "after_create": after,
-            "agent_listed": b"first_use_agent" in listed.stdout + listed.stderr,
+            "agent_listed": b"first_use_agent" in listed_output,
             "leftover_processes": len(leftover),
         }
         verdict["pass"] = (
@@ -266,7 +288,7 @@ def main() -> int:
     ap.add_argument("--binary", required=True)
     ap.add_argument("--deadline", type=float, default=20.0)
     args = ap.parse_args()
-    verdict = run_journey(args.binary, args.deadline)
+    verdict = run_journey(os.path.abspath(args.binary), args.deadline)
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["pass"] else 1
 
