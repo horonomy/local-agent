@@ -33,6 +33,8 @@ use tokio::process::Command as TokioCommand;
 use zeroclaw_config::schema::{Config, resolve_runtime_dirs};
 
 mod host;
+#[cfg(test)]
+mod host_tests;
 
 use host::{CommandRunner, HostOs, ServiceHost, SystemRunner, real_uid};
 use std::ffi::{OsStr, OsString};
