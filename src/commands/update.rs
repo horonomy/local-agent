@@ -1726,6 +1726,7 @@ mod tests {
 
     /// A release with this host's standard archive among other assets, and the
     /// URL `find_asset_url` should select for it.
+    #[cfg(not(feature = "local-agent-minimal"))]
     fn release_with_this_standard_archive() -> (serde_json::Value, String) {
         let target = current_target_triple().expect("supported test platform");
         let ext = if target.contains("windows") {
