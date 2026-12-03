@@ -289,7 +289,7 @@ pub(crate) async fn run_structured_with_probe(
 pub async fn run(config: &Config) -> Result<()> {
     let results = run_structured(config).await;
 
-    println!("🩺 ZeroClaw Doctor (enhanced)");
+    println!("🩺 Local Agent Doctor (enhanced)");
     println!();
 
     let mut current_cat = String::new();
@@ -586,7 +586,7 @@ pub async fn run_models(
         );
     }
 
-    println!("🩺 ZeroClaw Doctor — Model Catalog Probe");
+    println!("🩺 Local Agent Doctor — Model Catalog Probe");
     println!("  Providers to probe: {}", targets.len());
     println!();
 

@@ -1,4 +1,4 @@
-cli-about = El asistente de IA más rápido y pequeño.
+cli-about = Local Agent: un asistente de IA local.
 cli-no-command-provided = No se proporcionó ningún comando.
 cli-try-quickstart = Prueba `zeroclaw quickstart` para crear tu primer agente.
 cli-quickstart-about = Crea tu primer agente de principio a fin
@@ -44,7 +44,7 @@ cli-auth-about = Gestiona los perfiles de autenticación de suscripción del pro
 cli-hardware-about = Descubre e inspecciona hardware USB
 cli-peripheral-about = Gestiona los periféricos de hardware
 cli-memory-about = Gestiona las entradas de memoria del agente
-cli-config-about = Gestiona la configuración de ZeroClaw
+cli-config-about = Gestiona la configuración de Local Agent
 cli-update-about = Comprueba y aplica las actualizaciones de ZeroClaw
 cli-self-test-about = Ejecuta autopruebas de diagnóstico
 cli-completions-about = Genera scripts de autocompletado del shell
@@ -120,7 +120,7 @@ cli-skills-removed-global = { "  " }{$status} La skill '{$name}' se eliminó del
 cli-skills-install-tier-official = Instalando {$name} v{$version} — Oficial (mantenida por zeroclaw-labs)
 cli-skills-install-tier-community =
     Instalando {$name} v{$version} — Envío de la comunidad
-    Esta skill no está auditada por ZeroClaw. Revisa el contenido de la skill
+    Esta skill no está auditada por Local Agent. Revisa el contenido de la skill
     y ejecuta `zeroclaw skills audit {$name}` antes de otorgar cualquier
     permiso o ejecutarla en producción.
 cli-skills-install-tier-configured-registry = Instalando {$name} v{$version} — listada como oficial por el registro de skills que configuraste (no verificada por Local Agent)
@@ -197,7 +197,7 @@ cli-peripheral-flash-about = Flashea el firmware de ZeroClaw a una placa Arduino
 cli-sop-list-about = Lista los SOP cargados
 cli-sop-validate-about = Valida las definiciones de SOP
 cli-sop-show-about = Muestra los detalles de un SOP
-cli-migrate-openclaw-about = Importa memoria de un espacio de trabajo OpenClaw a este espacio de trabajo ZeroClaw
+cli-migrate-openclaw-about = Importa memoria de un espacio de trabajo OpenClaw a este espacio de trabajo Local Agent
 cli-migrate-openclaw-qdrant-unsupported = Qdrant no es compatible actualmente como destino de migración de OpenClaw. Establece memory.backend en sqlite, lucid o markdown y vuelve a intentarlo.
 cli-agent-long-about =
     Inicia el bucle del agente de IA.
@@ -301,7 +301,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    Gestiona la configuración de ZeroClaw.
+    Gestiona la configuración de Local Agent.
 
     Visualiza, establece o inicializa propiedades de configuración mediante una ruta con puntos. Usa 'schema' para volcar el esquema JSON completo del archivo de configuración.
 
@@ -337,7 +337,7 @@ cli-update-long-about =
     zeroclaw update --force              # instalar sin confirmación
     zeroclaw update --version 0.6.0      # instalar versión específica
 cli-self-test-long-about =
-    Ejecuta autodiagnósticos para verificar la instalación de ZeroClaw.
+    Ejecuta autodiagnósticos para verificar la instalación de Local Agent.
 
     De forma predeterminada, ejecuta la suite de pruebas completa, incluidas las comprobaciones de red (estado del gateway, ida y vuelta de memoria). Usa --quick para omitir las comprobaciones de red y validar más rápido sin conexión.
 
@@ -766,7 +766,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: inactivo, porque plugin
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: inactivo, porque plugins.auto_discover está desactivado.
 cli-quickstart-plugins-ready-not-installed = {$name}: no instalado.
 cli-quickstart-plugins-ready-not-a-tool = {$name}: instalado, pero no proporciona ninguna herramienta.
-cli-quickstart-plugins-ready-does-not-load = {$name}: instalado, pero no se carga en este host, así que ZeroClaw lo omite al iniciar. Consulta el motivo con: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: instalado, pero no se carga en este host, así que Local Agent lo omite al iniciar. Consulta el motivo con: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: inactivo, porque se alcanzó el límite de plugins.max_active_instances ({$max}).
 cli-quickstart-plugins-ready-unknown = {$name}: estado no disponible: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: instalado, pero no se puede usar porque su entrada de configuración no cumple el esquema de ajustes del complemento: {$error}
@@ -792,7 +792,7 @@ cli-quickstart-complete = Quickstart completado. Se creó el agente `{$alias}`.
 cli-next-steps = Siguientes pasos:
 cli-agent-not-created = Tu agente no fue creado — y no se cambió nada en el disco.
 cli-onboard-deprecated = `zeroclaw onboard` está obsoleto — usa `zeroclaw quickstart`.
-cli-otp-initialized = Secreto OTP inicializado para ZeroClaw.
+cli-otp-initialized = Secreto OTP inicializado para Local Agent.
 cli-otp-enrollment-uri = URI de inscripción: {$uri}
 cli-otp-received = {"  "}✓ OTP recibido
 cli-secret-captured = {"  "}● Valor capturado — pulse Enter para guardar
@@ -817,8 +817,8 @@ cli-pairing-rotate-no-code = La solicitud de rotación terminó sin devolver un 
 cli-pairing-check-enabled = Comprueba si el emparejamiento está habilitado y solicita un código para el nuevo dispositivo:
 cli-pairing-inspect = Para inspeccionar el gateway en ejecución:
 cli-gateway-running-q = {"   "}¿Está el gateway en ejecución? Inícialo con:
-cli-status-title = 🦀 Estado de ZeroClaw
-cli-security-status-title = Estado de seguridad de ZeroClaw
+cli-status-title = 🦀 Estado de Local Agent
+cli-security-status-title = Estado de seguridad de Local Agent
 cli-security-status-source = Origen:      {$v}
 cli-security-status-agent = Agente:       {$v}
 cli-security-status-agent-enabled = Agente habilitado: {$enabled}

@@ -1,4 +1,4 @@
-cli-about = The fastest, smallest AI assistant.
+cli-about = Local Agent: a local-first AI assistant.
 cli-no-command-provided = No command provided.
 cli-try-quickstart = Try `zeroclaw quickstart` to create your first agent.
 
@@ -45,7 +45,7 @@ cli-auth-about = Manage provider subscription authentication profiles
 cli-hardware-about = Discover and introspect USB hardware
 cli-peripheral-about = Manage hardware peripherals
 cli-memory-about = Manage agent memory entries
-cli-config-about = Manage ZeroClaw configuration
+cli-config-about = Manage Local Agent configuration
 cli-update-about = Check for and apply ZeroClaw updates
 cli-self-test-about = Run diagnostic self-tests
 cli-completions-about = Generate shell completion scripts
@@ -128,7 +128,7 @@ cli-skills-removed-global = { "  " }{$status} Skill '{$name}' removed from the g
 cli-skills-install-tier-official = Installing {$name} v{$version} — Official (zeroclaw-labs maintained)
 cli-skills-install-tier-community =
     Installing {$name} v{$version} — Community submission
-    This skill is not audited by ZeroClaw. Review the skill content
+    This skill is not audited by Local Agent. Review the skill content
     and run `zeroclaw skills audit {$name}` before granting any
     permissions or running it in production.
 cli-skills-install-tier-configured-registry = Installing {$name} v{$version} — listed as official by your configured skills registry (not vetted by Local Agent)
@@ -219,7 +219,7 @@ cli-sop-list-about = List loaded SOPs
 cli-sop-validate-about = Validate SOP definitions
 cli-sop-show-about = Show details of an SOP
 
-cli-migrate-openclaw-about = Import memory from an OpenClaw workspace into this ZeroClaw workspace
+cli-migrate-openclaw-about = Import memory from an OpenClaw workspace into this Local Agent workspace
 cli-migrate-openclaw-qdrant-unsupported = Qdrant is not currently supported as an OpenClaw migration target. Set memory.backend to sqlite, lucid, or markdown and retry.
 
 cli-agent-long-about =
@@ -333,7 +333,7 @@ cli-memory-long-about =
       zeroclaw memory clear --category conversation --yes
 
 cli-config-long-about =
-    Manage ZeroClaw configuration.
+    Manage Local Agent configuration.
 
     View, set, or initialize config properties by dotted path. Use 'schema' to dump the full JSON Schema for the config file.
 
@@ -373,7 +373,7 @@ cli-update-long-about =
       zeroclaw update --standard           # CLI-only build: switch to the standard build
 
 cli-self-test-long-about =
-    Run diagnostic self-tests to verify the ZeroClaw installation.
+    Run diagnostic self-tests to verify the Local Agent installation.
 
     By default, runs the full test suite including network checks (gateway health, memory round-trip). Use --quick to skip network checks for faster offline validation.
 
@@ -553,31 +553,31 @@ cli-self-test-gateway-not-in-build = not included in this build (CLI-only)
 # Service lifecycle warnings.
 cli-service-systemd-linger-disabled-warning = systemd user lingering is disabled. ZeroClaw's user service may stop after logout. Enable it with: loginctl enable-linger {$user}
 cli-config-lifecycle-dir-not-directory =
-    Config lifecycle path {$path} is not a directory. ZeroClaw creates it as a directory, so something else replaced it. Check what it is, remove it, then retry:
+    Config lifecycle path {$path} is not a directory. Local Agent creates it as a directory, so something else replaced it. Check what it is, remove it, then retry:
     {$command}
 cli-config-lifecycle-dir-root-owner =
-    Config lifecycle directory {$path} belongs to root, usually because ZeroClaw was run with sudo. Run ZeroClaw as {$user}, not with sudo. Other files written during that run may belong to root too. Check the directory's contents, then give it back and retry:
+    Config lifecycle directory {$path} belongs to root, usually because Local Agent was run with sudo. Run Local Agent as {$user}, not with sudo. Other files written during that run may belong to root too. Check the directory's contents, then give it back and retry:
     {$command}
     If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
-cli-config-lifecycle-dir-running-as-root = Config lifecycle directory {$path} belongs to {$owner}, but ZeroClaw is running as root. Run ZeroClaw as {$owner}, without sudo.
+cli-config-lifecycle-dir-running-as-root = Config lifecycle directory {$path} belongs to {$owner}, but Local Agent is running as root. Run Local Agent as {$owner}, without sudo.
 cli-config-lifecycle-dir-foreign-owner =
-    Config lifecycle directory {$path} belongs to {$owner}, but ZeroClaw is running as {$user}. If it should belong to {$user}, check its contents first, because chown -R also hands over anything another user hard-linked into it (ZeroClaw's .lifecycle holds only config-lifecycle.lock, with a link count of 1). Then take it over and retry:
+    Config lifecycle directory {$path} belongs to {$owner}, but Local Agent is running as {$user}. If it should belong to {$user}, check its contents first, because chown -R also hands over anything another user hard-linked into it (Local Agent's .lifecycle holds only config-lifecycle.lock, with a link count of 1). Then take it over and retry:
     {$command}
-    Otherwise run ZeroClaw as {$owner}. If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
+    Otherwise run Local Agent as {$owner}. If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
 cli-config-lifecycle-dir-writable =
-    Config lifecycle directory {$path} is writable by its group or by other users (mode {$mode}), so they could replace its config lock. ZeroClaw creates it owner-only and does not change the permissions of an existing directory. Check its contents, then restrict it and retry:
+    Config lifecycle directory {$path} is writable by its group or by other users (mode {$mode}), so they could replace its config lock. Local Agent creates it owner-only and does not change the permissions of an existing directory. Check its contents, then restrict it and retry:
     {$command}
     If chmod has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
 cli-config-data-dir-root-owner =
-    Data directory {$path} belongs to root, so ZeroClaw cannot create its config lock directory there. If an earlier run with sudo created it, give it back and retry:
+    Data directory {$path} belongs to root, so Local Agent cannot create its config lock directory there. If an earlier run with sudo created it, give it back and retry:
     {$command}
-    If it belongs to root on purpose, run ZeroClaw as its owner or point data_dir elsewhere.
-cli-config-data-dir-running-as-root = Data directory {$path} belongs to {$owner}, but ZeroClaw is running as root. Run ZeroClaw as {$owner}, without sudo.
+    If it belongs to root on purpose, run Local Agent as its owner or point data_dir elsewhere.
+cli-config-data-dir-running-as-root = Data directory {$path} belongs to {$owner}, but Local Agent is running as root. Run Local Agent as {$owner}, without sudo.
 cli-config-data-dir-foreign-owner =
-    Data directory {$path} belongs to {$owner}, so ZeroClaw, running as {$user}, cannot create its config lock directory there. Run ZeroClaw as {$owner}, or point data_dir at a directory of your own. If the directory really is yours, check its contents first, because chown -R also hands over anything another user hard-linked into it, then take it over and retry:
+    Data directory {$path} belongs to {$owner}, so Local Agent, running as {$user}, cannot create its config lock directory there. Run Local Agent as {$owner}, or point data_dir at a directory of your own. If the directory really is yours, check its contents first, because chown -R also hands over anything another user hard-linked into it, then take it over and retry:
     {$command}
     If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
-cli-standalone-daemon-owned = Cannot run `zeroclaw {$command}` while another ZeroClaw process owns the config state at {$path}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.
+cli-standalone-daemon-owned = Cannot run `zeroclaw {$command}` while another Local Agent process owns the config state at {$path}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.
 
 # ── peripherals (zeroclaw peripheral) ──
 cli-peripherals-none = No peripherals configured.
@@ -910,7 +910,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: inactive, because plugi
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: inactive, because plugins.auto_discover is off.
 cli-quickstart-plugins-ready-not-installed = {$name}: not installed.
 cli-quickstart-plugins-ready-not-a-tool = {$name}: installed, but it provides no tool.
-cli-quickstart-plugins-ready-does-not-load = {$name}: installed, but it does not load against this host, so ZeroClaw skips it at startup. See why with: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: installed, but it does not load against this host, so Local Agent skips it at startup. See why with: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: inactive, because the plugins.max_active_instances limit ({$max}) is reached.
 cli-quickstart-plugins-ready-unknown = {$name}: status unavailable: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: installed, but not usable, because its config entry does not satisfy the plugin's settings schema: {$error}
@@ -936,7 +936,7 @@ cli-quickstart-complete = Quickstart complete. Created agent `{$alias}`.
 cli-next-steps = Next steps:
 cli-agent-not-created = Your agent was not created — and nothing on disk was changed.
 cli-onboard-deprecated = `zeroclaw onboard` is deprecated — use `zeroclaw quickstart`.
-cli-otp-initialized = Initialized OTP secret for ZeroClaw.
+cli-otp-initialized = Initialized OTP secret for Local Agent.
 cli-otp-enrollment-uri = Enrollment URI: {$uri}
 cli-otp-received = {"  "}✓ OTP received
 cli-secret-captured = {"  "}● Value captured — press Enter to save
@@ -961,8 +961,8 @@ cli-pairing-rotate-no-code = The rotate request completed without returning a re
 cli-pairing-check-enabled = Check whether pairing is enabled, then request a new device code:
 cli-pairing-inspect = To inspect the running gateway:
 cli-gateway-running-q = {"   "}Is the gateway running? Start it with:
-cli-status-title = 🦀 ZeroClaw Status
-cli-security-status-title = ZeroClaw Security Status
+cli-status-title = 🦀 Local Agent Status
+cli-security-status-title = Local Agent Security Status
 cli-security-status-source = Source:      {$v}
 cli-security-status-agent = Agent:       {$v}
 cli-security-status-agent-enabled = Agent enabled: {$enabled}
@@ -975,7 +975,7 @@ cli-security-status-sandbox-description-firejail-args-rejected = Firejail select
 cli-security-firejail-args-error-empty = firejail_args rejected: an entry is empty
 cli-security-firejail-args-error-whitespace = firejail_args rejected: {$arg} has leading or trailing whitespace
 cli-security-firejail-args-error-not-option = firejail_args rejected: {$arg} is not a Firejail option; write each option as one `--option` or `--option=value` entry
-cli-security-firejail-args-error-conflict = firejail_args rejected: {$name} conflicts with the options ZeroClaw's Firejail wrapper sets
+cli-security-firejail-args-error-conflict = firejail_args rejected: {$name} conflicts with the options Local Agent's Firejail wrapper sets
 cli-security-status-workspace = Workspace:  {$dir}; workspace-only: {$workspace_only}; rw roots: {$read_write_roots}; read-only roots: {$read_only_roots}; write-only roots: {$write_only_roots}; env passthrough: {$env_passthrough}
 cli-security-status-credentials = Credentials: encryption: {$encryption}; secrets set: {$secrets_set}/{$secrets_total}; classified fields: {$classified_total}; classes: {$classification_summary}
 cli-security-status-credentials-classes-none = none
@@ -1628,7 +1628,7 @@ cli-doctor-probe-timeout-message = Model probing timed out. Some provider catalo
 cli-doctor-degraded-security = SECURITY-CRITICAL config section `{$path}` is invalid and was reset to its default so the daemon can boot; the running posture may be WEAKER than intended. Run `zeroclaw config migrate` to see the parse error, then repair the file.
 cli-doctor-degraded-section = config section `{$path}` is malformed and was reset to defaults; values in that section are NOT in effect. Run `zeroclaw config migrate` to see the parse error, then repair the file.
 cli-doctor-verifiable-intent-tool-withheld = verifiable_intent.enabled is set, but the vi_verify tool is withheld from the model-visible registry until a credential chain verifier exists. Enabling the section does not enable credential verification on commerce tool calls. The issuance and verification library paths are unaffected.
-cli-doctor-security-audit-disabled-drops-certificate-record = security.audit.enabled=false: certificates are issued and renewed with no audit record. Command execution is not audited either way, because no production path records tool commands. Leave the section enabled to keep the certificate trail, and use an external supervisor or logging wrapper that observes the ZeroClaw process, or OS-level process accounting, if you need a record of what ran.
+cli-doctor-security-audit-disabled-drops-certificate-record = security.audit.enabled=false: certificates are issued and renewed with no audit record. Command execution is not audited either way, because no production path records tool commands. Leave the section enabled to keep the certificate trail, and use an external supervisor or logging wrapper that observes the Local Agent process, or OS-level process accounting, if you need a record of what ran.
 sop-approval-deferred-at-capacity = Approval could not resume run {$run_id}: execution slots are full. The gate remains waiting; retry after a slot frees.
 sop-approval-policy-unavailable = Approval failed because the parked SOP step is unavailable: {$reason}. The run remains waiting.
 sop-rpc-decision-invalid-state = Run {$run_id} cannot be resolved in its current state.

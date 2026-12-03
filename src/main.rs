@@ -1011,10 +1011,9 @@ const VERSION: &str = env!("ZEROCLAW_VERSION");
 /// `ZeroClaw` - Zero overhead. Zero compromise. 100% Rust.
 #[derive(Parser, Debug)]
 #[command(name = "zeroclaw")]
-#[command(author = "theonlyhennygod")]
 #[command(version = VERSION)]
 // i18n-exempt: clap derive help — framework requires a compile-time literal
-#[command(about = "The fastest, smallest AI assistant.", long_about = None)]
+#[command(about = "Local Agent: a local-first AI assistant.", long_about = None)]
 struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<String>,
@@ -11775,7 +11774,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     }
                 }
             }
-            println!("{}", t("cli-status-title", "🦀 ZeroClaw Status"));
+            println!("{}", t("cli-status-title", "🦀 Local Agent Status"));
             println!();
             println!("{}", ta("cli-status-version", &[("v", VERSION)], "Version"));
             println!(

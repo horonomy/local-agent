@@ -1,4 +1,4 @@
-cli-about = 最快、最小的 AI 助手。
+cli-about = Local Agent：本地优先的 AI 助手。
 cli-no-command-provided = 未提供命令。
 cli-try-quickstart = 尝试运行 `zeroclaw quickstart` 来创建你的第一个智能体。
 cli-quickstart-about = 端到端创建你的第一个智能体
@@ -44,7 +44,7 @@ cli-auth-about = 管理提供商订阅认证配置文件
 cli-hardware-about = 发现并检查 USB 硬件
 cli-peripheral-about = 管理硬件外设
 cli-memory-about = 管理智能体记忆条目
-cli-config-about = 管理 ZeroClaw 配置
+cli-config-about = 管理 Local Agent 配置
 cli-update-about = 检查并应用 ZeroClaw 更新
 cli-self-test-about = 运行诊断自检
 cli-completions-about = 生成 shell 补全脚本
@@ -120,7 +120,7 @@ cli-skills-removed-global = { "  " }{$status} 技能 '{$name}' 已从全局技�
 cli-skills-install-tier-official = 正在安装 {$name} v{$version} — 官方（zeroclaw-labs 维护）
 cli-skills-install-tier-community =
     正在安装 {$name} v{$version} — 社区提交
-    此技能未经 ZeroClaw 审计。请检查技能内容，
+    此技能未经 Local Agent 审计。请检查技能内容，
     并在授予任何权限或用于生产前运行 `zeroclaw skills audit {$name}`。
 cli-skills-install-tier-configured-registry = 正在安装 {$name} v{$version} — 由你配置的技能注册表标记为官方（未经 Local Agent 审核）
 cli-skills-install-registry-not-configured =
@@ -196,7 +196,7 @@ cli-peripheral-flash-about = 将 ZeroClaw 固件刷写到 Arduino 开发板
 cli-sop-list-about = 列出已加载的 SOP
 cli-sop-validate-about = 验证 SOP 定义
 cli-sop-show-about = 显示 SOP 的详细信息
-cli-migrate-openclaw-about = 将 OpenClaw 工作区中的记忆导入到此 ZeroClaw 工作区
+cli-migrate-openclaw-about = 将 OpenClaw 工作区中的记忆导入到此 Local Agent 工作区
 cli-migrate-openclaw-qdrant-unsupported = Qdrant 当前不支持作为 OpenClaw 迁移目标。请将 memory.backend 设置为 sqlite、lucid 或 markdown，然后重试。
 cli-agent-long-about =
     启动 AI 代理循环。
@@ -300,7 +300,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    管理 ZeroClaw 配置。
+    管理 Local Agent 配置。
 
     通过点分路径查看、设置或初始化配置属性。使用 'schema' 转储配置文件的完整 JSON Schema。
 
@@ -336,7 +336,7 @@ cli-update-long-about =
     zeroclaw update --force              # 不确认直接安装
     zeroclaw update --version 0.6.0      # 安装特定版本
 cli-self-test-long-about =
-    运行诊断自检以验证 ZeroClaw 安装。
+    运行诊断自检以验证 Local Agent 安装。
 
     默认情况下，运行完整的测试套件，包括网络检查（网关健康状况、记忆往返）。使用 --quick 跳过网络检查以进行更快的离线验证。
 
@@ -765,7 +765,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}：未激活，因为 plu
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}：未激活，因为 plugins.auto_discover 已关闭。
 cli-quickstart-plugins-ready-not-installed = {$name}：未安装。
 cli-quickstart-plugins-ready-not-a-tool = {$name}：已安装，但不提供任何工具。
-cli-quickstart-plugins-ready-does-not-load = {$name}：已安装，但无法在此主机上加载，因此 ZeroClaw 会在启动时跳过它。可用以下命令查看原因：{$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}：已安装，但无法在此主机上加载，因此 Local Agent 会在启动时跳过它。可用以下命令查看原因：{$command}
 cli-quickstart-plugins-ready-ceiling = {$name}：未激活，因为已达到 plugins.max_active_instances 上限（{$max}）。
 cli-quickstart-plugins-ready-unknown = {$name}：状态不可用：{$error}
 cli-quickstart-plugins-ready-rejected = {$name}：已安装，但无法使用，因为其配置条目不符合插件的设置架构：{$error}
@@ -791,7 +791,7 @@ cli-quickstart-complete = Quickstart 完成。已创建 agent `{$alias}`。
 cli-next-steps = 后续步骤：
 cli-agent-not-created = 未创建您的 agent — 磁盘上没有任何更改。
 cli-onboard-deprecated = `zeroclaw onboard` 已弃用 — 请使用 `zeroclaw quickstart`。
-cli-otp-initialized = 已为 ZeroClaw 初始化 OTP 密钥。
+cli-otp-initialized = 已为 Local Agent 初始化 OTP 密钥。
 cli-otp-enrollment-uri = 注册 URI：{$uri}
 cli-otp-received = {"  "}✓ OTP 已接收
 cli-secret-captured = {"  "}● 已接收输入 — 按 Enter 保存
@@ -816,8 +816,8 @@ cli-pairing-rotate-no-code = 轮换请求已完成，但没有返回替换配对
 cli-pairing-check-enabled = 请确认配对已启用，然后请求新的设备配对码：
 cli-pairing-inspect = 要检查正在运行的 gateway：
 cli-gateway-running-q = {"   "}gateway 是否正在运行？使用以下命令启动它：
-cli-status-title = 🦀 ZeroClaw 状态
-cli-security-status-title = ZeroClaw 安全状态
+cli-status-title = 🦀 Local Agent 状态
+cli-security-status-title = Local Agent 安全状态
 cli-security-status-source = 来源：      {$v}
 cli-security-status-agent = Agent：       {$v}
 cli-security-status-agent-enabled = Agent 已启用：{$enabled}

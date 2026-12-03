@@ -1,4 +1,4 @@
-cli-about = 最速で最小のAIアシスタント。
+cli-about = Local Agent: ローカルファーストの AI アシスタント。
 cli-no-command-provided = コマンドが指定されていません。
 cli-try-quickstart = `zeroclaw quickstart` を試して、最初のエージェントを作成してください。
 cli-quickstart-about = 最初のエージェントをエンドツーエンドで作成
@@ -44,7 +44,7 @@ cli-auth-about = プロバイダー サブスクリプション認証プロフ�
 cli-hardware-about = USBハードウェアを発見・内省
 cli-peripheral-about = ハードウェアペリフェラルを管理
 cli-memory-about = エージェントメモリエントリを管理
-cli-config-about = ZeroClaw設定を管理
+cli-config-about = Local Agent設定を管理
 cli-update-about = ZeroClaw更新を確認・適用
 cli-self-test-about = 診断自己テストを実行
 cli-completions-about = シェル補完スクリプトを生成
@@ -118,7 +118,7 @@ cli-skills-removed-global = { "  " }{$status} スキル '{$name}' をグロー�
 cli-skills-install-tier-official = {$name} v{$version} をインストール中 — 公式（zeroclaw-labs 管理）
 cli-skills-install-tier-community =
     {$name} v{$version} をインストール中 — コミュニティ提出
-    このスキルは ZeroClaw による監査を受けていません。スキルの内容を確認し、
+    このスキルは Local Agent による監査を受けていません。スキルの内容を確認し、
     権限を付与したり本番環境で実行したりする前に `zeroclaw skills audit {$name}` を
     実行してください。
 cli-skills-install-tier-configured-registry = {$name} v{$version} をインストール中 — 設定済みのスキルレジストリが公式として掲載（Local Agent は検証していません）
@@ -195,7 +195,7 @@ cli-peripheral-flash-about = Arduino ボードに ZeroClaw ファームウェア
 cli-sop-list-about = ロードされた SOP を一覧表示
 cli-sop-validate-about = SOP 定義を検証
 cli-sop-show-about = SOP の詳細を表示
-cli-migrate-openclaw-about = OpenClaw ワークスペースからこの ZeroClaw ワークスペースにメモリをインポート
+cli-migrate-openclaw-about = OpenClaw ワークスペースからこの Local Agent ワークスペースにメモリをインポート
 cli-migrate-openclaw-qdrant-unsupported = Qdrant は現在、OpenClaw の移行先としてサポートされていません。memory.backend を sqlite、lucid、または markdown に設定して再試行してください。
 cli-agent-long-about =
     AI エージェントループを起動します。
@@ -299,7 +299,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    ZeroClaw 設定を管理します。
+    Local Agent 設定を管理します。
 
     ドット記法で設定プロパティを表示、設定、または初期化します。「schema」を使用して、設定ファイルの完全な JSON スキーマをダンプします。
 
@@ -335,7 +335,7 @@ cli-update-long-about =
     zeroclaw update --force              # 確認なしでインストール
     zeroclaw update --version 0.6.0      # 特定のバージョンをインストール
 cli-self-test-long-about =
-    診断自己テストを実行して ZeroClaw インストールを検証します。
+    診断自己テストを実行して Local Agent インストールを検証します。
 
     デフォルトでは、ネットワークチェック（ゲートウェイヘルス、メモリラウンドトリップ）を含む完全なテストスイートを実行します。--quick を使用して、ネットワークチェックをスキップしてより高速なオフライン検証を実行してください。
 
@@ -764,7 +764,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: plugins.enabled がオ�
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: plugins.auto_discover がオフのため無効です。
 cli-quickstart-plugins-ready-not-installed = {$name}: インストールされていません。
 cli-quickstart-plugins-ready-not-a-tool = {$name}: インストール済みですが、ツールを提供していません。
-cli-quickstart-plugins-ready-does-not-load = {$name}: インストール済みですが、このホストで読み込めないため、ZeroClaw は起動時にスキップします。原因は次のコマンドで確認できます: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: インストール済みですが、このホストで読み込めないため、Local Agent は起動時にスキップします。原因は次のコマンドで確認できます: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: plugins.max_active_instances の上限 ({$max}) に達しているため無効です。
 cli-quickstart-plugins-ready-unknown = {$name}: 状態を取得できません: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: インストール済みですが、設定エントリがプラグインの設定スキーマを満たしていないため使用できません: {$error}
@@ -790,7 +790,7 @@ cli-quickstart-complete = クイックスタートが完了しました。エー
 cli-next-steps = 次のステップ:
 cli-agent-not-created = エージェントは作成されませんでした — ディスク上の変更はありません。
 cli-onboard-deprecated = `zeroclaw onboard` は非推奨です — `zeroclaw quickstart` を使用してください。
-cli-otp-initialized = ZeroClaw用のOTPシークレットを初期化しました。
+cli-otp-initialized = Local Agent用のOTPシークレットを初期化しました。
 cli-otp-enrollment-uri = 登録URI: {$uri}
 cli-otp-received = {"  "}✓ OTP受信済
 cli-secret-captured = {"  "}● 値を取得しました — Enterで保存
@@ -815,8 +815,8 @@ cli-pairing-rotate-no-code = ローテーション要求は置き換えコード
 cli-pairing-check-enabled = ペアリングが有効か確認してから、新しいデバイスコードを要求してください:
 cli-pairing-inspect = 実行中のゲートウェイを確認するには:
 cli-gateway-running-q = {"   "}ゲートウェイは実行中ですか？次のコマンドで起動してください:
-cli-status-title = 🦀 ZeroClaw ステータス
-cli-security-status-title = ZeroClaw セキュリティステータス
+cli-status-title = 🦀 Local Agent ステータス
+cli-security-status-title = Local Agent セキュリティステータス
 cli-security-status-source = ソース:      {$v}
 cli-security-status-agent = エージェント:       {$v}
 cli-security-status-agent-enabled = エージェント有効: {$enabled}
