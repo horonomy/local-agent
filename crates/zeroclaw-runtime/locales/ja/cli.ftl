@@ -121,6 +121,10 @@ cli-skills-install-tier-community =
     このスキルは ZeroClaw による監査を受けていません。スキルの内容を確認し、
     権限を付与したり本番環境で実行したりする前に `zeroclaw skills audit {$name}` を
     実行してください。
+cli-skills-install-tier-configured-registry = {$name} v{$version} をインストール中 — 設定済みのスキルレジストリが公式として掲載（Local Agent は検証していません）
+cli-skills-install-registry-not-configured =
+    Local Agent は既定のスキルレジストリを同梱していないため、選択していないレジストリからスキルをダウンロードしません。
+    信頼できるレジストリを `skills.registry_url` に設定するか、ローカルパスまたは git URL からインストールしてください。
 cli-skills-add-scaffolded = スキル {$target} を {$dir} にスキャフォールドしました
 cli-skills-bundle-add-prompt =
     ディレクトリ '{$dir}' でskill-bundle '{$alias}' を作成するには、次を実行してください:

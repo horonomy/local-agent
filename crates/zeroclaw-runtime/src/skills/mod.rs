@@ -44,6 +44,9 @@ const OPEN_SKILLS_SYNC_INTERVAL_SECS: u64 = 60 * 60 * 24 * 7;
 
 // ─── Skills registry (zeroclaw-skills) ────────────────────────────────────────
 const SKILLS_REGISTRY_REPO_URL: &str = "https://github.com/zeroclaw-labs/zeroclaw-skills";
+/// The `local-agent-minimal` profile must not contact an upstream-owned host by
+/// default, so the built-in registry above is unreachable there (F1, HORO-2412).
+const MINIMAL_PROFILE: bool = cfg!(feature = "local-agent-minimal");
 const SKILLS_REGISTRY_DIR_NAME: &str = "skills-registry";
 const SKILLS_REGISTRY_SYNC_MARKER: &str = ".zeroclaw-skills-registry-sync";
 const SKILLS_REGISTRY_SYNC_INTERVAL_SECS: u64 = 60 * 60 * 24;
@@ -469,7 +472,15 @@ pub fn lookup_registry_skill_tier(registry_dir: &Path, name: &str) -> (SkillTier
 }
 
 fn install_tier_banner_key(tier: SkillTier) -> &'static str {
+    install_tier_banner_key_for(tier, MINIMAL_PROFILE)
+}
+
+/// The "Official (zeroclaw-labs maintained)" claim is only true for the upstream
+/// registry, which the minimal profile never uses; there a registry-reported
+/// official tier is just a label from the user's own configured registry.
+fn install_tier_banner_key_for(tier: SkillTier, minimal: bool) -> &'static str {
     match tier {
+        SkillTier::Official if minimal => "cli-skills-install-tier-configured-registry",
         SkillTier::Official => "cli-skills-install-tier-official",
         SkillTier::Community | SkillTier::Featured | SkillTier::Unknown => {
             "cli-skills-install-tier-community"
@@ -3284,9 +3295,21 @@ fn mark_skills_registry_synced(registry_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Pick the registry repository for a bare-name install. In the minimal profile
+/// only an explicitly configured `skills.registry_url` is allowed.
+fn resolve_skills_registry_url(registry_url: Option<&str>, minimal: bool) -> Result<&str> {
+    match registry_url {
+        Some(url) => Ok(url),
+        None if minimal => anyhow::bail!(crate::i18n::get_required_cli_string(
+            "cli-skills-install-registry-not-configured"
+        )),
+        None => Ok(SKILLS_REGISTRY_REPO_URL),
+    }
+}
+
 fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> Result<PathBuf> {
     let registry_dir = workspace_dir.join(SKILLS_REGISTRY_DIR_NAME);
-    let repo_url = registry_url.unwrap_or(SKILLS_REGISTRY_REPO_URL);
+    let repo_url = resolve_skills_registry_url(registry_url, MINIMAL_PROFILE)?;
 
     if !registry_dir.exists() {
         clone_skills_registry(&registry_dir, repo_url)?;
@@ -4573,7 +4596,10 @@ mod registry_tests {
         let version_label = version.unwrap_or("?");
         let args = [("name", name), ("version", version_label)];
         let mut banner =
-            crate::i18n::get_english_cli_string_with_args(install_tier_banner_key(tier), &args);
+            crate::i18n::get_english_cli_string_with_args(
+                install_tier_banner_key_for(tier, false),
+                &args,
+            );
         if !banner.ends_with('\n') {
             banner.push('\n');
         }
@@ -4588,6 +4614,38 @@ mod registry_tests {
         assert!(!banner.contains("not audited"));
         // One trailing newline, no warn block.
         assert_eq!(banner.lines().count(), 1);
+    }
+
+    #[test]
+    fn minimal_profile_official_tier_does_not_claim_upstream_maintenance() {
+        let key = install_tier_banner_key_for(SkillTier::Official, true);
+        let banner = crate::i18n::get_english_cli_string_with_args(
+            key,
+            &[("name", "auto-coder"), ("version", "0.3.0")],
+        );
+        assert!(!banner.contains("zeroclaw-labs"));
+        assert!(banner.contains("your configured skills registry"));
+        // Community tier is unaffected by the profile.
+        assert_eq!(
+            install_tier_banner_key_for(SkillTier::Community, true),
+            install_tier_banner_key_for(SkillTier::Community, false)
+        );
+    }
+
+    #[test]
+    fn minimal_profile_refuses_default_registry_but_honours_configured_url() {
+        let err = resolve_skills_registry_url(None, true).unwrap_err().to_string();
+        assert!(err.contains("Local Agent"));
+        assert!(err.contains("skills.registry_url"));
+        assert!(!err.contains("zeroclaw-labs"));
+        assert_eq!(
+            resolve_skills_registry_url(Some("https://example.invalid/r"), true).unwrap(),
+            "https://example.invalid/r"
+        );
+        assert_eq!(
+            resolve_skills_registry_url(None, false).unwrap(),
+            SKILLS_REGISTRY_REPO_URL
+        );
     }
 
     #[test]

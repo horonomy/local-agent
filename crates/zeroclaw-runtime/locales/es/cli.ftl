@@ -123,6 +123,10 @@ cli-skills-install-tier-community =
     Esta skill no está auditada por ZeroClaw. Revisa el contenido de la skill
     y ejecuta `zeroclaw skills audit {$name}` antes de otorgar cualquier
     permiso o ejecutarla en producción.
+cli-skills-install-tier-configured-registry = Instalando {$name} v{$version} — listada como oficial por el registro de skills que configuraste (no verificada por Local Agent)
+cli-skills-install-registry-not-configured =
+    Local Agent no incluye un registro de skills predeterminado, por lo que no descargará skills de un registro que no elegiste.
+    Define `skills.registry_url` con un registro de tu confianza, o instala desde una ruta local o una URL de git.
 cli-skills-add-scaffolded = Skill {$target} estructurada en {$dir}
 cli-skills-bundle-add-prompt =
     Para crear el skill-bundle '{$alias}' con el directorio '{$dir}', ejecuta:

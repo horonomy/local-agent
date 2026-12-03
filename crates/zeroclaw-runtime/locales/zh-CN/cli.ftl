@@ -122,6 +122,10 @@ cli-skills-install-tier-community =
     正在安装 {$name} v{$version} — 社区提交
     此技能未经 ZeroClaw 审计。请检查技能内容，
     并在授予任何权限或用于生产前运行 `zeroclaw skills audit {$name}`。
+cli-skills-install-tier-configured-registry = 正在安装 {$name} v{$version} — 由你配置的技能注册表标记为官方（未经 Local Agent 审核）
+cli-skills-install-registry-not-configured =
+    Local Agent 不附带默认技能注册表，因此不会从你未选择的注册表下载技能。
+    请将 `skills.registry_url` 设置为你信任的注册表，或改为从本地路径或 git URL 安装。
 cli-skills-add-scaffolded = 已在 {$dir} 搭建技能 {$target}
 cli-skills-bundle-add-prompt =
     要创建目录为 '{$dir}' 的 skill-bundle '{$alias}'，请运行：

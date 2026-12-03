@@ -131,6 +131,10 @@ cli-skills-install-tier-community =
     This skill is not audited by ZeroClaw. Review the skill content
     and run `zeroclaw skills audit {$name}` before granting any
     permissions or running it in production.
+cli-skills-install-tier-configured-registry = Installing {$name} v{$version} — listed as official by your configured skills registry (not vetted by Local Agent)
+cli-skills-install-registry-not-configured =
+    Local Agent does not ship a default skills registry, so it will not download skills from a registry you did not choose.
+    Set `skills.registry_url` to a registry you trust, or install from a local path or a git URL instead.
 
 cli-skills-add-scaffolded = Scaffolded skill {$target} at {$dir}
 
