@@ -12,6 +12,7 @@ Local only: nothing is uploaded, and the binary is never executed.
 
 Usage:
   package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--target T] [--out-dir DIR]
+                           [--allow-builder-paths]
   package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
 """
 
@@ -75,14 +76,39 @@ def _info(name: str, size: int, mode: int, directory: bool = False) -> tarfile.T
     return info
 
 
+REMAP_HINT = (
+    'rebuild with RUSTFLAGS="--remap-path-prefix=$HOME=/home/builder '
+    '--remap-path-prefix=$PWD=/src" (cargo registry paths live under $HOME), '
+    "or pass --allow-builder-paths to accept the leak knowingly"
+)
+
+
+def builder_path_hits(binary: Path, home: Path | None = None) -> int:
+    """Count occurrences of the builder's home directory in the binary (panic and source-location paths)."""
+    needle = str(home or Path.home()).encode()
+    if len(needle) < 4:  # a root-like home would match everything
+        return 0
+    return binary.read_bytes().count(needle)
+
+
 def build(
-    binary: Path, version: str, target: str, out_dir: Path, root: Path = ROOT, generated_dir: Path | None = None
+    binary: Path,
+    version: str,
+    target: str,
+    out_dir: Path,
+    root: Path = ROOT,
+    generated_dir: Path | None = None,
+    allow_builder_paths: bool = False,
+    home: Path | None = None,
 ) -> dict[str, str]:
     for label, value in (("version", version), ("target", target)):
         if NAME_PART.fullmatch(value) is None:
             raise ArchiveError(f"invalid {label}: {value!r} (letters, digits, dot, dash and underscore only)")
     if not binary.is_file():
         raise ArchiveError(f"binary not found: {binary}")
+    hits = 0 if allow_builder_paths else builder_path_hits(binary, home)
+    if hits:
+        raise ArchiveError(f"the binary embeds the builder's home directory ({hits} times); {REMAP_HINT}")
     sources = {name: root / name for name in LICENCE_FILES}
     sources.update({name: (generated_dir or root) / name for name in GENERATED_FILES})
     missing = [name for name, path in sources.items() if not path.is_file()]
@@ -190,13 +216,17 @@ def main() -> int:
     build_cmd.add_argument("--target", default=default_target())
     build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
     build_cmd.add_argument("--generated-dir", type=Path, required=True, help="holds SBOM.cdx.json and THIRD_PARTY_LICENSES.md")
+    build_cmd.add_argument("--allow-builder-paths", action="store_true", help="accept a binary that embeds the builder's home path")
     verify_cmd = sub.add_parser("verify")
     verify_cmd.add_argument("archive", type=Path)
     verify_cmd.add_argument("--checksums", type=Path)
     args = parser.parse_args()
     try:
         result = (
-            build(args.binary, args.version, args.target, args.out_dir, generated_dir=args.generated_dir)
+            build(
+                args.binary, args.version, args.target, args.out_dir,
+                generated_dir=args.generated_dir, allow_builder_paths=args.allow_builder_paths,
+            )
             if args.command == "build"
             else verify(args.archive, args.checksums)
         )

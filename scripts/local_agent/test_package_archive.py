@@ -103,6 +103,30 @@ class Build(Base):
             self.build()
 
 
+class BuilderPaths(Base):
+    HOME = Path("/Users/fixture-builder")
+
+    def test_a_binary_embedding_the_builder_home_is_refused_with_a_remap_hint(self) -> None:
+        self.binary.write_bytes(b"\x7fELF panic at /Users/fixture-builder/.cargo/registry/src/x.rs")
+        with self.assertRaisesRegex(pa.ArchiveError, "remap-path-prefix"):
+            pa.build(self.binary, VERSION, TARGET, self.dir / "out", root=self.root, home=self.HOME)
+
+    def test_accepting_the_leak_explicitly_still_builds(self) -> None:
+        self.binary.write_bytes(b"\x7fELF panic at /Users/fixture-builder/.cargo/registry/src/x.rs")
+        result = pa.build(
+            self.binary, VERSION, TARGET, self.dir / "out", root=self.root, home=self.HOME, allow_builder_paths=True
+        )
+        self.assertTrue(Path(result["archive"]).is_file())
+
+    def test_a_remapped_binary_builds(self) -> None:
+        self.binary.write_bytes(b"\x7fELF panic at /home/builder/.cargo/registry/src/x.rs")
+        result = pa.build(self.binary, VERSION, TARGET, self.dir / "out", root=self.root, home=self.HOME)
+        self.assertTrue(Path(result["archive"]).is_file())
+
+    def test_a_root_like_home_does_not_match_everything(self) -> None:
+        self.assertEqual(pa.builder_path_hits(self.binary, Path("/")), 0)
+
+
 class Verify(Base):
     def forged(self, entries: dict[str, tuple[bytes, int]], with_dir: bool = True) -> Path:
         archive = forge(self.dir / f"{STEM}.tar.gz", entries, with_dir)
