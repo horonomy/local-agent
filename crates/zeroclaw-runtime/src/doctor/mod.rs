@@ -93,14 +93,49 @@ impl DiagItem {
 
 /// Run diagnostics and return structured results (for API/web dashboard).
 pub fn diagnose(config: &Config) -> Vec<DiagResult> {
+    diagnose_scoped(config, DoctorScope::FULL)
+}
+
+/// Which product surfaces the running build actually has. Diagnostics for a surface
+/// that is absent are not reported: a build without a daemon has no daemon state to
+/// find, and one without a gateway has no gateway port to validate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoctorScope {
+    pub daemon: bool,
+    pub gateway: bool,
+}
+
+impl DoctorScope {
+    pub const FULL: Self = Self {
+        daemon: true,
+        gateway: true,
+    };
+    /// The `local-agent-minimal` profile: no daemon, no gateway.
+    pub const MINIMAL: Self = Self {
+        daemon: false,
+        gateway: false,
+    };
+}
+
+/// Run the synchronous diagnostics for the surfaces named by `scope`.
+pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     let mut items: Vec<DiagItem> = Vec::new();
 
     check_degraded_sections(config, &mut items);
     check_config_semantics(config, &mut items);
     check_workspace(config, &mut items);
-    check_daemon_state(config, &mut items);
+    if scope.daemon {
+        check_daemon_state(config, &mut items);
+    }
     check_environment(&mut items);
     check_cli_tools(&mut items);
+
+    if !scope.gateway {
+        items.retain(|item| {
+            !(item.message.starts_with("gateway port")
+                || item.message.contains("gateway.web_dist_dir"))
+        });
+    }
 
     items.into_iter().map(DiagItem::into_result).collect()
 }
@@ -237,7 +272,12 @@ async fn check_codex_auth_wiring(config: &Config) -> Vec<DiagResult> {
 
 /// Run the full Doctor suite and return the structured result used by CLI and RPC.
 pub async fn run_structured(config: &Config) -> Vec<DiagResult> {
-    let mut results = diagnose(config);
+    run_structured_scoped(config, DoctorScope::FULL).await
+}
+
+/// [`run_structured`] limited to the surfaces named by `scope`.
+pub async fn run_structured_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
+    let mut results = diagnose_scoped(config, scope);
     results.extend(check_codex_auth_wiring(config).await);
     results.extend(probe_models(config).await);
     results
@@ -287,7 +327,12 @@ pub(crate) async fn run_structured_with_probe(
 
 /// Run diagnostics and print human-readable report to stdout.
 pub async fn run(config: &Config) -> Result<()> {
-    let results = run_structured(config).await;
+    run_scoped(config, DoctorScope::FULL).await
+}
+
+/// [`run`] limited to the surfaces named by `scope`.
+pub async fn run_scoped(config: &Config, scope: DoctorScope) -> Result<()> {
+    let results = run_structured_scoped(config, scope).await;
 
     println!("🩺 ZeroClaw Doctor (enhanced)");
     println!();
@@ -2486,6 +2531,28 @@ mod tests {
         let ch_item = items.iter().find(|i| i.message.contains("channel"));
         assert!(ch_item.is_some());
         assert_eq!(ch_item.unwrap().severity, Severity::Warn);
+    }
+
+    /// A build without a daemon or gateway must not report a missing daemon state
+    /// file or validate a gateway port it cannot serve.
+    #[test]
+    fn minimal_scope_omits_daemon_and_gateway_diagnostics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.config_path = tmp.path().join("config.toml");
+
+        let full = diagnose_scoped(&config, DoctorScope::FULL);
+        assert!(full.iter().any(|r| r.category == "daemon"));
+        assert!(full.iter().any(|r| r.message.starts_with("gateway port")));
+
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(!minimal.iter().any(|r| r.category == "daemon"));
+        assert!(
+            !minimal
+                .iter()
+                .any(|r| r.message.starts_with("gateway port"))
+        );
+        assert!(minimal.iter().any(|r| r.category == "workspace"));
     }
 
     /// The Codex argument warning is raised where the tool is compiled in. In

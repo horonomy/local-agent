@@ -201,3 +201,17 @@ fn status_does_not_report_a_host_service() {
         "minimal status must not report a host service state; got: {stdout}"
     );
 }
+
+#[test]
+fn doctor_reports_only_diagnostics_the_profile_has() {
+    let output = run_with_config("", &["doctor"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("[daemon]") && !stdout.contains("gateway port"),
+        "minimal doctor must not report a daemon or gateway it does not have; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("[workspace]"),
+        "minimal doctor must still check the workspace; got: {stdout}"
+    );
+}

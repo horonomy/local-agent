@@ -12486,7 +12486,14 @@ Add pricing to the active provider profile or supply a catalog entry."
                 .await?;
                 Ok(())
             }
-            None => doctor::run(&config).await,
+            None => {
+                let scope = if cfg!(feature = "local-agent-minimal") {
+                    doctor::DoctorScope::MINIMAL
+                } else {
+                    doctor::DoctorScope::FULL
+                };
+                doctor::run_scoped(&config, scope).await
+            }
         },
 
         Commands::Channel { channel_command } => match channel_command {
