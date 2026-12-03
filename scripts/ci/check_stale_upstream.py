@@ -8,7 +8,9 @@ Checks (HORO-2436):
   3. A CNAME file, if one exists, does not name an upstream domain.
   4. Inherited docs (the rest of docs/book/src) never gain upstream references: each file
      is compared with the committed baseline, so the count can only go down.
-  5. With --binary, every `zeroclaw <command>` in the active docs' code is a real, current
+  5. Minimal-profile user strings and outbound HTTP identity never name upstream (F1,
+     HORO-2412); see IDENTITY_MESSAGES and IDENTITY_SOURCES.
+  6. With --binary, every `zeroclaw <command>` in the active docs' code is a real, current
      command of that binary.
 
 Usage:
@@ -43,6 +45,88 @@ UNSHIPPED_COMMANDS = {
         "plugin": "opt-in plugin host; the page states it is not in local-agent-minimal",
     },
 }
+
+# Fluent messages shown by the local-agent-minimal binary. Product name or upstream
+# ownership in them is a regression; `zeroclaw <command>` examples stay lowercase and pass.
+IDENTITY_LOCALES = ("en", "es", "fr", "ja", "zh-CN")
+IDENTITY_MESSAGES = {
+    "crates/zeroclaw-runtime/locales/{locale}/cli.ftl": (
+        "cli-about",
+        "cli-config-about",
+        "cli-status-title",
+        "cli-security-status-title",
+        "cli-skills-install-tier-community",
+        "cli-skills-install-tier-configured-registry",
+        "cli-skills-install-registry-not-configured",
+        "cli-standalone-daemon-owned",
+        "cli-config-data-dir-root-owner",
+        "cli-config-lifecycle-dir-root-owner",
+    ),
+    "crates/zeroclaw-runtime/locales/{locale}/tools.ftl": ("tool-proxy-config",),
+}
+IDENTITY_MESSAGE_BANNED = re.compile(r"ZeroClaw|zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b")
+# Source files whose string literals reach users or third-party servers in the minimal
+# build. Provenance (NOTICE, UPSTREAM.md, README attribution, LICENSE) and internal
+# identifiers (binary/crate names, ZEROCLAW_* variables) are deliberately not scanned.
+IDENTITY_SOURCES = {
+    "crates/zeroclaw-api/src/product_identity.rs": re.compile(r"(?i)^\s*pub const .*zeroclaw"),
+    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(r"zeroclaw-labs|\"ZeroClaw\""),
+    "crates/zeroclaw-tools/src/web_fetch.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
+    "crates/zeroclaw-tools/src/web_search_tool.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
+    "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|zeroclaw-weather"),
+    "crates/zeroclaw-hardware/src/datasheet.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
+    "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor"),
+    "src/main.rs": re.compile(r"ZeroClaw Status|theonlyhennygod|fastest, smallest"),
+}
+
+
+def ftl_messages(text: str) -> dict[str, str]:
+    messages: dict[str, str] = {}
+    key = None
+    for line in text.splitlines():
+        match = re.match(r"^([a-z][\w-]*)\s*=(.*)$", line)
+        if match:
+            key = match.group(1)
+            messages[key] = match.group(2)
+        elif key and line.startswith(" "):
+            messages[key] += "\n" + line
+        else:
+            key = None
+    return messages
+
+
+def identity_findings(root: Path) -> list[str]:
+    findings = []
+    in_repo = (root / "Cargo.toml").is_file()
+
+    def missing(name: str) -> None:
+        if in_repo:
+            findings.append(f"{name}: identity-guarded file is missing")
+
+    for template, keys in IDENTITY_MESSAGES.items():
+        for locale in IDENTITY_LOCALES:
+            name = template.format(locale=locale)
+            path = root / name
+            if not path.is_file():
+                missing(name)
+                continue
+            messages = ftl_messages(path.read_text(encoding="utf-8"))
+            for key in keys:
+                if key not in messages:
+                    # Other locales fall back to English for untranslated messages.
+                    if in_repo and locale == "en":
+                        findings.append(f"{name}: guarded message {key} is missing")
+                elif IDENTITY_MESSAGE_BANNED.search(messages[key]):
+                    findings.append(f"{name}: {key} names the upstream product")
+    for name, banned in IDENTITY_SOURCES.items():
+        path = root / name
+        if not path.is_file():
+            missing(name)
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if banned.search(line):
+                findings.append(f"{name}:{number}: upstream identity in user-visible string: {line.strip()[:100]}")
+    return findings
 
 
 def markdown_files(root: Path, entries: list[str]) -> list[Path]:
@@ -189,6 +273,7 @@ def load_baseline(root: Path) -> dict[str, int]:
 
 def run(root: Path, binary: str | None) -> list[str]:
     findings = active_findings(root) + book_toml_findings(root) + cname_findings(root)
+    findings += identity_findings(root)
     findings += ratchet_findings(inherited_counts(root), load_baseline(root))
     if binary:
         findings += command_findings(root, cli_commands(binary))

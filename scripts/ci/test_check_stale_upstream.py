@@ -171,5 +171,57 @@ class Commands(Fixture):
         self.assertEqual(len(gate.command_findings(self.root, self.commands)), 1)
 
 
+class Identity(Fixture):
+    def make_repo(self) -> None:
+        write(self.root, "Cargo.toml", "[package]\n")
+        for template, keys in gate.IDENTITY_MESSAGES.items():
+            for locale in gate.IDENTITY_LOCALES:
+                body = "".join(f"{key} = Local Agent text\n" for key in keys)
+                write(self.root, template.format(locale=locale), body)
+        for name in gate.IDENTITY_SOURCES:
+            write(self.root, name, 'let title = "Local Agent";\n')
+
+    def test_a_fixture_root_without_the_files_is_not_flagged(self) -> None:
+        self.assertEqual(gate.identity_findings(self.root), [])
+
+    def test_clean_repo_passes(self) -> None:
+        self.make_repo()
+        self.assertEqual(gate.identity_findings(self.root), [])
+
+    def test_upstream_product_name_in_a_guarded_message_is_caught(self) -> None:
+        self.make_repo()
+        write(self.root, "crates/zeroclaw-runtime/locales/ja/cli.ftl", "cli-status-title = 🦀 ZeroClaw Status\n")
+        findings = gate.identity_findings(self.root)
+        self.assertTrue(any("ja/cli.ftl" in f and "cli-status-title" in f for f in findings))
+
+    def test_command_examples_in_a_guarded_message_are_allowed(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/locales/en/tools.ftl",
+            "tool-proxy-config = Manage Local Agent proxy (zeroclaw | services)\n",
+        )
+        self.assertEqual(gate.identity_findings(self.root), [])
+
+    def test_upstream_http_identity_in_source_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-providers/src/openrouter.rs",
+            '.header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")\n',
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("openrouter.rs:1", findings[0])
+
+    def test_a_deleted_guarded_file_fails_in_a_real_repo(self) -> None:
+        self.make_repo()
+        (self.root / "src/main.rs").unlink()
+        self.assertTrue(any("src/main.rs" in f for f in gate.identity_findings(self.root)))
+
+    def test_the_real_repository_passes(self) -> None:
+        self.assertEqual(gate.identity_findings(gate.ROOT), [])
+
+
 if __name__ == "__main__":
     unittest.main()
