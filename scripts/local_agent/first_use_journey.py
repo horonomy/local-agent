@@ -82,6 +82,19 @@ class Pty:
             self.pump(0.3)
         return needle in self.text[start:]
 
+    def settle(self, quiet: float = 0.8, limit: float = 8.0) -> None:
+        """Read until the screen has been quiet for `quiet` seconds (a prompt that matched early may still be drawing)."""
+        end = time.time() + limit
+        last = len(self.text)
+        quiet_since = time.time()
+        while time.time() < end:
+            self.pump(0.2)
+            if len(self.text) != last:
+                last = len(self.text)
+                quiet_since = time.time()
+            elif time.time() - quiet_since >= quiet:
+                return
+
     def wait_exit(self, deadline: float) -> None:
         """Read output until the child exits or the deadline passes."""
         end = time.time() + deadline
@@ -164,8 +177,14 @@ def run_journey(binary: str, deadline: float) -> dict:
                     steps[f"prompt_{needle}"] = False
                     break
                 steps[f"prompt_{needle}"] = True
+                p.settle()
                 mark = len(p.text)
-                p.send(ENTER)
+                if needle == "model" and "Type a model ID" not in p.text[-1500:]:
+                    # No model catalogue (no local Ollama on this machine): the prompt is free text,
+                    # so answer with a synthetic name. With a catalogue it is a selector and Enter picks the first.
+                    p.send(b"first_use_model" + ENTER)
+                else:
+                    p.send(ENTER)
             steps["provider_done"] = p.expect("[✓] Model provider", deadline, since=mark)
             # Risk profile: the first preset (Locked Down) is the default.
             steps["risk_row"] = goto_row(p, "Risk profile")
