@@ -32,6 +32,11 @@ use tokio::process::Child;
 use tokio::process::Command as TokioCommand;
 use zeroclaw_config::schema::{Config, resolve_runtime_dirs};
 
+mod host;
+
+use host::{CommandRunner, HostOs, ServiceHost, SystemRunner, real_uid};
+use std::ffi::{OsStr, OsString};
+
 const SERVICE_LABEL: &str = "com.zeroclaw.daemon";
 const WINDOWS_TASK_NAME: &str = "ZeroClaw Daemon";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
@@ -1847,95 +1852,104 @@ fn linux_openrc_log_dir(config: &Config) -> PathBuf {
 
 /// Returns whether the ZeroClaw daemon service is currently running.
 pub fn is_running(config: &Config) -> bool {
-    if cfg!(target_os = "macos") {
-        run_capture(Command::new("launchctl").arg("list"))
+    ServiceHost::real().is_some_and(|host| is_running_with(&host, config))
+}
+
+fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
+    match host.os {
+        HostOs::Macos => host
+            .run_capture("launchctl", ["list"])
             .map(|out| out.lines().any(|l| l.contains(SERVICE_LABEL)))
-            .unwrap_or(false)
-    } else if cfg!(target_os = "linux") {
-        is_running_linux(config)
-    } else if cfg!(target_os = "windows") {
-        run_capture(Command::new("schtasks").args([
-            "/Query",
-            "/TN",
-            WINDOWS_TASK_NAME,
-            "/FO",
-            "LIST",
-        ]))
-        .map(|out| out.contains("Running"))
-        .unwrap_or(false)
-    } else {
-        false
+            .unwrap_or(false),
+        HostOs::Linux => is_running_linux(host, config),
+        HostOs::Windows => host
+            .run_capture(
+                "schtasks",
+                ["/Query", "/TN", WINDOWS_TASK_NAME, "/FO", "LIST"],
+            )
+            .map(|out| out.contains("Running"))
+            .unwrap_or(false),
     }
 }
 
-fn is_running_linux(config: &Config) -> bool {
+fn is_running_linux(host: &ServiceHost, config: &Config) -> bool {
     // Try systemd first, then OpenRC — mirrors detect_init_system() order
-    if run_capture(Command::new("systemctl").args(linux_systemd_action_args(config, "is-active")))
+    if host
+        .run_capture("systemctl", linux_systemd_action_args(config, "is-active"))
         .map(|out| out.trim() == "active")
         .unwrap_or(false)
     {
         return true;
     }
-    run_capture(Command::new("rc-service").args(linux_openrc_action_args(config, "status")))
+    host.run_capture("rc-service", linux_openrc_action_args(config, "status"))
         .map(|out| out.contains("started"))
         .unwrap_or(false)
 }
 
+const UNSUPPORTED_SERVICE_OS: &str = "Service management is supported on macOS and Linux only";
+
 pub fn install(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        install_macos(config)
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        install_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        install_windows(config)
-    } else {
-        anyhow::bail!("Service management is supported on macOS and Linux only");
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    install_with(&host, config, init_system)
+}
+
+fn install_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match host.os {
+        HostOs::Macos => install_macos(host, config),
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            install_linux(host, config, resolved)
+        }
+        HostOs::Windows => install_windows(host, config),
     }
 }
 
 pub fn start(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        // Ensure the Homebrew var directory exists before launchd tries to use it.
-        // The plist may reference this path for WorkingDirectory and log files.
-        let exe = std::env::current_exe().ok();
-        if let Some(ref exe_path) = exe
-            && let Some(var_dir) = homebrew_var_dir_from_exe(exe_path)
-        {
-            let _ = fs::create_dir_all(&var_dir);
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    start_with(&host, config, init_system)
+}
+
+fn start_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match host.os {
+        HostOs::Macos => {
+            // Ensure the Homebrew var directory exists before launchd tries to use it.
+            // The plist may reference this path for WorkingDirectory and log files.
+            if let Some(exe_path) = host.exe.as_deref()
+                && let Some(var_dir) = homebrew_var_dir_from_exe(exe_path)
+            {
+                let _ = fs::create_dir_all(&var_dir);
+            }
+            let plist = host.macos_service_file()?;
+            host.run_checked(
+                "launchctl",
+                [OsStr::new("load"), OsStr::new("-w"), plist.as_os_str()],
+            )?;
+            host.run_checked("launchctl", ["start", SERVICE_LABEL])?;
+            println!("✅ Service started");
+            Ok(())
         }
-        let plist = macos_service_file()?;
-        run_checked(Command::new("launchctl").arg("load").arg("-w").arg(&plist))?;
-        run_checked(Command::new("launchctl").arg("start").arg(SERVICE_LABEL))?;
-        println!("✅ Service started");
-        Ok(())
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        start_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        let _ = config;
-        run_checked(Command::new("schtasks").args(["/Run", "/TN", windows_task_name()]))?;
-        println!("✅ Service started");
-        Ok(())
-    } else {
-        let _ = config;
-        anyhow::bail!("Service management is supported on macOS and Linux only")
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            start_linux(host, config, resolved)
+        }
+        HostOs::Windows => {
+            let _ = config;
+            host.run_checked("schtasks", ["/Run", "/TN", windows_task_name()])?;
+            println!("✅ Service started");
+            Ok(())
+        }
     }
 }
 
-fn start_linux(config: &Config, init_system: InitSystem) -> Result<()> {
+fn start_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]))?;
-            run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "start")),
-            )?;
-            warn_if_systemd_user_linger_disabled();
+            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+            host.run_checked("systemctl", linux_systemd_action_args(config, "start"))?;
+            warn_if_systemd_user_linger_disabled(host);
         }
         InitSystem::Openrc => {
-            run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "start")),
-            )?;
+            host.run_checked("rc-service", linux_openrc_action_args(config, "start"))?;
         }
         InitSystem::Auto => anyhow::bail!("init system must be resolved before service start"),
     }
@@ -1944,43 +1958,43 @@ fn start_linux(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 pub fn stop(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        let plist = macos_service_file()?;
-        let _ = run_checked(Command::new("launchctl").arg("stop").arg(SERVICE_LABEL));
-        let _ = run_checked(
-            Command::new("launchctl")
-                .arg("unload")
-                .arg("-w")
-                .arg(&plist),
-        );
-        println!("✅ Service stopped");
-        Ok(())
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        stop_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        let _ = config;
-        let task_name = windows_task_name();
-        let _ = run_checked(Command::new("schtasks").args(["/End", "/TN", task_name]));
-        println!("✅ Service stopped");
-        Ok(())
-    } else {
-        let _ = config;
-        anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    stop_with(&host, config, init_system)
+}
+
+fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match host.os {
+        HostOs::Macos => {
+            let plist = host.macos_service_file()?;
+            let _ = host.run_checked("launchctl", ["stop", SERVICE_LABEL]);
+            let _ = host.run_checked(
+                "launchctl",
+                [OsStr::new("unload"), OsStr::new("-w"), plist.as_os_str()],
+            );
+            println!("✅ Service stopped");
+            Ok(())
+        }
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            stop_linux(host, config, resolved)
+        }
+        HostOs::Windows => {
+            let _ = config;
+            let task_name = windows_task_name();
+            let _ = host.run_checked("schtasks", ["/End", "/TN", task_name]);
+            println!("✅ Service stopped");
+            Ok(())
+        }
     }
 }
 
-fn stop_linux(config: &Config, init_system: InitSystem) -> Result<()> {
+fn stop_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            let _ = run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "stop")),
-            );
+            let _ = host.run_checked("systemctl", linux_systemd_action_args(config, "stop"));
         }
         InitSystem::Openrc => {
-            let _ = run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "stop")),
-            );
+            let _ = host.run_checked("rc-service", linux_openrc_action_args(config, "stop"));
         }
         InitSystem::Auto => anyhow::bail!("init system must be resolved before service stop"),
     }
@@ -1989,40 +2003,33 @@ fn stop_linux(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 pub fn restart(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        stop(config, init_system)?;
-        start(config, init_system)?;
-        println!("✅ Service restarted");
-        return Ok(());
-    }
-
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return restart_linux(config, resolved);
-    }
-
-    if cfg!(target_os = "windows") {
-        stop(config, init_system)?;
-        start(config, init_system)?;
-        println!("✅ Service restarted");
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    restart_with(&host, config, init_system)
 }
 
-fn restart_linux(config: &Config, init_system: InitSystem) -> Result<()> {
+fn restart_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match host.os {
+        HostOs::Macos | HostOs::Windows => {
+            stop_with(host, config, init_system)?;
+            start_with(host, config, init_system)?;
+            println!("✅ Service restarted");
+            Ok(())
+        }
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            restart_linux(host, config, resolved)
+        }
+    }
+}
+
+fn restart_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]))?;
-            run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "restart")),
-            )?;
+            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+            host.run_checked("systemctl", linux_systemd_action_args(config, "restart"))?;
         }
         InitSystem::Openrc => {
-            run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "restart")),
-            )?;
+            host.run_checked("rc-service", linux_openrc_action_args(config, "restart"))?;
         }
         InitSystem::Auto => anyhow::bail!("init system must be resolved before service restart"),
     }
@@ -2031,70 +2038,71 @@ fn restart_linux(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 pub fn status(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        let out = run_capture(Command::new("launchctl").arg("list"))?;
-        let running = out.lines().any(|line| line.contains(SERVICE_LABEL));
-        println!(
-            "Service: {}",
-            if running {
-                "✅ running/loaded"
-            } else {
-                "❌ not loaded"
-            }
-        );
-        println!("Unit: {}", macos_service_file()?.display().to_string());
-        return Ok(());
-    }
-
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return status_linux(config, resolved);
-    }
-
-    if cfg!(target_os = "windows") {
-        let _ = config;
-        let task_name = windows_task_name();
-        match windows_task_running(task_name) {
-            Ok(Some(running)) => {
-                println!(
-                    "Service: {}",
-                    if running {
-                        "✅ running"
-                    } else {
-                        "❌ not running"
-                    }
-                );
-                println!("Task: {}", task_name);
-            }
-            Ok(None) => {
-                println!("Service: ❌ not installed");
-            }
-            Err(error) => return Err(error),
-        }
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    status_with(&host, config, init_system)
 }
 
-fn status_linux(config: &Config, init_system: InitSystem) -> Result<()> {
+fn status_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match host.os {
+        HostOs::Macos => {
+            let out = host.run_capture("launchctl", ["list"])?;
+            let running = out.lines().any(|line| line.contains(SERVICE_LABEL));
+            println!(
+                "Service: {}",
+                if running {
+                    "✅ running/loaded"
+                } else {
+                    "❌ not loaded"
+                }
+            );
+            println!("Unit: {}", host.macos_service_file()?.display().to_string());
+            Ok(())
+        }
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            status_linux(host, config, resolved)
+        }
+        HostOs::Windows => {
+            let _ = config;
+            let task_name = windows_task_name();
+            match windows_task_running(host, task_name) {
+                Ok(Some(running)) => {
+                    println!(
+                        "Service: {}",
+                        if running {
+                            "✅ running"
+                        } else {
+                            "❌ not running"
+                        }
+                    );
+                    println!("Task: {}", task_name);
+                }
+                Ok(None) => {
+                    println!("Service: ❌ not installed");
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        }
+    }
+}
+
+fn status_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            let out = run_capture(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "is-active")),
-            )
-            .unwrap_or_else(|_| "unknown".into());
+            let out = host
+                .run_capture("systemctl", linux_systemd_action_args(config, "is-active"))
+                .unwrap_or_else(|_| "unknown".into());
             println!("Service state: {}", out.trim());
             println!(
                 "Unit: {}",
-                linux_systemd_unit_file(config)?.display().to_string()
+                host.linux_systemd_unit_file(config)?.display().to_string()
             );
         }
         InitSystem::Openrc => {
-            let out = run_capture(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "status")),
-            )
-            .unwrap_or_else(|_| "unknown".into());
+            let out = host
+                .run_capture("rc-service", linux_openrc_action_args(config, "status"))
+                .unwrap_or_else(|_| "unknown".into());
             println!("Service state: {}", out.trim());
             println!("Unit: /etc/init.d/{}", linux_openrc_service(config));
         }
@@ -2104,22 +2112,30 @@ fn status_linux(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 pub fn logs(config: &Config, init_system: InitSystem, lines: usize, follow: bool) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        return logs_macos(config, lines, follow);
-    }
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return logs_linux(config, resolved, lines, follow);
-    }
-    if cfg!(target_os = "windows") {
-        return logs_windows(config, lines, follow);
-    }
-    anyhow::bail!("Service log viewing is supported on macOS, Linux, and Windows only")
+    let host = ServiceHost::real()
+        .context("Service log viewing is supported on macOS, Linux, and Windows only")?;
+    logs_with(&host, config, init_system, lines, follow)
 }
 
-fn logs_macos(config: &Config, lines: usize, follow: bool) -> Result<()> {
-    let exe = std::env::current_exe().ok();
-    let homebrew_var_dir = exe.as_ref().and_then(|e| homebrew_var_dir_from_exe(e));
+fn logs_with(
+    host: &ServiceHost,
+    config: &Config,
+    init_system: InitSystem,
+    lines: usize,
+    follow: bool,
+) -> Result<()> {
+    match host.os {
+        HostOs::Macos => logs_macos(host, config, lines, follow),
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            logs_linux(host, config, resolved, lines, follow)
+        }
+        HostOs::Windows => logs_windows(host, config, lines, follow),
+    }
+}
+
+fn logs_macos(host: &ServiceHost, config: &Config, lines: usize, follow: bool) -> Result<()> {
+    let homebrew_var_dir = host.exe.as_ref().and_then(|e| homebrew_var_dir_from_exe(e));
     let logs_dir = if let Some(ref var_dir) = homebrew_var_dir {
         var_dir.join("logs")
     } else {
@@ -2145,18 +2161,23 @@ fn logs_macos(config: &Config, lines: usize, follow: bool) -> Result<()> {
         );
     }
     report_empty_capture(&targets, &logs_dir, follow);
-    tail_files(&targets, lines, follow)
+    tail_files(host, &targets, lines, follow)
 }
 
-fn logs_linux(config: &Config, init_system: InitSystem, lines: usize, follow: bool) -> Result<()> {
+fn logs_linux(
+    host: &ServiceHost,
+    config: &Config,
+    init_system: InitSystem,
+    lines: usize,
+    follow: bool,
+) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
             let args = linux_journalctl_args(config, lines, follow);
-            let status = Command::new("journalctl")
-                .args(&args)
-                .status()
+            let status = host
+                .run_status("journalctl", &args)
                 .context("Failed to run journalctl")?;
-            if !status.success() {
+            if !status.success {
                 bail!("journalctl exited with non-zero status");
             }
         }
@@ -2176,14 +2197,14 @@ fn logs_linux(config: &Config, init_system: InitSystem, lines: usize, follow: bo
                 );
             }
             report_empty_capture(&targets, &log_dir, follow);
-            tail_files(&targets, lines, follow)?;
+            tail_files(host, &targets, lines, follow)?;
         }
         InitSystem::Auto => anyhow::bail!("init system must be resolved before reading logs"),
     }
     Ok(())
 }
 
-fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
+fn logs_windows(host: &ServiceHost, config: &Config, lines: usize, follow: bool) -> Result<()> {
     let logs_dir = config
         .config_path
         .parent()
@@ -2208,7 +2229,7 @@ fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
             if label_each {
                 println!("==> {} <==", path.display());
             }
-            run_get_content(path, lines, false)?;
+            run_get_content(host, path, lines, false)?;
         }
         return Ok(());
     }
@@ -2216,12 +2237,12 @@ fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
     // `Get-Content -Wait` blocks on one path, so only the primary stream is followed.
     for path in rest {
         println!("==> {} <==", path.display());
-        run_get_content(path, lines, false)?;
+        run_get_content(host, path, lines, false)?;
     }
     if label_each {
         println!("==> {} <==", primary.display());
     }
-    run_get_content(primary, lines, true)
+    run_get_content(host, primary, lines, true)
 }
 
 fn get_content_command(path: &Path, lines: usize, follow: bool) -> String {
@@ -2230,12 +2251,14 @@ fn get_content_command(path: &Path, lines: usize, follow: bool) -> String {
     format!("Get-Content -LiteralPath '{quoted}' -Encoding UTF8 -Tail {lines}{wait}")
 }
 
-fn run_get_content(path: &Path, lines: usize, follow: bool) -> Result<()> {
-    let status = Command::new("powershell")
-        .args(["-Command", &get_content_command(path, lines, follow)])
-        .status()
+fn run_get_content(host: &ServiceHost, path: &Path, lines: usize, follow: bool) -> Result<()> {
+    let status = host
+        .run_status(
+            "powershell",
+            ["-Command", &get_content_command(path, lines, follow)],
+        )
         .context("Failed to run PowerShell Get-Content")?;
-    if !status.success() {
+    if !status.success {
         bail!("PowerShell Get-Content exited with non-zero status");
     }
     Ok(())
@@ -2272,21 +2295,23 @@ fn windows_task_state_from_exit_code(code: Option<i32>) -> Result<WindowsTaskSta
     }
 }
 
-fn windows_task_state(task_name: &str) -> Result<WindowsTaskState> {
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &windows_task_state_command(task_name),
-        ])
-        .status()
+fn windows_task_state(host: &ServiceHost, task_name: &str) -> Result<WindowsTaskState> {
+    let status = host
+        .run_status(
+            "powershell",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &windows_task_state_command(task_name),
+            ],
+        )
         .context("Failed to query the Windows scheduled task state")?;
-    windows_task_state_from_exit_code(status.code())
+    windows_task_state_from_exit_code(status.code)
 }
 
-fn windows_task_running(task_name: &str) -> Result<Option<bool>> {
-    Ok(match windows_task_state(task_name)? {
+fn windows_task_running(host: &ServiceHost, task_name: &str) -> Result<Option<bool>> {
+    Ok(match windows_task_state(host, task_name)? {
         WindowsTaskState::Running => Some(true),
         WindowsTaskState::Queued | WindowsTaskState::Idle => Some(false),
         WindowsTaskState::Missing => None,
@@ -2314,17 +2339,19 @@ fn windows_task_replaceable_from_exit_code(code: Option<i32>) -> Result<()> {
     }
 }
 
-fn ensure_windows_task_replaceable(task_name: &str) -> Result<()> {
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &windows_task_replaceable_command(task_name),
-        ])
-        .status()
+fn ensure_windows_task_replaceable(host: &ServiceHost, task_name: &str) -> Result<()> {
+    let status = host
+        .run_status(
+            "powershell",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &windows_task_replaceable_command(task_name),
+            ],
+        )
         .context("Failed to check whether the Windows scheduled task can be replaced")?;
-    windows_task_replaceable_from_exit_code(status.code())
+    windows_task_replaceable_from_exit_code(status.code)
 }
 
 fn service_log_targets(primary: &Path, secondary: &Path) -> Vec<PathBuf> {
@@ -2371,91 +2398,100 @@ fn report_empty_capture(targets: &[PathBuf], logs_dir: &Path, follow: bool) {
     }
 }
 
+fn tail_args(paths: &[PathBuf], lines: usize, follow: bool) -> Vec<OsString> {
+    let mut args = vec![OsString::from("-n"), OsString::from(lines.to_string())];
+    if follow {
+        args.push(OsString::from("-f"));
+    }
+    args.extend(paths.iter().map(|path| path.as_os_str().to_os_string()));
+    args
+}
+
+#[cfg(test)]
 fn tail_command(paths: &[PathBuf], lines: usize, follow: bool) -> Command {
     let mut command = Command::new("tail");
-    command.arg("-n").arg(lines.to_string());
-    if follow {
-        command.arg("-f");
-    }
-    command.args(paths);
+    command.args(tail_args(paths, lines, follow));
     command
 }
 
-fn tail_files(paths: &[PathBuf], lines: usize, follow: bool) -> Result<()> {
+fn tail_files(host: &ServiceHost, paths: &[PathBuf], lines: usize, follow: bool) -> Result<()> {
     if paths.is_empty() {
         bail!("No log files to tail");
     }
-    let status = tail_command(paths, lines, follow)
-        .status()
+    let status = host
+        .run_status("tail", tail_args(paths, lines, follow))
         .context("Failed to run tail")?;
-    if !status.success() {
+    if !status.success {
         bail!("tail exited with non-zero status");
     }
     Ok(())
 }
 
 pub fn uninstall(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        ensure_linux_default_install_scope(config, "uninstall")?;
-        stop_linux(config, resolved)?;
-        return uninstall_linux(config, resolved);
-    }
-
-    stop(config, init_system)?;
-
-    if cfg!(target_os = "macos") {
-        let file = macos_service_file()?;
-        if file.exists() {
-            fs::remove_file(&file)
-                .with_context(|| format!("Failed to remove {}", file.display().to_string()))?;
-        }
-        println!("✅ Service uninstalled ({})", file.display().to_string());
-        return Ok(());
-    }
-
-    if cfg!(target_os = "windows") {
-        let task_name = windows_task_name();
-        let _ = run_checked(Command::new("schtasks").args(["/Delete", "/TN", task_name, "/F"]));
-        // Remove the wrapper script. It now lives in the config dir root, but
-        // older installs left it under logs/ — clean up both so an upgrade
-        // doesn't strand the legacy copy.
-        let base_dir = config
-            .config_path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from);
-        for wrapper in [
-            base_dir.join("zeroclaw-daemon.cmd"),
-            base_dir.join("logs").join("zeroclaw-daemon.cmd"),
-        ] {
-            if wrapper.exists() {
-                fs::remove_file(&wrapper).ok();
-            }
-        }
-        println!("✅ Service uninstalled");
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    uninstall_with(&host, config, init_system)
 }
 
-fn uninstall_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            let file = linux_service_file(config)?;
+fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    if host.os == HostOs::Linux {
+        let resolved = init_system.resolve()?;
+        ensure_linux_default_install_scope(config, "uninstall")?;
+        stop_linux(host, config, resolved)?;
+        return uninstall_linux(host, config, resolved);
+    }
+
+    stop_with(host, config, init_system)?;
+
+    match host.os {
+        HostOs::Macos => {
+            let file = host.macos_service_file()?;
             if file.exists() {
                 fs::remove_file(&file)
                     .with_context(|| format!("Failed to remove {}", file.display().to_string()))?;
             }
-            let _ = run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]));
+            println!("✅ Service uninstalled ({})", file.display().to_string());
+            Ok(())
+        }
+        HostOs::Windows => {
+            let task_name = windows_task_name();
+            let _ = host.run_checked("schtasks", ["/Delete", "/TN", task_name, "/F"]);
+            // Remove the wrapper script. It now lives in the config dir root, but
+            // older installs left it under logs/ — clean up both so an upgrade
+            // doesn't strand the legacy copy.
+            let base_dir = config
+                .config_path
+                .parent()
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            for wrapper in [
+                base_dir.join("zeroclaw-daemon.cmd"),
+                base_dir.join("logs").join("zeroclaw-daemon.cmd"),
+            ] {
+                if wrapper.exists() {
+                    fs::remove_file(&wrapper).ok();
+                }
+            }
+            println!("✅ Service uninstalled");
+            Ok(())
+        }
+        HostOs::Linux => unreachable!("Linux uninstall returns above"),
+    }
+}
+
+fn uninstall_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    match init_system {
+        InitSystem::Systemd => {
+            let file = host.linux_service_file(config)?;
+            if file.exists() {
+                fs::remove_file(&file)
+                    .with_context(|| format!("Failed to remove {}", file.display().to_string()))?;
+            }
+            let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
             println!("✅ Service uninstalled ({})", file.display().to_string());
         }
         InitSystem::Openrc => {
             let init_script = Path::new("/etc/init.d/zeroclaw");
             if init_script.exists() {
-                if let Err(err) =
-                    run_checked(Command::new("rc-update").args(["del", "zeroclaw", "default"]))
-                {
+                if let Err(err) = host.run_checked("rc-update", ["del", "zeroclaw", "default"]) {
                     eprintln!(
                         "⚠️  Warning: Could not remove zeroclaw from OpenRC default runlevel: {err}"
                     );
@@ -2542,13 +2578,13 @@ mod homebrew_tests {
     }
 }
 
-fn install_macos(config: &Config) -> Result<()> {
-    let file = macos_service_file()?;
+fn install_macos(host: &ServiceHost, config: &Config) -> Result<()> {
+    let file = host.macos_service_file()?;
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
+    let exe = host.exe_path()?;
 
     // When installed via Homebrew, use the Homebrew var directory for runtime
     // data so that `brew services start zeroclaw` works out of the box.
@@ -2633,23 +2669,23 @@ fn render_macos_launch_agent_plist(
     )
 }
 
-fn install_linux(config: &Config, init_system: InitSystem) -> Result<()> {
+fn install_linux(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     ensure_linux_default_install_scope(config, "install")?;
 
     match init_system {
-        InitSystem::Systemd => install_linux_systemd(config),
+        InitSystem::Systemd => install_linux_systemd(host, config),
         InitSystem::Openrc => install_linux_openrc(config),
         InitSystem::Auto => anyhow::bail!("init system must be resolved before service install"),
     }
 }
 
-fn install_linux_systemd(config: &Config) -> Result<()> {
-    let file = linux_service_file(config)?;
+fn install_linux_systemd(host: &ServiceHost, config: &Config) -> Result<()> {
+    let file = host.linux_service_file(config)?;
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
+    let exe = host.exe_path()?;
     let unit = format!(
         "[Unit]\n\
          Description=ZeroClaw daemon\n\
@@ -3282,8 +3318,8 @@ fn install_linux_openrc(config: &Config) -> Result<()> {
     Ok(())
 }
 
-fn install_windows(config: &Config) -> Result<()> {
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
+fn install_windows(host: &ServiceHost, config: &Config) -> Result<()> {
+    let exe = host.exe_path()?;
     let base_dir = config
         .config_path
         .parent()
@@ -3292,10 +3328,13 @@ fn install_windows(config: &Config) -> Result<()> {
     let logs_dir = base_dir.join("logs");
     let action = windows_task_action(&exe, &base_dir)?;
     let task_name = windows_task_name();
-    ensure_windows_task_replaceable(task_name)?;
-    run_checked(Command::new("schtasks").args([
-        "/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &action, "/RL", "LIMITED", "/F",
-    ]))?;
+    ensure_windows_task_replaceable(host, task_name)?;
+    host.run_checked(
+        "schtasks",
+        [
+            "/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &action, "/RL", "LIMITED", "/F",
+        ],
+    )?;
 
     println!("✅ Installed Windows scheduled task: {}", task_name);
     println!("   Action: {}", action);
@@ -3329,48 +3368,35 @@ fn windows_task_action(exe: &Path, config_dir: &Path) -> Result<String> {
     Ok(action)
 }
 
-fn macos_service_file() -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    Ok(home
-        .join("Library")
-        .join("LaunchAgents")
-        .join(format!("{SERVICE_LABEL}.plist")))
-}
-
-fn linux_service_file(config: &Config) -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    // `service install` remains default-instance only; named instances can be
-    // managed when operators provide matching units themselves.
-    let _ = config;
-    Ok(home
-        .join(".config")
-        .join("systemd")
-        .join("user")
-        .join("zeroclaw.service"))
-}
-
-fn linux_systemd_unit_file(config: &Config) -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    Ok(home
-        .join(".config")
-        .join("systemd")
-        .join("user")
-        .join(linux_systemd_unit(config)))
-}
-
-fn run_checked(command: &mut Command) -> Result<()> {
-    let output = command.output().context("Failed to spawn command")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Command failed: {}", stderr.trim());
+impl ServiceHost {
+    fn macos_service_file(&self) -> Result<PathBuf> {
+        Ok(self
+            .home_dir()?
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{SERVICE_LABEL}.plist")))
     }
-    Ok(())
+
+    fn linux_service_file(&self, config: &Config) -> Result<PathBuf> {
+        let home = self.home_dir()?;
+        // `service install` remains default-instance only; named instances can be
+        // managed when operators provide matching units themselves.
+        let _ = config;
+        Ok(home
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join("zeroclaw.service"))
+    }
+
+    fn linux_systemd_unit_file(&self, config: &Config) -> Result<PathBuf> {
+        Ok(self
+            .home_dir()?
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join(linux_systemd_unit(config)))
+    }
 }
 
 pub fn run_capture(command: &mut Command) -> Result<String> {
@@ -3388,18 +3414,6 @@ pub fn xml_escape(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-#[cfg(unix)]
-fn current_loginctl_user_target() -> Option<String> {
-    // SAFETY: getuid() has no preconditions and returns the real UID of the
-    // process. loginctl accepts the numeric UID, which avoids trusting $USER.
-    Some(unsafe { libc::getuid() }.to_string())
-}
-
-#[cfg(not(unix))]
-fn current_loginctl_user_target() -> Option<String> {
-    None
 }
 
 fn parse_loginctl_linger_property(output: &str) -> Option<bool> {
@@ -3420,18 +3434,27 @@ fn parse_loginctl_linger_property(output: &str) -> Option<bool> {
 }
 
 pub(crate) fn systemd_user_linger_status() -> SystemdUserLinger {
-    let Some(user) = current_loginctl_user_target() else {
+    systemd_user_linger_status_with(&SystemRunner, real_uid())
+}
+
+fn systemd_user_linger_status_with(
+    runner: &dyn CommandRunner,
+    uid: Option<u32>,
+) -> SystemdUserLinger {
+    let Some(user) = uid.map(|uid| uid.to_string()) else {
         return SystemdUserLinger::Unknown;
     };
 
-    let output = Command::new("loginctl")
-        .args(["show-user", user.as_str(), "--property=Linger"])
-        .output();
+    let args = [
+        OsString::from("show-user"),
+        OsString::from(user.as_str()),
+        OsString::from("--property=Linger"),
+    ];
 
-    match output {
+    match runner.output("loginctl", &args) {
         Ok(output) => systemd_user_linger_status_from_output(
             user,
-            output.status.success(),
+            output.success,
             &String::from_utf8_lossy(&output.stdout),
         ),
         Err(_) => SystemdUserLinger::Unknown,
@@ -3461,8 +3484,10 @@ fn systemd_linger_hint(user: &str) -> String {
     )
 }
 
-fn warn_if_systemd_user_linger_disabled() {
-    if let SystemdUserLinger::Disabled { user } = systemd_user_linger_status() {
+fn warn_if_systemd_user_linger_disabled(host: &ServiceHost) {
+    if let SystemdUserLinger::Disabled { user } =
+        systemd_user_linger_status_with(host.runner.as_ref(), host.uid)
+    {
         eprintln!("⚠️  {}", systemd_linger_hint(&user));
     }
 }
@@ -4300,8 +4325,10 @@ mod linux_service_tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn linux_service_file_stays_default_for_install_path() {
-        let file =
-            linux_service_file(&config_at("/home/user/.zeroclaw-p100-104/config.toml")).unwrap();
+        let file = ServiceHost::real()
+            .unwrap()
+            .linux_service_file(&config_at("/home/user/.zeroclaw-p100-104/config.toml"))
+            .unwrap();
         let path = file.to_string_lossy();
         assert!(path.ends_with(".config/systemd/user/zeroclaw.service"));
     }
@@ -4336,7 +4363,9 @@ mod service_helper_tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn run_checked_errors_on_non_zero_status() {
-        let err = run_checked(Command::new("sh").args(["-c", "exit 17"]))
+        let err = ServiceHost::real()
+            .unwrap()
+            .run_checked("sh", ["-c", "exit 17"])
             .expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Command failed"));
     }
@@ -4344,7 +4373,10 @@ mod service_helper_tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn linux_service_file_has_expected_suffix() {
-        let file = linux_service_file(&Config::default()).unwrap();
+        let file = ServiceHost::real()
+            .unwrap()
+            .linux_service_file(&Config::default())
+            .unwrap();
         let path = file.to_string_lossy();
         assert!(path.ends_with(".config/systemd/user/zeroclaw.service"));
     }
@@ -4442,7 +4474,9 @@ mod service_helper_tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn run_checked_errors_on_non_zero_status_windows() {
-        let err = run_checked(Command::new("cmd").args(["/C", "exit /b 17"]))
+        let err = ServiceHost::real()
+            .unwrap()
+            .run_checked("cmd", ["/C", "exit /b 17"])
             .expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Command failed"));
     }
@@ -4610,7 +4644,7 @@ mod service_helper_tests {
     #[test]
     fn tail_files_errors_on_missing_file() {
         let missing = PathBuf::from("/tmp/zeroclaw-test-nonexistent-log-file.log");
-        let result = tail_files(&[missing], 10, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[missing], 10, false);
         assert!(result.is_err(), "tail on missing file should fail");
     }
 
@@ -4620,7 +4654,7 @@ mod service_helper_tests {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let log = dir.path().join("test-tail.log");
         fs::write(&log, "line1\nline2\nline3\nline4\nline5\n").unwrap();
-        let result = tail_files(&[log], 3, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[log], 3, false);
         assert!(result.is_ok(), "tail on existing file should succeed");
     }
 
@@ -4632,13 +4666,13 @@ mod service_helper_tests {
         let second = dir.path().join("second.log");
         fs::write(&first, "first\n").unwrap();
         fs::write(&second, "second\n").unwrap();
-        let result = tail_files(&[first, second], 3, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[first, second], 3, false);
         assert!(result.is_ok(), "tail on two existing files should succeed");
     }
 
     #[test]
     fn tail_files_rejects_an_empty_selection() {
-        let result = tail_files(&[], 10, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[], 10, false);
         assert!(result.is_err(), "tail with no paths should fail");
     }
 
