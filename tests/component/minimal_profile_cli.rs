@@ -9,6 +9,11 @@ fn run_zeroclaw(config_dir: &std::path::Path, args: &[&str]) -> std::process::Ou
         .arg("--config-dir")
         .arg(config_dir)
         .args(args)
+        // A regression must never reach this host's launchctl/systemctl: the child gets
+        // no inherited environment and an unresolvable PATH, so no service manager exists.
+        .env_clear()
+        .env("PATH", "/nonexistent-local-agent-test-path")
+        .env("HOME", config_dir)
         .env("LC_ALL", "C")
         .output()
         .expect("spawn zeroclaw")
@@ -164,6 +169,7 @@ fn every_service_subcommand_is_refused_before_any_service_manager_call() {
         vec!["logs"],
         vec!["run-launchd-daemon"],
         vec!["run-windows-daemon"],
+        vec!["run-desktop-daemon"],
         vec!["run-openrc-log-writer", "stdout"],
     ] {
         let config_dir = tempfile::tempdir().unwrap();
