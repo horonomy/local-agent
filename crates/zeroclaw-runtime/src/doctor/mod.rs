@@ -127,7 +127,7 @@ pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     if scope.daemon {
         check_daemon_state(config, &mut items);
     }
-    check_environment(&mut items);
+    check_environment(&mut items, scope.daemon);
     check_cli_tools(&mut items);
 
     if !scope.gateway {
@@ -1974,7 +1974,7 @@ fn check_daemon_state(config: &Config, items: &mut Vec<DiagItem>) {
 
 // ── Environment checks ───────────────────────────────────────────
 
-fn check_environment(items: &mut Vec<DiagItem>) {
+fn check_environment(items: &mut Vec<DiagItem>, include_service_manager: bool) {
     let cat = "environment";
 
     // git
@@ -2003,7 +2003,9 @@ fn check_environment(items: &mut Vec<DiagItem>) {
     // Optional tools
     check_command_available("curl", &["--version"], cat, items);
 
-    if crate::service::linux_systemd_runtime_present() {
+    // The linger probe talks to the host service manager, so a build without a service
+    // does not run it.
+    if include_service_manager && crate::service::linux_systemd_runtime_present() {
         items.push(systemd_linger_diag_item(
             crate::service::systemd_user_linger_status(),
         ));
@@ -3345,7 +3347,7 @@ mod tests {
     #[test]
     fn environment_check_finds_git() {
         let mut items = Vec::new();
-        check_environment(&mut items);
+        check_environment(&mut items, true);
         let git_item = items.iter().find(|i| i.message.starts_with("git:"));
         // git should be available in any CI/dev environment
         assert!(git_item.is_some());

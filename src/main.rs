@@ -9149,29 +9149,71 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
     cmd
 }
 
-/// The unavailable command whose `--help` was requested, so it can be refused
-/// instead of printing the full upstream usage of a command that cannot run.
+/// Whether `token` is an option of `cmd` that consumes the next argument as its value.
 #[cfg(feature = "local-agent-minimal")]
-fn minimal_unavailable_help_request(args: &[std::ffi::OsString]) -> Option<&'static str> {
-    let mut rest = args.iter().skip(1).map(|a| a.to_string_lossy());
-    let mut name = None;
-    while let Some(arg) = rest.next() {
-        if arg == "--config-dir" {
-            rest.next();
-        } else if arg.starts_with('-') {
-            continue;
-        } else {
-            name = Some(arg);
-            break;
-        }
+fn option_takes_value(cmd: &clap::Command, token: &str) -> bool {
+    if let Some(long) = token.strip_prefix("--") {
+        !long.contains('=')
+            && cmd
+                .get_arguments()
+                .any(|a| a.get_long() == Some(long) && a.get_action().takes_values())
+    } else if let [b'-', short] = token.as_bytes() {
+        cmd.get_arguments()
+            .any(|a| a.get_short() == Some(char::from(*short)) && a.get_action().takes_values())
+    } else {
+        false
     }
-    let name = name?;
-    let known = MINIMAL_UNAVAILABLE_COMMANDS
+}
+
+/// The unavailable command whose help was requested (`<cmd> --help`, `<cmd> -h`,
+/// `<cmd> help` or `help <cmd>`), so it can be refused instead of printing the
+/// full upstream usage of a command that cannot run.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_unavailable_help_request(
+    cmd: &clap::Command,
+    args: &[std::ffi::OsString],
+) -> Option<&'static str> {
+    let tokens: Vec<String> = args
         .iter()
-        .copied()
-        .find(|c| *c == name)?;
-    rest.any(|a| a == "--help" || a == "-h" || a == "help")
-        .then_some(known)
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut positionals = Vec::new();
+    let mut after_first = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].as_str();
+        if option_takes_value(cmd, token) {
+            i += 2;
+            continue;
+        }
+        if token.starts_with('-') {
+            if !positionals.is_empty() {
+                after_first.push(token);
+            }
+        } else {
+            if !positionals.is_empty() {
+                after_first.push(token);
+            }
+            positionals.push(token);
+        }
+        i += 1;
+    }
+    let find = |name: &str| {
+        MINIMAL_UNAVAILABLE_COMMANDS
+            .iter()
+            .copied()
+            .find(|c| *c == name)
+    };
+    match positionals.as_slice() {
+        ["help", name, ..] => find(name),
+        [name, ..] => find(name).filter(|_| {
+            after_first
+                .iter()
+                .any(|t| matches!(*t, "--help" | "-h" | "help"))
+        }),
+        [] => None,
+    }
 }
 
 /// Commands that start a listener, background service or channel receive loop.
@@ -9768,7 +9810,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     let cmd = mark_minimal_unavailable(cmd);
     #[cfg(feature = "local-agent-minimal")]
     if let Some(surface) =
-        minimal_unavailable_help_request(&std::env::args_os().collect::<Vec<_>>())
+        minimal_unavailable_help_request(&cmd, &std::env::args_os().collect::<Vec<_>>())
     {
         // i18n-exempt: profile refusal must not depend on the runtime catalogue.
         bail!("`zeroclaw {surface}` is not available in the local-agent-minimal profile.");
