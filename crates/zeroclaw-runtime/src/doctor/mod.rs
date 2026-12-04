@@ -103,17 +103,20 @@ pub fn diagnose(config: &Config) -> Vec<DiagResult> {
 pub struct DoctorScope {
     pub daemon: bool,
     pub gateway: bool,
+    pub channels: bool,
 }
 
 impl DoctorScope {
     pub const FULL: Self = Self {
         daemon: true,
         gateway: true,
+        channels: true,
     };
-    /// The `local-agent-minimal` profile: no daemon, no gateway.
+    /// The `local-agent-minimal` profile: no daemon, gateway or channels.
     pub const MINIMAL: Self = Self {
         daemon: false,
         gateway: false,
+        channels: false,
     };
 }
 
@@ -122,20 +125,13 @@ pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     let mut items: Vec<DiagItem> = Vec::new();
 
     check_degraded_sections(config, &mut items);
-    check_config_semantics(config, &mut items);
+    check_config_semantics_scoped(config, &mut items, scope);
     check_workspace(config, &mut items);
     if scope.daemon {
         check_daemon_state(config, &mut items);
     }
     check_environment(&mut items, scope.daemon);
     check_cli_tools(&mut items);
-
-    if !scope.gateway {
-        items.retain(|item| {
-            !(item.message.starts_with("gateway port")
-                || item.message.contains("gateway.web_dist_dir"))
-        });
-    }
 
     items.into_iter().map(DiagItem::into_result).collect()
 }
@@ -1206,6 +1202,10 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
 }
 
 fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
+    check_config_semantics_scoped(config, items, DoctorScope::FULL);
+}
+
+fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
 
     // Config file exists
@@ -1396,10 +1396,12 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
 
     // Gateway port range
     let port = config.gateway.port;
-    if port > 0 {
-        items.push(DiagItem::ok(cat, format!("gateway port: {port}")));
-    } else {
-        items.push(DiagItem::error(cat, "gateway port is 0 (invalid)"));
+    if scope.gateway {
+        if port > 0 {
+            items.push(DiagItem::ok(cat, format!("gateway port: {port}")));
+        } else {
+            items.push(DiagItem::error(cat, "gateway port is 0 (invalid)"));
+        }
     }
 
     // Model routes validation
@@ -1478,43 +1480,47 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     // gateway does not perform. Parallel check lives in
     // `src/commands/self_test.rs::check_web_dist_dir`; keep the wording
     // and predicate in sync.
-    check_web_dist_dir(config, items);
-
-    // Channel: at least one configured
-    let cc = &config.channels;
-    let has_channel = cc.channels().iter().any(|info| info.configured);
-
-    if has_channel {
-        items.push(DiagItem::ok(cat, "at least one channel configured"));
-    } else {
-        items.push(DiagItem::warn(
-            cat,
-            "no channels configured — run `zeroclaw quickstart` to set one up",
-        ));
+    if scope.gateway {
+        check_web_dist_dir(config, items);
     }
 
-    // Enabled bot channels with no token: a partial alias survives the
-    // resilient load (`bot_token` has a serde default), so it never
-    // reaches `degraded_sections` — doctor must name the unset field here
-    // or the operator only finds out when the channel fails to start.
-    for (alias, tg) in &cc.telegram {
-        if tg.enabled && zeroclaw_config::traits::is_unset_display_value(&tg.bot_token) {
+    if scope.channels {
+        // Channel: at least one configured
+        let cc = &config.channels;
+        let has_channel = cc.channels().iter().any(|info| info.configured);
+
+        if has_channel {
+            items.push(DiagItem::ok(cat, "at least one channel configured"));
+        } else {
             items.push(DiagItem::warn(
                 cat,
-                format!(
-                    "channels.telegram.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
-                ),
+                "no channels configured — run `zeroclaw quickstart` to set one up",
             ));
         }
-    }
-    for (alias, dc) in &cc.discord {
-        if dc.enabled && zeroclaw_config::traits::is_unset_display_value(&dc.bot_token) {
-            items.push(DiagItem::warn(
-                cat,
-                format!(
-                    "channels.discord.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
-                ),
-            ));
+
+        // Enabled bot channels with no token: a partial alias survives the
+        // resilient load (`bot_token` has a serde default), so it never
+        // reaches `degraded_sections` — doctor must name the unset field here
+        // or the operator only finds out when the channel fails to start.
+        for (alias, tg) in &cc.telegram {
+            if tg.enabled && zeroclaw_config::traits::is_unset_display_value(&tg.bot_token) {
+                items.push(DiagItem::warn(
+                    cat,
+                    format!(
+                        "channels.telegram.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
+                    ),
+                ));
+            }
+        }
+        for (alias, dc) in &cc.discord {
+            if dc.enabled && zeroclaw_config::traits::is_unset_display_value(&dc.bot_token) {
+                items.push(DiagItem::warn(
+                    cat,
+                    format!(
+                        "channels.discord.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
+                    ),
+                ));
+            }
         }
     }
 
@@ -2555,6 +2561,27 @@ mod tests {
                 .any(|r| r.message.starts_with("gateway port"))
         );
         assert!(minimal.iter().any(|r| r.category == "workspace"));
+        assert!(
+            !minimal.iter().any(|r| r.message.contains("channel")),
+            "a build without channels must not report channel diagnostics: {:?}",
+            minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+        assert!(full.iter().any(|r| r.message.contains("channel")));
+    }
+
+    /// The web_dist_dir warning is a localized message; the scope must gate the
+    /// check itself, not match on the English wording of its output.
+    #[test]
+    fn minimal_scope_skips_the_web_dist_dir_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.config_path = tmp.path().join("config.toml");
+        config.gateway.web_dist_dir = Some("~/dist".into());
+
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(!minimal.iter().any(|r| r.message.contains("web_dist_dir")));
+        let full = diagnose_scoped(&config, DoctorScope::FULL);
+        assert!(full.iter().any(|r| r.message.contains("web_dist_dir")));
     }
 
     /// The Codex argument warning is raised where the tool is compiled in. In
