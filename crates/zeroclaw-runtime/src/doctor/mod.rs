@@ -1201,6 +1201,7 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
     }
 }
 
+#[cfg(test)]
 fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     check_config_semantics_scoped(config, items, DoctorScope::FULL);
 }
