@@ -12645,7 +12645,7 @@ Add pricing to the active provider profile or supply a catalog entry."
             // The marketing download page is not live; point at the GitHub
             // releases page, which hosts the desktop download assets (.deb /
             // .AppImage / .dmg) for the latest release.
-            let download_url = "https://github.com/zeroclaw-labs/zeroclaw/releases/latest";
+            let download_url = "https://github.com/horonomy/local-agent/releases/latest";
 
             if do_install {
                 println!(
@@ -16851,7 +16851,7 @@ async fn run_gateway_if_enabled(
 fn no_dashboard_in_build_message() -> String {
     t(
         "cli-no-dashboard-in-build",
-        "This ZeroClaw build has no dashboard or web gateway (CLI-only build). To use them, install the standard build: curl -fsSL https://raw.githubusercontent.com/zeroclaw-labs/zeroclaw/master/install.sh | sh",
+        "This Local Agent build has no dashboard or web gateway (CLI-only build). They are part of the standard build; get it from https://github.com/horonomy/local-agent/releases",
     )
 }
 
