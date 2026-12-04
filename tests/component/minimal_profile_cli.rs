@@ -169,7 +169,7 @@ fn every_service_subcommand_is_refused_before_any_service_manager_call() {
         vec!["logs"],
         vec!["run-launchd-daemon"],
         vec!["run-windows-daemon"],
-        vec!["run-desktop-daemon"],
+        vec!["run-desktop-daemon", "--port", "1"],
         vec!["run-openrc-log-writer", "stdout"],
     ] {
         let config_dir = tempfile::tempdir().unwrap();
