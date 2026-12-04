@@ -2547,8 +2547,10 @@ mod tests {
     #[test]
     fn minimal_scope_omits_daemon_and_gateway_diagnostics() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.config_path = tmp.path().join("config.toml");
+        let config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
 
         let full = diagnose_scoped(&config, DoctorScope::FULL);
         assert!(full.iter().any(|r| r.category == "daemon"));
@@ -2575,8 +2577,10 @@ mod tests {
     #[test]
     fn minimal_scope_skips_the_web_dist_dir_check() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.config_path = tmp.path().join("config.toml");
+        let mut config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
         config.gateway.web_dist_dir = Some("~/dist".into());
 
         let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
