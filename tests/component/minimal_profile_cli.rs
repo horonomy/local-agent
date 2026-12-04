@@ -246,6 +246,8 @@ fn help_marks_unavailable_commands_and_refuses_their_own_help() {
         vec!["service", "--help"],
         vec!["relay", "-h"],
         vec!["locales", "help"],
+        vec!["help", "service"],
+        vec!["--log-level", "debug", "service", "--help"],
     ] {
         let output = run_zeroclaw(config_dir.path(), &args);
         assert!(!output.status.success(), "{args:?} must be refused");
@@ -273,6 +275,7 @@ fn refused_service_commands_never_invoke_a_service_manager() {
         "rc-service",
         "journalctl",
         "schtasks",
+        "loginctl",
     ] {
         let path = fakes.path().join(tool);
         std::fs::write(
@@ -285,18 +288,46 @@ fn refused_service_commands_never_invoke_a_service_manager() {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    for sub in ["stop", "uninstall", "status", "restart", "start", "install"] {
+    let refused: [&[&str]; 7] = [
+        &["service", "stop"],
+        &["service", "uninstall"],
+        &["service", "status"],
+        &["service", "restart"],
+        &["service", "start"],
+        &["service", "install"],
+        &["channel", "bind-telegram", "someone"],
+    ];
+    for args in refused {
         let config_dir = tempfile::tempdir().unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
             .arg("--config-dir")
             .arg(config_dir.path())
-            .args(["service", sub])
+            .args(args)
             .env_clear()
             .env("PATH", fakes.path())
             .env("LC_ALL", "C")
             .output()
             .expect("spawn zeroclaw");
-        assert!(!output.status.success(), "`service {sub}` must be refused");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            !output.status.success()
+                && stderr.contains("is not available in the local-agent-minimal profile"),
+            "`{}` must be refused by the profile; got: {stderr}",
+            args.join(" ")
+        );
+    }
+    // Commands that stay available must not reach a service manager either.
+    for args in [&["status"][..], &["doctor"][..]] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let _ = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
+            .arg("--config-dir")
+            .arg(config_dir.path())
+            .args(args)
+            .env_clear()
+            .env("PATH", fakes.path())
+            .env("LC_ALL", "C")
+            .output()
+            .expect("spawn zeroclaw");
     }
     assert!(
         std::fs::read_dir(markers.path()).unwrap().next().is_none(),
