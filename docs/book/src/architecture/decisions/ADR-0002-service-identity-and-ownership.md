@@ -1,0 +1,58 @@
+---
+id: ADR-0002
+title: Product-specific service identity, ownership checks and safe service-manager testing
+date: 2026-12-04
+status: accepted
+relates-to:
+  - HORO-2412
+  - HORO-2375
+  - docs/book/src/architecture/decisions/ADR-0001-upstream-foundation.md
+  - crates/zeroclaw-runtime/src/service/mod.rs
+---
+
+# ADR-0002: Product-specific service identity, ownership checks and safe service-manager testing
+
+- Ticket: HORO-2412; milestone: HORO-2375.
+- Status: accepted by the founder on 2026-12-03. The minimal-profile refusal is implemented; the standard-build identity scheme is staged (see Implementation status).
+
+## Context
+
+On 2026-12-03 a QA run of the Local Agent minimal binary, started with a temporary `HOME`, executed `service stop` and `service uninstall`. Both acted on the launchd label `com.zeroclaw.daemon`, which on that machine belonged to a different ZeroClaw-derived product. launchd restarted the unit, but another product's service had been stopped and unregistered by a Local Agent build.
+
+The cause is inherited design. Every ZeroClaw-derived build names its service unit with the same fixed identifiers (`com.zeroclaw.daemon`, `zeroclaw.service`, `/etc/init.d/zeroclaw`, the Windows task `ZeroClaw Daemon`) and never checks who owns the unit it is about to stop, replace or remove.
+
+## Decision
+
+1. **The minimal profile has no service surface.** Every `service` subcommand, and `channel bind-telegram` (which restarts the managed daemon service), is refused before configuration is loaded and before any service manager is contacted. `status` reports "Service: none" for this profile and never queries the host. This supersedes the earlier choice to keep `service stop`, `uninstall`, `status` and `logs` reachable so a unit installed by a standard build could be removed with the minimal binary: that teardown path is exactly what acted on another product's unit.
+2. **Standard builds use a product-specific identity.** The unit name is derived from a fixed product prefix and a short hash of the canonical config directory (macOS `com.horonomy.local-agent.<hash>`, systemd `local-agent-<hash>.service`, Windows `Local Agent <hash>`). The canonical path is resolved once, through symlinks, and the same string is written into the unit and used for every comparison.
+3. **Ownership is read from the service manager, not inferred from files under `HOME`.** Before `start`, `stop`, `restart`, `uninstall` or a replacing `install`, the build asks the service manager (`launchctl print gui/<uid>/<label>`, `systemctl --user show`, the Task Scheduler query) for the unit's arguments. A unit is ours only if its name is the derived name, it carries `--config-dir <canonical>` and it runs a service-runner subcommand. If a unit exists but is not provably ours, or the output cannot be parsed, the build refuses with a clear error and prints the manual command; it never falls back to "not found".
+4. **Legacy names are never targeted.** `com.zeroclaw.daemon`, `zeroclaw.service`, `/etc/init.d/zeroclaw` and `ZeroClaw Daemon` may be read to print a notice ("exists, not managed by this build, may belong to another ZeroClaw-derived product") but are never stopped, unloaded, overwritten or deleted. There is no automatic adoption.
+5. **OpenRC refuses every action** until it can be renamed per product: it uses system-wide paths shared by every derivative and the check above cannot tell products apart there. This is a capability gap and is reported as DEFERRED with an owner and trigger on HORO-2412, not as PASS.
+
+## Why a temporary `HOME` is not isolation
+
+A temporary `HOME` redirects files under the user's home directory. It does not redirect the service managers: the launchd `gui/<uid>` domain and the systemd user manager are per user, and OpenRC and Windows Task Scheduler are per machine. A command that talks to them acts on the real session whatever `HOME` is.
+
+## Safe service-manager testing rules
+
+- Tests of service code use an injected command runner (the `ServiceHost` seam in `crates/zeroclaw-runtime/src/service/host.rs`) that records commands and returns canned output. They never spawn `launchctl`, `systemctl`, `rc-service`, `schtasks` or PowerShell scheduled-task commands.
+- Component tests that run a built binary put fake service managers, each writing a marker file, as the only executables on `PATH`, and assert that no marker exists after a refused command.
+- A real service manager is exercised only in a disposable environment (a VM, a container with its own init, or a CI runner), never on a developer's or another product's session.
+- QA briefs must not instruct a tester to run `service` subcommands against a host. A refusal check for the minimal profile uses the fake-manager test above, not the real host.
+- Third-party services are never manipulated to test identity behaviour; use mocks or a disposable environment with a synthetic unit.
+
+## Consequences
+
+- Units installed by older builds under the legacy names keep running untouched but are no longer managed by a new binary. The notice names the exact manual removal command.
+- A Local Agent build cannot stop, replace or remove another ZeroClaw-derived product's service, including the Engineering Supervisor.
+- `launchctl print` output is not a stable interface; the code refuses on a parse failure, which can block an operator on a future macOS. The error prints the manual command.
+- `install.sh` uninstall stops and removes the unit through the new binary, then deletes the binary. A legacy-named unit therefore stays loaded and points at a deleted binary until the operator removes it; the notice covers this.
+
+## Implementation status
+
+| Part | Status |
+| --- | --- |
+| Minimal-profile refusal of every `service` subcommand and `channel bind-telegram`; `status` without a host service | Implemented (HORO-2412 PR 1) |
+| Injectable service-manager seam and recording tests | Staged (PR 2) |
+| Derived identity, ownership checks, legacy-name protection | Staged (PR 3) |
+| OpenRC per-product rename | DEFERRED: owner HORO-2412 engineering; trigger: before OpenRC service management is re-enabled |
