@@ -13,13 +13,13 @@ relates-to:
 # ADR-0002: Product-specific service identity, ownership checks and safe service-manager testing
 
 - Ticket: HORO-2412; milestone: HORO-2375.
-- Status: accepted by the founder on 2026-12-03. The minimal-profile refusal is implemented; the standard-build identity scheme is staged (see Implementation status).
+- Status: accepted by the founder on 2026-12-03. The minimal-profile refusal is in review (PR #152) and the standard-build identity scheme is staged; neither is on the integration branch at the time of writing (see Implementation status).
 
 ## Context
 
 On 2026-12-03 a QA run of the Local Agent minimal binary, started with a temporary `HOME`, executed `service stop` and `service uninstall`. Both acted on the launchd label `com.zeroclaw.daemon`, which on that machine belonged to a different ZeroClaw-derived product. launchd restarted the unit, but another product's service had been stopped and unregistered by a Local Agent build.
 
-The cause is inherited design. Every ZeroClaw-derived build names its service unit with the same fixed identifiers (`com.zeroclaw.daemon`, `zeroclaw.service`, `/etc/init.d/zeroclaw`, the Windows task `ZeroClaw Daemon`) and never checks who owns the unit it is about to stop, replace or remove.
+The cause is inherited design. Every ZeroClaw-derived build names its service unit with the same product-agnostic identifiers (`com.zeroclaw.daemon`, `zeroclaw.service`, `/etc/init.d/zeroclaw`, the Windows task `ZeroClaw Daemon`; on Linux a named `zeroclaw-<suffix>` unit is derived from the config-directory name, but install stays default-only) and never checks who owns the unit it is about to stop, replace or remove.
 
 ## Decision
 
@@ -35,7 +35,7 @@ A temporary `HOME` redirects files under the user's home directory. It does not 
 
 ## Safe service-manager testing rules
 
-- Tests of service code use an injected command runner (the `ServiceHost` seam in `crates/zeroclaw-runtime/src/service/host.rs`) that records commands and returns canned output. They never spawn `launchctl`, `systemctl`, `rc-service`, `schtasks` or PowerShell scheduled-task commands.
+- Tests of service code use an injected command runner (the `ServiceHost` seam planned for `crates/zeroclaw-runtime/src/service/host.rs` in PR 2; the file does not exist yet) that records commands and returns canned output. They never spawn `launchctl`, `systemctl`, `rc-service`, `schtasks` or PowerShell scheduled-task commands.
 - Component tests that run a built binary put fake service managers, each writing a marker file, as the only executables on `PATH`, and assert that no marker exists after a refused command.
 - A real service manager is exercised only in a disposable environment (a VM, a container with its own init, or a CI runner), never on a developer's or another product's session.
 - QA briefs must not instruct a tester to run `service` subcommands against a host. A refusal check for the minimal profile uses the fake-manager test above, not the real host.
@@ -52,7 +52,7 @@ A temporary `HOME` redirects files under the user's home directory. It does not 
 
 | Part | Status |
 | --- | --- |
-| Minimal-profile refusal of every `service` subcommand and `channel bind-telegram`; `status` without a host service | Implemented (HORO-2412 PR 1) |
+| Minimal-profile refusal of every `service` subcommand and `channel bind-telegram`; `status` without a host service | In review (HORO-2412 PR 1, PR #152); the PATH-fake component tests land with it |
 | Injectable service-manager seam and recording tests | Staged (PR 2) |
 | Derived identity, ownership checks, legacy-name protection | Staged (PR 3) |
 | OpenRC per-product rename | DEFERRED: owner HORO-2412 engineering; trigger: before OpenRC service management is re-enabled |
