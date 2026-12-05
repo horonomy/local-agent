@@ -33,14 +33,14 @@ use tokio::process::Command as TokioCommand;
 use zeroclaw_config::schema::{Config, resolve_runtime_dirs};
 
 mod host;
-mod identity;
 #[cfg(test)]
 mod host_tests;
+mod identity;
 
 use host::{CommandRunner, HostOs, ServiceHost, SystemRunner, real_uid};
 use identity::{
-    Ownership, ServiceIdentity, classify_launchd_print, classify_plist_text,
-    classify_schtasks_xml, classify_systemd_show, classify_unit_file_text,
+    Ownership, ServiceIdentity, classify_launchd_print, classify_plist_text, classify_schtasks_xml,
+    classify_systemd_show, classify_unit_file_text,
 };
 use std::ffi::{OsStr, OsString};
 
@@ -1799,11 +1799,7 @@ fn service_identity(host: &ServiceHost, config: &Config) -> Result<ServiceIdenti
 }
 
 fn linux_systemd_action_args(id: &ServiceIdentity, action: &str) -> Vec<String> {
-    vec![
-        "--user".to_string(),
-        action.to_string(),
-        id.systemd_unit(),
-    ]
+    vec!["--user".to_string(), action.to_string(), id.systemd_unit()]
 }
 
 fn linux_journalctl_args(id: &ServiceIdentity, lines: usize, follow: bool) -> Vec<String> {
@@ -1931,7 +1927,11 @@ fn probe_ownership(
 }
 
 /// Refuses an action on a definition that is not provably ours; never treats it as absent.
-fn refuse_unless_ours_or_absent(own: Ownership, id: &ServiceIdentity, action: &str) -> Result<Ownership> {
+fn refuse_unless_ours_or_absent(
+    own: Ownership,
+    id: &ServiceIdentity,
+    action: &str,
+) -> Result<Ownership> {
     match own {
         Ownership::Foreign(reason) | Ownership::Unverifiable(reason) => bail!(
             "Refusing to {action} the Local Agent service for {}: {reason}. \
@@ -2068,7 +2068,10 @@ fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Re
     let own = probe_ownership(host, &id, init_system)?;
     match refuse_unless_ours_or_absent(own, &id, "stop")? {
         Ownership::Absent => {
-            println!("ℹ️  No Local Agent service is installed for {}", id.canonical_dir());
+            println!(
+                "ℹ️  No Local Agent service is installed for {}",
+                id.canonical_dir()
+            );
             Ok(())
         }
         _ => stop_verified(host, &id),
@@ -2489,7 +2492,10 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     let id = service_identity(host, config)?;
     let own = probe_ownership(host, &id, init_system)?;
     if refuse_unless_ours_or_absent(own, &id, "uninstall")? == Ownership::Absent {
-        println!("ℹ️  No Local Agent service is installed for {}", id.canonical_dir());
+        println!(
+            "ℹ️  No Local Agent service is installed for {}",
+            id.canonical_dir()
+        );
         return Ok(());
     }
     stop_verified(host, &id)?;
@@ -2634,12 +2640,8 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     let logs_dir = config_dir.join("logs");
     fs::create_dir_all(&logs_dir)?;
 
-    let plist = render_macos_launch_agent_plist(
-        &exe,
-        &config_dir,
-        homebrew_var_dir.as_deref(),
-        &label,
-    );
+    let plist =
+        render_macos_launch_agent_plist(&exe, &config_dir, homebrew_var_dir.as_deref(), &label);
 
     fs::write(&file, plist)?;
     println!("✅ Installed launchd service: {}", file.display());
@@ -3646,7 +3648,6 @@ mod linux_service_tests {
         assert!(hint.contains("may stop after logout"));
         assert!(hint.contains("loginctl enable-linger 1000"));
     }
-
 }
 
 #[cfg(test)]

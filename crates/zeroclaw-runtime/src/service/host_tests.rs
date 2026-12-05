@@ -59,10 +59,15 @@ impl CommandRunner for RecordingRunner {
     fn status(&self, program: &str, args: &[OsString]) -> io::Result<CommandStatus> {
         let line = render_call("[status] ", program, args);
         self.calls.borrow_mut().push(line.clone());
-        Ok(self.statuses.borrow().get(&line).copied().unwrap_or(CommandStatus {
-            success: true,
-            code: Some(0),
-        }))
+        Ok(self
+            .statuses
+            .borrow()
+            .get(&line)
+            .copied()
+            .unwrap_or(CommandStatus {
+                success: true,
+                code: Some(0),
+            }))
     }
 }
 
@@ -634,7 +639,11 @@ fn linux_systemd_stop_never_touches_a_unit_that_is_not_ours() {
 
     assert!(stop_with(&f.host, &f.config, InitSystem::Systemd).is_err());
     assert_eq!(f.calls(), vec![f.systemd_show()]);
-    assert!(!f.calls().iter().any(|call| call.contains(LEGACY_SYSTEMD_UNIT)));
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.contains(LEGACY_SYSTEMD_UNIT))
+    );
 }
 
 #[test]

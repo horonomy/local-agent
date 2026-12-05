@@ -137,12 +137,7 @@ pub(crate) fn classify_launchd_print(
     let Some(args) = launchd_arguments(output) else {
         return Ownership::Unverifiable("launchctl print output has no arguments block".into());
     };
-    if runs_ours(
-        &args,
-        identity.canonical_dir(),
-        "service",
-        LAUNCHD_RUNNER,
-    ) {
+    if runs_ours(&args, identity.canonical_dir(), "service", LAUNCHD_RUNNER) {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(
@@ -172,9 +167,8 @@ fn launchd_arguments(output: &str) -> Option<Vec<String>> {
 
 /// `argv` carries `--config-dir <dir>` followed by `<command> <runner>`.
 fn runs_ours(argv: &[String], dir: &str, command: &str, runner: &str) -> bool {
-    argv.windows(4).any(|w| {
-        w[0] == "--config-dir" && w[1] == dir && w[2] == command && w[3] == runner
-    })
+    argv.windows(4)
+        .any(|w| w[0] == "--config-dir" && w[1] == dir && w[2] == command && w[3] == runner)
 }
 
 /// `systemctl --user show <unit> -p LoadState -p FragmentPath -p DropInPaths -p ExecStart`.
@@ -184,10 +178,7 @@ pub(crate) fn classify_systemd_show(
     identity: &ServiceIdentity,
 ) -> Ownership {
     if !success {
-        return Ownership::Unverifiable(format!(
-            "systemctl show failed: {}",
-            first_line(output)
-        ));
+        return Ownership::Unverifiable(format!("systemctl show failed: {}", first_line(output)));
     }
     let load_state = property(output, "LoadState");
     match load_state {
@@ -340,7 +331,10 @@ mod tests {
         assert!(id.systemd_unit().starts_with("local-agent-"));
         assert!(id.systemd_unit().ends_with(".service"));
         assert!(id.windows_task().starts_with("Local Agent "));
-        assert_eq!(id, ServiceIdentity::from_canonical(id.canonical_dir().to_string()));
+        assert_eq!(
+            id,
+            ServiceIdentity::from_canonical(id.canonical_dir().to_string())
+        );
         for name in [id.launchd_label(), id.systemd_unit(), id.windows_task()] {
             assert!(!name.to_lowercase().contains("zeroclaw"), "{name}");
         }
@@ -387,7 +381,10 @@ mod tests {
             "service",
             "run-launchd-daemon",
         ]);
-        assert_eq!(classify_launchd_print(true, &out, &identity()), Ownership::Ours);
+        assert_eq!(
+            classify_launchd_print(true, &out, &identity()),
+            Ownership::Ours
+        );
     }
 
     #[test]
@@ -447,7 +444,11 @@ mod tests {
     #[test]
     fn systemd_show_classification() {
         let id = identity();
-        let ours = systemd_show("loaded", "", "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon");
+        let ours = systemd_show(
+            "loaded",
+            "",
+            "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon",
+        );
         assert_eq!(classify_systemd_show(true, &ours, &id), Ownership::Ours);
 
         let foreign = systemd_show("loaded", "", "/bin/zeroclaw daemon");
@@ -484,9 +485,12 @@ mod tests {
     fn schtasks_xml_classification() {
         let id = identity();
         let xml = |args: &str| {
-            format!("<Task><Actions><Exec><Command>c:\\z.exe</Command><Arguments>{args}</Arguments></Exec></Actions></Task>")
+            format!(
+                "<Task><Actions><Exec><Command>c:\\z.exe</Command><Arguments>{args}</Arguments></Exec></Actions></Task>"
+            )
         };
-        let ours = xml("--config-dir &quot;/Users/a b/.local-agent&quot; service run-windows-daemon");
+        let ours =
+            xml("--config-dir &quot;/Users/a b/.local-agent&quot; service run-windows-daemon");
         assert_eq!(classify_schtasks_xml(true, &ours, &id), Ownership::Ours);
         let foreign = xml("--config-dir &quot;D:\\other&quot; service run-windows-daemon");
         assert!(matches!(
@@ -494,7 +498,11 @@ mod tests {
             Ownership::Foreign(_)
         ));
         assert_eq!(
-            classify_schtasks_xml(false, "ERROR: The system cannot find the file specified.", &id),
+            classify_schtasks_xml(
+                false,
+                "ERROR: The system cannot find the file specified.",
+                &id
+            ),
             Ownership::Absent
         );
         assert!(matches!(
@@ -514,8 +522,14 @@ mod tests {
         );
         assert_eq!(classify_plist_text(&plist, &id), Ownership::Ours);
         let legacy = plist.replace(&id.launchd_label(), LEGACY_LAUNCHD_LABEL);
-        assert!(matches!(classify_plist_text(&legacy, &id), Ownership::Foreign(_)));
-        assert!(matches!(classify_plist_text("not a plist", &id), Ownership::Unverifiable(_)));
+        assert!(matches!(
+            classify_plist_text(&legacy, &id),
+            Ownership::Foreign(_)
+        ));
+        assert!(matches!(
+            classify_plist_text("not a plist", &id),
+            Ownership::Unverifiable(_)
+        ));
 
         let unit = "[Service]\nExecStart=\"/bin/zeroclaw\" --config-dir \"/Users/a b/.local-agent\" daemon\n";
         assert_eq!(classify_unit_file_text(unit, &id), Ownership::Ours);
