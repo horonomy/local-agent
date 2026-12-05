@@ -2710,14 +2710,14 @@ fn install_linux_systemd(host: &ServiceHost, config: &Config) -> Result<()> {
     );
 
     fs::write(&file, unit)?;
-    let _ = run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]));
-    let _ = run_checked(Command::new("systemctl").args(["--user", "enable", "zeroclaw.service"]));
+    let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
+    let _ = host.run_checked("systemctl", ["--user", "enable", "zeroclaw.service"]);
     println!(
         "✅ Installed systemd user service: {}",
         file.display().to_string()
     );
     println!("   Start with: zeroclaw service start");
-    warn_if_systemd_user_linger_disabled();
+    warn_if_systemd_user_linger_disabled(host);
     Ok(())
 }
 
