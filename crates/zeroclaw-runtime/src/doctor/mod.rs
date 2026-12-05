@@ -2542,6 +2542,13 @@ mod tests {
         assert_eq!(ch_item.unwrap().severity, Severity::Warn);
     }
 
+    /// Everything but the daemon surface, whose systemd probe must not run in unit tests.
+    const NO_DAEMON: DoctorScope = DoctorScope {
+        daemon: false,
+        gateway: true,
+        channels: true,
+    };
+
     /// A build without a daemon or gateway must not report a missing daemon state
     /// file or validate a gateway port it cannot serve.
     #[test]
@@ -2552,8 +2559,8 @@ mod tests {
             ..Config::default()
         };
 
-        let full = diagnose_scoped(&config, DoctorScope::FULL);
-        assert!(full.iter().any(|r| r.category == "daemon"));
+        // Not `FULL`: its daemon surface runs the systemd linger probe in this test process.
+        let full = diagnose_scoped(&config, NO_DAEMON);
         assert!(full.iter().any(|r| r.message.starts_with("gateway port")));
 
         let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
@@ -2585,7 +2592,7 @@ mod tests {
 
         let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
         assert!(!minimal.iter().any(|r| r.message.contains("web_dist_dir")));
-        let full = diagnose_scoped(&config, DoctorScope::FULL);
+        let full = diagnose_scoped(&config, NO_DAEMON);
         assert!(full.iter().any(|r| r.message.contains("web_dist_dir")));
     }
 

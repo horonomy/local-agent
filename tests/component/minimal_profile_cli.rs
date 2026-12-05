@@ -35,7 +35,6 @@ fn ingress_commands_are_refused_before_any_setup() {
         (vec!["acp"], "acp"),
         (vec!["locales", "fetch", "ja"], "locales"),
         (vec!["channel", "start"], "channel start"),
-        (vec!["service", "install"], "service"),
         (
             vec![
                 "relay",
@@ -157,7 +156,10 @@ fn default_config_is_not_refused_as_hostile() {
 
 /// Service-manager unit names are host-global, so no `service` subcommand may reach the
 /// service manager from this profile (an earlier QA run stopped another product's unit).
+// Unix only: on Windows an executable lookup still reaches the system directory, so a regression
+// here could run the real `schtasks`. Windows coverage of this refusal is NOT_VERIFIED.
 #[test]
+#[cfg(unix)]
 fn every_service_subcommand_is_refused_before_any_service_manager_call() {
     for sub in [
         vec!["install"],
@@ -275,6 +277,7 @@ fn refused_service_commands_never_invoke_a_service_manager() {
     use std::os::unix::fs::PermissionsExt;
     let fakes = tempfile::tempdir().unwrap();
     let markers = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     for tool in [
         "launchctl",
         "systemctl",
@@ -294,6 +297,20 @@ fn refused_service_commands_never_invoke_a_service_manager() {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // Positive control: the fakes record a call made through this PATH, so an empty marker
+    // directory below proves no call happened rather than that recording is broken.
+    let control = Command::new("launchctl")
+        .env_clear()
+        .env("PATH", fakes.path())
+        .arg("control")
+        .status()
+        .expect("fake launchctl runs");
+    assert!(control.success());
+    assert!(
+        markers.path().join("launchctl").exists(),
+        "fake service managers must record the calls made to them"
+    );
+    std::fs::remove_file(markers.path().join("launchctl")).unwrap();
     let refused: [&[&str]; 7] = [
         &["service", "stop"],
         &["service", "uninstall"],
@@ -311,6 +328,7 @@ fn refused_service_commands_never_invoke_a_service_manager() {
             .args(args)
             .env_clear()
             .env("PATH", fakes.path())
+            .env("HOME", home.path())
             .env("LC_ALL", "C")
             .output()
             .expect("spawn zeroclaw");
@@ -325,18 +343,90 @@ fn refused_service_commands_never_invoke_a_service_manager() {
     // Commands that stay available must not reach a service manager either.
     for args in [&["status"][..], &["doctor"][..]] {
         let config_dir = tempfile::tempdir().unwrap();
-        let _ = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
+        let ran = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
             .arg("--config-dir")
             .arg(config_dir.path())
             .args(args)
             .env_clear()
             .env("PATH", fakes.path())
+            .env("HOME", home.path())
             .env("LC_ALL", "C")
             .output()
             .expect("spawn zeroclaw");
+        assert!(
+            ran.status.code().is_some(),
+            "`zeroclaw {}` must run to completion, not be killed",
+            args.join(" ")
+        );
     }
     assert!(
         std::fs::read_dir(markers.path()).unwrap().next().is_none(),
         "a refused service command reached a service manager"
+    );
+}
+
+/// Any use of an unavailable command is refused before clap parses it, so no usage text or
+/// parse error for a command that cannot run is shown, whatever follows the command name.
+#[test]
+fn unavailable_commands_are_refused_in_every_form() {
+    for args in [
+        vec!["service"],
+        vec!["service", "-vh"],
+        vec!["service", "install", "-h"],
+        vec!["service", "no-such-subcommand"],
+        vec!["channel", "bind-telegram", "--help"],
+        vec!["help", "channel", "bind-telegram"],
+        vec!["daemon", "--no-such-flag"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), &args);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?} must be refused");
+        assert!(
+            text.contains("is not available in the local-agent-minimal profile")
+                && !text.contains("Usage:"),
+            "{args:?} must be refused without clap usage; got: {text}"
+        );
+    }
+}
+
+#[test]
+fn channel_help_does_not_offer_bind_telegram() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["channel", "--help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "channel help must work: {text}");
+    assert!(
+        !text.contains("bind-telegram"),
+        "bind-telegram restarts a host service and must not be offered; got: {text}"
+    );
+}
+
+/// `status --format exit-code` used to probe the configured gateway address; an answer from
+/// any other process there must not read as this product being healthy.
+#[test]
+fn status_exit_code_never_probes_a_gateway() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let output = run_with_config(
+        &format!("[gateway]\nhost = \"127.0.0.1\"\nport = {port}\n"),
+        &["status", "--format", "exit-code"],
+    );
+    assert!(
+        !output.status.success(),
+        "minimal status --format exit-code must not report success"
+    );
+    let mut probed = false;
+    if let Ok((mut conn, _)) = listener.accept() {
+        let mut buf = [0u8; 1];
+        probed = conn.read(&mut buf).is_ok();
+    }
+    assert!(
+        !probed,
+        "minimal status must not connect to the gateway port"
     );
 }
