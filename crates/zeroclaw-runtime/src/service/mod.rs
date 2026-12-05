@@ -33,6 +33,9 @@ use tokio::process::Command as TokioCommand;
 use zeroclaw_config::schema::{Config, resolve_runtime_dirs};
 
 mod host;
+// Staged: the identity helpers are wired into the service actions in the next commit.
+#[allow(dead_code)]
+mod identity;
 #[cfg(test)]
 mod host_tests;
 
@@ -2612,7 +2615,12 @@ fn install_macos(host: &ServiceHost, config: &Config) -> Result<()> {
     let logs_dir = config_dir.join("logs");
     fs::create_dir_all(&logs_dir)?;
 
-    let plist = render_macos_launch_agent_plist(&exe, &config_dir, homebrew_var_dir.as_deref());
+    let plist = render_macos_launch_agent_plist(
+        &exe,
+        &config_dir,
+        homebrew_var_dir.as_deref(),
+        SERVICE_LABEL,
+    );
 
     fs::write(&file, plist)?;
     println!("✅ Installed launchd service: {}", file.display());
@@ -2629,6 +2637,7 @@ fn render_macos_launch_agent_plist(
     exe: &Path,
     config_dir: &Path,
     homebrew_var_dir: Option<&Path>,
+    label: &str,
 ) -> String {
     let working_dir_section = if let Some(var_dir) = homebrew_var_dir {
         format!(
@@ -2664,7 +2673,7 @@ fn render_macos_launch_agent_plist(
 </dict>
 </plist>
 "#,
-        label = SERVICE_LABEL,
+        label = xml_escape(label),
         exe = xml_escape(&exe.display().to_string()),
         config_dir = xml_escape(&config_dir.display().to_string()),
         working_dir_section = working_dir_section,
@@ -3506,6 +3515,7 @@ mod macos_plist_tests {
             Path::new("/opt/homebrew/bin/zeroclaw"),
             Path::new("/opt/homebrew/var/zeroclaw"),
             Some(Path::new("/opt/homebrew/var/zeroclaw")),
+            SERVICE_LABEL,
         );
 
         assert!(!plist.contains(r#"\""#));
@@ -3523,6 +3533,7 @@ mod macos_plist_tests {
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw"),
             None,
+            SERVICE_LABEL,
         );
 
         assert!(plist.contains("/tmp/Zero&lt;&amp;&gt;&quot;&apos;Claw/bin/zeroclaw"));
@@ -3537,6 +3548,7 @@ mod macos_plist_tests {
             Path::new("/usr/local/bin/zeroclaw"),
             Path::new("/Users/test/.zeroclaw"),
             None,
+            SERVICE_LABEL,
         );
 
         assert!(plist.contains("<string>--config-dir</string>"));
@@ -3555,6 +3567,7 @@ mod macos_plist_tests {
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw"),
             Some(Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw")),
+            SERVICE_LABEL,
         );
 
         let file = std::env::temp_dir().join(format!(
