@@ -9138,6 +9138,10 @@ const MINIMAL_UNAVAILABLE_COMMANDS: [&str; 8] = [
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
 fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
+    // `channel bind-telegram` restarts the host's managed daemon service, so it is not offered.
+    cmd = cmd.mut_subcommand("channel", |channel| {
+        channel.mut_subcommand("bind-telegram", |sub| sub.hide(true))
+    });
     for name in MINIMAL_UNAVAILABLE_COMMANDS {
         cmd = cmd.mut_subcommand(name, |sub| {
             let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
@@ -9165,11 +9169,13 @@ fn option_takes_value(cmd: &clap::Command, token: &str) -> bool {
     }
 }
 
-/// The unavailable command whose help was requested (`<cmd> --help`, `<cmd> -h`,
-/// `<cmd> help` or `help <cmd>`), so it can be refused instead of printing the
-/// full upstream usage of a command that cannot run.
+/// The unavailable command an invocation names, judged from the raw arguments before clap
+/// parses them: the first positional (after global options that take a value), `help <cmd>`,
+/// and `channel bind-telegram`. Any use of such a command is refused whatever follows it
+/// (`--help`, `-vh`, no subcommand, bad arguments), so no clap usage text or parse error for
+/// a command that cannot run is shown, and nothing is read or contacted first.
 #[cfg(feature = "local-agent-minimal")]
-fn minimal_unavailable_help_request(
+fn minimal_unavailable_request(
     cmd: &clap::Command,
     args: &[std::ffi::OsString],
 ) -> Option<&'static str> {
@@ -9178,8 +9184,7 @@ fn minimal_unavailable_help_request(
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let mut positionals = Vec::new();
-    let mut after_first = Vec::new();
+    let mut positionals: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let token = tokens[i].as_str();
@@ -9187,14 +9192,7 @@ fn minimal_unavailable_help_request(
             i += 2;
             continue;
         }
-        if token.starts_with('-') {
-            if !positionals.is_empty() {
-                after_first.push(token);
-            }
-        } else {
-            if !positionals.is_empty() {
-                after_first.push(token);
-            }
+        if !token.starts_with('-') {
             positionals.push(token);
         }
         i += 1;
@@ -9205,14 +9203,35 @@ fn minimal_unavailable_help_request(
             .copied()
             .find(|c| *c == name)
     };
+    let channel_bind = |rest: &[&str]| {
+        (rest.first() == Some(&"channel") && rest.get(1) == Some(&"bind-telegram"))
+            .then_some("channel bind-telegram")
+    };
     match positionals.as_slice() {
-        ["help", name, ..] => find(name),
-        [name, ..] => find(name).filter(|_| {
-            after_first
-                .iter()
-                .any(|t| matches!(*t, "--help" | "-h" | "help"))
-        }),
+        ["help", rest @ ..] => rest
+            .first()
+            .and_then(|n| find(n))
+            .or_else(|| channel_bind(rest)),
+        [name, ..] => find(name).or_else(|| channel_bind(&positionals)),
         [] => None,
+    }
+}
+
+/// The refusal text for a surface the minimal profile does not provide.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_refusal_text(surface: &str) -> String {
+    // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+    if surface == "update" {
+        "`zeroclaw update` is not available in the local-agent-minimal profile, which makes \
+         no network request to check or download releases. Install a newer Local Agent \
+         release archive to update it."
+            .to_string()
+    } else {
+        format!(
+            "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
+             has no daemon, gateway, relay, service, desktop companion or channel-listener \
+             surface. Build the standard profile (`cargo build --release`) to use it."
+        )
     }
 }
 
@@ -9805,16 +9824,18 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         );
     }
 
+    // Refuse an unavailable command from the raw arguments, before locale detection (which
+    // reads the config file), clap parsing or any other setup.
+    #[cfg(feature = "local-agent-minimal")]
+    if let Some(surface) =
+        minimal_unavailable_request(&command, &std::env::args_os().collect::<Vec<_>>())
+    {
+        bail!("{}", minimal_refusal_text(surface));
+    }
+
     let cmd = apply_i18n_to_command(command);
     #[cfg(feature = "local-agent-minimal")]
     let cmd = mark_minimal_unavailable(cmd);
-    #[cfg(feature = "local-agent-minimal")]
-    if let Some(surface) =
-        minimal_unavailable_help_request(&cmd, &std::env::args_os().collect::<Vec<_>>())
-    {
-        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
-        bail!("`zeroclaw {surface}` is not available in the local-agent-minimal profile.");
-    }
 
     if std::env::args_os().len() <= 1 {
         return print_no_command_help(cmd);
@@ -9832,13 +9853,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // never open an inbound surface, even for a config that enables one.
     #[cfg(feature = "local-agent-minimal")]
     if let Some(surface) = minimal_profile_refused_surface(&cli.command) {
-        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
-        bail!(
-            "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
-             has no daemon, gateway, relay, service, desktop companion or channel-listener \
-             surface. Build the \
-             standard profile (`cargo build --release`) to use it."
-        );
+        bail!("{}", minimal_refusal_text(surface));
     }
 
     // `update` would call the upstream project's release API and could offer its builds.
@@ -11847,6 +11862,15 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         }
 
         Commands::Status { format } => {
+            // No gateway runs in the minimal profile, so a response from whatever else listens
+            // at the configured address must never read as this product being healthy.
+            #[cfg(feature = "local-agent-minimal")]
+            if format.as_deref() == Some("exit-code") {
+                // i18n-exempt: profile-specific line, independent of the locale catalogue.
+                bail!(
+                    "the local-agent-minimal profile has no background service or gateway to probe"
+                );
+            }
             if format.as_deref() == Some("exit-code") {
                 // Lightweight health probe for Docker HEALTHCHECK
                 let port = config.gateway.port;
