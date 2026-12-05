@@ -58,6 +58,7 @@ IDENTITY_MESSAGES = {
         "cli-skills-install-tier-community",
         "cli-skills-install-tier-configured-registry",
         "cli-skills-install-registry-not-configured",
+        "cli-no-dashboard-in-build",
         "cli-standalone-daemon-owned",
         "cli-config-data-dir-root-owner",
         "cli-config-lifecycle-dir-root-owner",
@@ -76,7 +77,10 @@ IDENTITY_SOURCES = {
     "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|zeroclaw-weather"),
     "crates/zeroclaw-hardware/src/datasheet.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
     "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor"),
-    "src/main.rs": re.compile(r"ZeroClaw Status|theonlyhennygod|fastest, smallest"),
+    "src/main.rs": re.compile(
+        r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
+        r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b"
+    ),
 }
 
 

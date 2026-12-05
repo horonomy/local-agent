@@ -3307,6 +3307,23 @@ fn resolve_skills_registry_url(registry_url: Option<&str>, minimal: bool) -> Res
     }
 }
 
+/// Remote URL of a cached registry checkout, or `None` when it is not a readable git checkout.
+fn skills_registry_remote(registry_dir: &Path) -> Option<String> {
+    if !registry_dir.join(".git").exists() {
+        return None;
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(registry_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> Result<PathBuf> {
     let registry_dir = workspace_dir.join(SKILLS_REGISTRY_DIR_NAME);
     let repo_url = resolve_skills_registry_url(registry_url, MINIMAL_PROFILE)?;
@@ -3314,6 +3331,18 @@ fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> R
     if !registry_dir.exists() {
         clone_skills_registry(&registry_dir, repo_url)?;
         return Ok(registry_dir);
+    }
+
+    // A cached checkout from another registry (for example one a standard build cloned from
+    // the upstream default) must never be used or pulled for a different configured registry.
+    if let Some(existing) = skills_registry_remote(&registry_dir)
+        && existing.trim_end_matches('/') != repo_url.trim_end_matches('/')
+    {
+        anyhow::bail!(
+            "the cached skills registry at {} comes from a different remote than the configured \
+             registry; remove that directory to use the configured one",
+            registry_dir.display()
+        );
     }
 
     if should_sync_skills_registry(&registry_dir) {
@@ -3529,6 +3558,18 @@ fn ensure_extra_registry(
     if !registry_dir.exists() {
         clone_skills_registry(&registry_dir, repo_url)?;
         return Ok(registry_dir);
+    }
+
+    // A cached checkout from another registry (for example one a standard build cloned from
+    // the upstream default) must never be used or pulled for a different configured registry.
+    if let Some(existing) = skills_registry_remote(&registry_dir)
+        && existing.trim_end_matches('/') != repo_url.trim_end_matches('/')
+    {
+        anyhow::bail!(
+            "the cached skills registry at {} comes from a different remote than the configured \
+             registry; remove that directory to use the configured one",
+            registry_dir.display()
+        );
     }
 
     if should_sync_skills_registry(&registry_dir) {
@@ -3932,6 +3973,36 @@ mod registry_tests {
         std::fs::write(registry_dir.join(SKILLS_REGISTRY_SYNC_MARKER), b"synced").unwrap();
     }
 
+    /// The minimal profile refuses a bare-name install without a configured registry, so the
+    /// symlink tests give it a fixture URL; other profiles keep exercising the default.
+    fn test_registry_url() -> Option<&'static str> {
+        MINIMAL_PROFILE.then_some("https://registry.invalid/skills.git")
+    }
+
+    #[test]
+    fn cached_registry_from_another_remote_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let registry = workspace.join(SKILLS_REGISTRY_DIR_NAME);
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://cached.invalid/upstream.git"]);
+
+        let err = ensure_skills_registry(&workspace, Some("https://configured.invalid/skills.git"))
+            .expect_err("a checkout from a different remote must not be reused");
+
+        assert!(err.to_string().contains("different remote"), "got: {err}");
+    }
+
     #[cfg(unix)]
     fn assert_no_install_staging(parent: &Path) {
         let leftover = std::fs::read_dir(parent)
@@ -3960,7 +4031,14 @@ mod registry_tests {
         mark_test_registry_fresh(&registry);
 
         let err =
-            install_registry_skill_source("victim", &skills_path, false, &workspace, None, true)
+            install_registry_skill_source(
+                "victim",
+                &skills_path,
+                false,
+                &workspace,
+                test_registry_url(),
+                true,
+            )
                 .expect_err("a symlinked default-registry skills root must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");
@@ -3982,7 +4060,14 @@ mod registry_tests {
         mark_test_registry_fresh(&registry);
 
         let err =
-            install_registry_skill_source("victim", &skills_path, false, &workspace, None, true)
+            install_registry_skill_source(
+                "victim",
+                &skills_path,
+                false,
+                &workspace,
+                test_registry_url(),
+                true,
+            )
                 .expect_err("a symlinked default-registry skill must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");

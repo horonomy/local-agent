@@ -214,6 +214,25 @@ class Identity(Fixture):
         self.assertEqual(len(findings), 1)
         self.assertIn("openrouter.rs:1", findings[0])
 
+    def test_restored_upstream_installer_hint_in_main_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "src/main.rs",
+            'println!("Get it: curl -fsSL https://raw.githubusercontent.com/zeroclaw-labs/zeroclaw/master/install.sh | bash");\n',
+        )
+        self.assertTrue(any("src/main.rs:1" in f for f in gate.identity_findings(self.root)))
+
+    def test_upstream_text_in_the_no_dashboard_message_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/locales/en/cli.ftl",
+            "cli-no-dashboard-in-build = Get ZeroClaw from https://github.com/zeroclaw-labs/zeroclaw/releases\n",
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertTrue(any("cli-no-dashboard-in-build" in f for f in findings))
+
     def test_a_deleted_guarded_file_fails_in_a_real_repo(self) -> None:
         self.make_repo()
         (self.root / "src/main.rs").unlink()
