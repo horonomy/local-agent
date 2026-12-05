@@ -44,6 +44,18 @@ pub(crate) struct CommandOutput {
     pub stderr: Vec<u8>,
 }
 
+impl CommandOutput {
+    /// Stdout, or stderr when stdout is blank (the same rule `run_capture` applies).
+    pub(crate) fn text(&self) -> String {
+        let stdout = String::from_utf8_lossy(&self.stdout);
+        if stdout.trim().is_empty() {
+            String::from_utf8_lossy(&self.stderr).into_owned()
+        } else {
+            stdout.into_owned()
+        }
+    }
+}
+
 /// Exit state of a command whose stdio was inherited.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CommandStatus {
@@ -120,6 +132,16 @@ impl ServiceHost {
         args: impl IntoIterator<Item = S>,
     ) -> io::Result<CommandStatus> {
         self.runner.status(program, &collect_args(args))
+    }
+
+    /// Runs a read-only probe and returns the raw outcome, so a caller can tell a missing
+    /// unit from a failed query.
+    pub(crate) fn run_probe<S: AsRef<OsStr>>(
+        &self,
+        program: &str,
+        args: impl IntoIterator<Item = S>,
+    ) -> io::Result<CommandOutput> {
+        self.runner.output(program, &collect_args(args))
     }
 
     /// Runs a command, failing with its trimmed stderr on a non-zero exit.

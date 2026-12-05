@@ -1,22 +1,28 @@
 //! Characterization tests: pin the exact command sequence each service action
-//! issues on each OS. Every test injects a recording fake runner and a temp
-//! home, so no real service manager or home directory is touched. A future
-//! behaviour change must show up here as a test diff.
+//! issues on each OS, including the ownership probes that run before any action
+//! that loads, starts, reloads, replaces or deletes a definition. Every test
+//! injects a recording fake runner and a temp home, so no real service manager
+//! or home directory is ever touched. An unscripted probe answers with empty
+//! success, which is unverifiable: a test that forgets to script one fails closed.
 
 use super::host::{CommandOutput, CommandRunner, CommandStatus, HostOs, ServiceHost};
+use super::identity::{LEGACY_LAUNCHD_LABEL, LEGACY_SYSTEMD_UNIT};
 use super::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::rc::Rc;
 
 type CallLog = Rc<RefCell<Vec<String>>>;
+type Scripted = Rc<RefCell<HashMap<String, VecDeque<CommandOutput>>>>;
+type ScriptedStatuses = Rc<RefCell<HashMap<String, CommandStatus>>>;
 
-/// Records every spawn as one line and answers from scripted responses.
+/// Records every spawn as one line and answers from scripted responses. A call with several
+/// scripted answers consumes them in order and then repeats the last.
 struct RecordingRunner {
     calls: CallLog,
-    outputs: HashMap<String, CommandOutput>,
-    statuses: HashMap<String, CommandStatus>,
+    outputs: Scripted,
+    statuses: ScriptedStatuses,
 }
 
 fn render_call(kind: &str, program: &str, args: &[OsString]) -> String {
@@ -37,7 +43,13 @@ impl CommandRunner for RecordingRunner {
     fn output(&self, program: &str, args: &[OsString]) -> io::Result<CommandOutput> {
         let line = render_call("", program, args);
         self.calls.borrow_mut().push(line.clone());
-        Ok(self.outputs.get(&line).cloned().unwrap_or(CommandOutput {
+        let mut outputs = self.outputs.borrow_mut();
+        let scripted = match outputs.get_mut(&line) {
+            Some(queue) if queue.len() > 1 => queue.pop_front(),
+            Some(queue) => queue.front().cloned(),
+            None => None,
+        };
+        Ok(scripted.unwrap_or(CommandOutput {
             success: true,
             code: Some(0),
             ..CommandOutput::default()
@@ -47,7 +59,7 @@ impl CommandRunner for RecordingRunner {
     fn status(&self, program: &str, args: &[OsString]) -> io::Result<CommandStatus> {
         let line = render_call("[status] ", program, args);
         self.calls.borrow_mut().push(line.clone());
-        Ok(self.statuses.get(&line).copied().unwrap_or(CommandStatus {
+        Ok(self.statuses.borrow().get(&line).copied().unwrap_or(CommandStatus {
             success: true,
             code: Some(0),
         }))
@@ -58,30 +70,24 @@ struct Fixture {
     _temp: tempfile::TempDir,
     home: PathBuf,
     calls: CallLog,
+    outputs: Scripted,
+    statuses: ScriptedStatuses,
     host: ServiceHost,
     config: Config,
+    id: ServiceIdentity,
 }
 
-fn fixture_with(
-    os: HostOs,
-    config_dir_name: &str,
-    outputs: &[(&str, CommandOutput)],
-    statuses: &[(&str, CommandStatus)],
-) -> Fixture {
+fn fixture_with(os: HostOs, config_dir_name: &str) -> Fixture {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
-    fs::create_dir_all(&home).expect("create fake home");
+    fs::create_dir_all(home.join(config_dir_name)).expect("create fake home and config dir");
     let calls: CallLog = Rc::default();
+    let outputs: Scripted = Rc::default();
+    let statuses: ScriptedStatuses = Rc::default();
     let runner = RecordingRunner {
         calls: Rc::clone(&calls),
-        outputs: outputs
-            .iter()
-            .map(|(line, out)| ((*line).to_string(), out.clone()))
-            .collect(),
-        statuses: statuses
-            .iter()
-            .map(|(line, status)| ((*line).to_string(), *status))
-            .collect(),
+        outputs: Rc::clone(&outputs),
+        statuses: Rc::clone(&statuses),
     };
     let exe = match os {
         HostOs::Windows => PathBuf::from(r"C:\zc\zeroclaw.exe"),
@@ -98,17 +104,21 @@ fn fixture_with(
         config_path: home.join(config_dir_name).join("config.toml"),
         ..Config::default()
     };
+    let id = service_identity(&host, &config).expect("identity");
     Fixture {
         _temp: temp,
         home,
         calls,
+        outputs,
+        statuses,
         host,
         config,
+        id,
     }
 }
 
 fn fixture(os: HostOs) -> Fixture {
-    fixture_with(os, ".zeroclaw", &[], &[])
+    fixture_with(os, ".local-agent")
 }
 
 impl Fixture {
@@ -116,11 +126,21 @@ impl Fixture {
         self.calls.borrow().clone()
     }
 
+    fn clear_calls(&self) {
+        self.calls.borrow_mut().clear();
+    }
+
+    fn script(&self, line: &str, answers: Vec<CommandOutput>) {
+        self.outputs
+            .borrow_mut()
+            .insert(line.to_string(), answers.into());
+    }
+
     fn plist(&self) -> PathBuf {
         self.home
             .join("Library")
             .join("LaunchAgents")
-            .join("com.zeroclaw.daemon.plist")
+            .join(format!("{}.plist", self.id.launchd_label()))
     }
 
     fn unit(&self) -> PathBuf {
@@ -128,11 +148,77 @@ impl Fixture {
             .join(".config")
             .join("systemd")
             .join("user")
-            .join("zeroclaw.service")
+            .join(self.id.systemd_unit())
     }
 
     fn config_dir(&self) -> PathBuf {
         self.config.config_path.parent().unwrap().to_path_buf()
+    }
+
+    fn launchd_print(&self) -> String {
+        format!("launchctl print gui/1000/{}", self.id.launchd_label())
+    }
+
+    fn systemd_show(&self) -> String {
+        format!(
+            "systemctl --user show {} -p LoadState -p FragmentPath -p DropInPaths -p ExecStart",
+            self.id.systemd_unit()
+        )
+    }
+
+    fn schtasks_query(&self) -> String {
+        format!("schtasks /Query /TN '{}' /XML", self.id.windows_task())
+    }
+
+    /// `launchctl print` of a loaded job of ours.
+    fn launchd_loaded_ours(&self) -> CommandOutput {
+        stdout(&format!(
+            "gui/1000/{label} = {{\n\tstate = running\n\targuments = {{\n\t\t/opt/zc/bin/zeroclaw\n\t\t--config-dir\n\t\t{dir}\n\t\tservice\n\t\trun-launchd-daemon\n\t}}\n}}\n",
+            label = self.id.launchd_label(),
+            dir = self.id.canonical_dir(),
+        ))
+    }
+
+    /// `launchctl print` of a loaded job of the same label serving another directory.
+    fn launchd_loaded_foreign(&self) -> CommandOutput {
+        stdout(&format!(
+            "gui/1000/{label} = {{\n\targuments = {{\n\t\t/bin/other\n\t\t--config-dir\n\t\t/somewhere/else\n\t\tservice\n\t\trun-launchd-daemon\n\t}}\n}}\n",
+            label = self.id.launchd_label(),
+        ))
+    }
+
+    fn launchd_absent(&self) -> CommandOutput {
+        failing("Bad request.\nCould not find service \"x\" in domain for port\n")
+    }
+
+    fn systemd_loaded_ours(&self) -> CommandOutput {
+        stdout(&format!(
+            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/opt/zc/bin/zeroclaw ; argv[]=/opt/zc/bin/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\n",
+            unit = self.unit().display(),
+            dir = self.id.canonical_dir(),
+        ))
+    }
+
+    fn systemd_loaded_foreign(&self) -> CommandOutput {
+        stdout(&format!(
+            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/bin/other ; argv[]=/bin/other daemon ; ignore_errors=no }}\n",
+            unit = self.unit().display(),
+        ))
+    }
+
+    fn systemd_absent(&self) -> CommandOutput {
+        stdout("LoadState=not-found\n")
+    }
+
+    fn task_xml_ours(&self) -> CommandOutput {
+        stdout(&format!(
+            "<Task><Actions><Exec><Command>C:\\zc\\zeroclaw.exe</Command><Arguments>--config-dir &quot;{}&quot; service run-windows-daemon</Arguments></Exec></Actions></Task>",
+            self.id.canonical_dir()
+        ))
+    }
+
+    fn task_absent(&self) -> CommandOutput {
+        failing("ERROR: The system cannot find the file specified.")
     }
 }
 
@@ -156,92 +242,229 @@ fn failing(stderr: &str) -> CommandOutput {
 
 const LINGER_PROBE: &str = "loginctl show-user 1000 --property=Linger";
 
+// ---------------------------------------------------------------- identity
+
+#[test]
+fn unit_names_are_product_specific_and_never_the_shared_upstream_names() {
+    for os in [HostOs::Macos, HostOs::Linux, HostOs::Windows] {
+        let f = fixture(os);
+        for name in [
+            f.id.launchd_label(),
+            f.id.systemd_unit(),
+            f.id.windows_task(),
+        ] {
+            assert!(!name.to_lowercase().contains("zeroclaw"), "{name}");
+        }
+        assert_ne!(f.id.launchd_label(), LEGACY_LAUNCHD_LABEL);
+        assert_ne!(f.id.systemd_unit(), LEGACY_SYSTEMD_UNIT);
+    }
+}
+
+#[test]
+fn two_config_dirs_get_two_units() {
+    let a = fixture_with(HostOs::Linux, ".local-agent");
+    let b = fixture_with(HostOs::Linux, ".local-agent-work");
+    assert_ne!(a.id.systemd_unit(), b.id.systemd_unit());
+}
+
 // ---------------------------------------------------------------- macOS
 
 #[test]
-fn macos_install_writes_plist_to_injected_home_and_spawns_nothing() {
+fn macos_install_probes_first_then_writes_the_plist_and_spawns_nothing_else() {
     let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
-    assert!(f.calls().is_empty(), "{:?}", f.calls());
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
     let plist = fs::read_to_string(f.plist()).unwrap();
-    assert!(plist.contains("<string>com.zeroclaw.daemon</string>"));
+    assert!(plist.contains(&format!("<string>{}</string>", f.id.launchd_label())));
     assert!(plist.contains("/opt/zc/bin/zeroclaw"));
+    assert!(plist.contains(&format!("<string>{}</string>", f.id.canonical_dir())));
     assert!(f.config_dir().join("logs").is_dir());
 }
 
 #[test]
-fn macos_start_loads_then_starts_the_label() {
+fn macos_install_refuses_a_foreign_plist_at_the_destination_even_when_nothing_is_loaded() {
     let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    fs::create_dir_all(f.plist().parent().unwrap()).unwrap();
+    let foreign = format!(
+        "<plist><dict>\n  <key>Label</key>\n  <string>{LEGACY_LAUNCHD_LABEL}</string>\n</dict></plist>"
+    );
+    fs::write(f.plist(), &foreign).unwrap();
+
+    assert!(install_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(fs::read_to_string(f.plist()).unwrap(), foreign);
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
+#[test]
+fn macos_unverifiable_launchctl_output_refuses_and_changes_nothing() {
+    // No scripted answer: launchctl "succeeds" with no output, which cannot be verified.
+    let f = fixture(HostOs::Macos);
+    assert!(install_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(!f.plist().exists());
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
+#[test]
+fn macos_start_verifies_loads_reverifies_then_starts_the_label() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+
     start_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
     assert_eq!(
         f.calls(),
         vec![
+            f.launchd_print(),
             format!("launchctl load -w {}", f.plist().display()),
-            "launchctl start com.zeroclaw.daemon".to_string(),
+            f.launchd_print(),
+            format!("launchctl start {}", f.id.launchd_label()),
         ]
     );
 }
 
 #[test]
-fn macos_stop_stops_then_unloads_and_ignores_failures() {
-    let f = fixture_with(
-        HostOs::Macos,
-        ".zeroclaw",
-        &[("launchctl stop com.zeroclaw.daemon", failing("not loaded"))],
-        &[],
+fn macos_start_is_withheld_when_launchd_holds_a_different_definition_after_load() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    // Before the load nothing is loaded; after it launchd reports another definition.
+    f.script(
+        &f.launchd_print(),
+        vec![f.launchd_absent(), f.launchd_loaded_foreign()],
     );
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.starts_with("launchctl start"))
+    );
+}
+
+#[test]
+fn macos_start_refuses_when_not_installed() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
+#[test]
+fn macos_stop_stops_then_unloads_and_ignores_failures() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script(
+        &format!("launchctl stop {}", f.id.launchd_label()),
+        vec![failing("not loaded")],
+    );
+    fs::create_dir_all(f.plist().parent().unwrap()).unwrap();
+    fs::write(
+        f.plist(),
+        super::render_macos_launch_agent_plist(
+            Path::new("/opt/zc/bin/zeroclaw"),
+            Path::new(f.id.canonical_dir()),
+            None,
+            &f.id.launchd_label(),
+        ),
+    )
+    .unwrap();
+
     stop_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
     assert_eq!(
         f.calls(),
         vec![
-            "launchctl stop com.zeroclaw.daemon".to_string(),
+            f.launchd_print(),
+            format!("launchctl stop {}", f.id.launchd_label()),
             format!("launchctl unload -w {}", f.plist().display()),
         ]
     );
 }
 
 #[test]
-fn macos_restart_is_stop_then_start() {
+fn macos_stop_does_nothing_when_no_service_is_installed() {
     let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+
+    stop_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
+#[test]
+fn macos_stop_never_touches_a_job_that_is_not_ours() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_foreign()]);
+
+    assert!(stop_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.contains(LEGACY_LAUNCHD_LABEL))
+    );
+}
+
+#[test]
+fn macos_restart_is_stop_then_verified_start() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+
     restart_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
     let plist = f.plist().display().to_string();
     assert_eq!(
         f.calls(),
         vec![
-            "launchctl stop com.zeroclaw.daemon".to_string(),
+            f.launchd_print(),
+            format!("launchctl stop {}", f.id.launchd_label()),
             format!("launchctl unload -w {plist}"),
             format!("launchctl load -w {plist}"),
-            "launchctl start com.zeroclaw.daemon".to_string(),
+            f.launchd_print(),
+            format!("launchctl start {}", f.id.launchd_label()),
         ]
     );
 }
 
 #[test]
-fn macos_status_and_is_running_query_launchctl_list() {
-    let loaded = fixture_with(
-        HostOs::Macos,
-        ".zeroclaw",
-        &[("launchctl list", stdout("123\t0\tcom.zeroclaw.daemon\n"))],
-        &[],
+fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
+    let f = fixture(HostOs::Macos);
+    f.script(
+        "launchctl list",
+        vec![stdout(&format!("123\t0\t{}\n", f.id.launchd_label()))],
     );
-    status_with(&loaded.host, &loaded.config, InitSystem::Auto).unwrap();
-    assert!(is_running_with(&loaded.host, &loaded.config));
-    assert_eq!(loaded.calls(), vec!["launchctl list"; 2]);
+    status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    assert!(is_running_with(&f.host, &f.config));
+    assert_eq!(f.calls(), vec!["launchctl list"; 2]);
 
-    let absent = fixture(HostOs::Macos);
-    assert!(!is_running_with(&absent.host, &absent.config));
-    assert_eq!(absent.calls(), vec!["launchctl list"]);
+    // The shared upstream label does not count as ours.
+    let other = fixture(HostOs::Macos);
+    other.script(
+        "launchctl list",
+        vec![stdout(&format!("123\t0\t{LEGACY_LAUNCHD_LABEL}\n"))],
+    );
+    assert!(!is_running_with(&other.host, &other.config));
 }
 
 #[test]
-fn macos_uninstall_stops_then_removes_the_plist() {
+fn macos_uninstall_verifies_stops_then_removes_the_plist() {
     let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     assert!(f.plist().exists());
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
 
     uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
@@ -249,234 +472,310 @@ fn macos_uninstall_stops_then_removes_the_plist() {
     assert_eq!(
         f.calls(),
         vec![
-            "launchctl stop com.zeroclaw.daemon".to_string(),
+            f.launchd_print(),
+            format!("launchctl stop {}", f.id.launchd_label()),
             format!("launchctl unload -w {}", f.plist().display()),
         ]
     );
 }
 
+#[test]
+fn macos_uninstall_keeps_a_plist_that_changed_since_install_even_with_nothing_loaded() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    let edited = fs::read_to_string(f.plist())
+        .unwrap()
+        .replace(&f.id.launchd_label(), LEGACY_LAUNCHD_LABEL);
+    fs::write(f.plist(), &edited).unwrap();
+    f.clear_calls();
+
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(fs::read_to_string(f.plist()).unwrap(), edited);
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
 // ---------------------------------------------------------------- Linux systemd
 
 #[test]
-fn linux_systemd_install_writes_unit_then_reloads_enables_and_probes_linger() {
+fn linux_systemd_install_probes_then_writes_unit_reloads_enables_and_probes_linger() {
     let f = fixture(HostOs::Linux);
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     let unit = fs::read_to_string(f.unit()).unwrap();
-    assert!(unit.contains("ExecStart=/opt/zc/bin/zeroclaw daemon"));
+    assert!(unit.contains(&format!(
+        "ExecStart=\"/opt/zc/bin/zeroclaw\" --config-dir \"{}\" daemon",
+        f.id.canonical_dir()
+    )));
     assert_eq!(
         f.calls(),
         vec![
+            f.systemd_show(),
             "systemctl --user daemon-reload".to_string(),
-            "systemctl --user enable zeroclaw.service".to_string(),
+            format!("systemctl --user enable {}", f.id.systemd_unit()),
             LINGER_PROBE.to_string(),
         ]
     );
 }
 
 #[test]
-fn linux_systemd_start_reloads_starts_and_probes_linger() {
+fn linux_systemd_install_refuses_a_foreign_unit_file_and_a_drop_in_directory() {
+    let foreign = fixture(HostOs::Linux);
+    foreign.script(&foreign.systemd_show(), vec![foreign.systemd_absent()]);
+    fs::create_dir_all(foreign.unit().parent().unwrap()).unwrap();
+    fs::write(foreign.unit(), "[Service]\nExecStart=/bin/other daemon\n").unwrap();
+    assert!(install_with(&foreign.host, &foreign.config, InitSystem::Systemd).is_err());
+    assert_eq!(
+        fs::read_to_string(foreign.unit()).unwrap(),
+        "[Service]\nExecStart=/bin/other daemon\n"
+    );
+
+    let drop_in = fixture(HostOs::Linux);
+    drop_in.script(&drop_in.systemd_show(), vec![drop_in.systemd_absent()]);
+    let mut dir = drop_in.unit().into_os_string();
+    dir.push(".d");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(install_with(&drop_in.host, &drop_in.config, InitSystem::Systemd).is_err());
+    assert!(!drop_in.unit().exists());
+}
+
+fn installed_linux() -> Fixture {
     let f = fixture(HostOs::Linux);
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
+    f.clear_calls();
+    f.script(&f.systemd_show(), vec![f.systemd_loaded_ours()]);
+    f
+}
+
+#[test]
+fn linux_systemd_start_verifies_before_the_reload_and_again_after_it() {
+    let f = installed_linux();
     start_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert_eq!(
         f.calls(),
         vec![
+            f.systemd_show(),
             "systemctl --user daemon-reload".to_string(),
-            "systemctl --user start zeroclaw.service".to_string(),
+            f.systemd_show(),
+            format!("systemctl --user start {}", f.id.systemd_unit()),
             LINGER_PROBE.to_string(),
         ]
     );
 }
 
 #[test]
+fn linux_systemd_start_never_reloads_when_the_unit_file_changed_on_disk() {
+    let f = installed_linux();
+    fs::write(f.unit(), "[Service]\nExecStart=/bin/other daemon\n").unwrap();
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert_eq!(f.calls(), vec![f.systemd_show()]);
+}
+
+#[test]
+fn linux_systemd_start_is_withheld_when_the_reload_surfaces_another_definition() {
+    let f = installed_linux();
+    f.script(
+        &f.systemd_show(),
+        vec![f.systemd_loaded_ours(), f.systemd_loaded_foreign()],
+    );
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(!f.calls().iter().any(|call| call.contains(" start ")));
+}
+
+#[test]
 fn linux_systemd_start_failure_stops_before_the_linger_probe() {
-    let f = fixture_with(
-        HostOs::Linux,
-        ".zeroclaw",
-        &[(
-            "systemctl --user start zeroclaw.service",
-            failing("unit not found\n"),
-        )],
-        &[],
+    let f = installed_linux();
+    f.script(
+        &format!("systemctl --user start {}", f.id.systemd_unit()),
+        vec![failing("unit not found\n")],
     );
     let err = start_with(&f.host, &f.config, InitSystem::Systemd).unwrap_err();
 
     assert_eq!(err.to_string(), "Command failed: unit not found");
-    assert_eq!(f.calls().len(), 2);
+    assert_eq!(f.calls().len(), 4);
 }
 
 #[test]
-fn linux_systemd_stop_ignores_failure() {
-    let f = fixture_with(
-        HostOs::Linux,
-        ".zeroclaw",
-        &[("systemctl --user stop zeroclaw.service", failing("x"))],
-        &[],
+fn linux_systemd_start_refuses_when_not_installed() {
+    let f = fixture(HostOs::Linux);
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert_eq!(f.calls(), vec![f.systemd_show()]);
+}
+
+#[test]
+fn linux_systemd_stop_verifies_then_stops_and_ignores_failure() {
+    let f = installed_linux();
+    f.script(
+        &format!("systemctl --user stop {}", f.id.systemd_unit()),
+        vec![failing("x")],
     );
     stop_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
-    assert_eq!(f.calls(), vec!["systemctl --user stop zeroclaw.service"]);
+    assert_eq!(
+        f.calls(),
+        vec![
+            f.systemd_show(),
+            format!("systemctl --user stop {}", f.id.systemd_unit()),
+        ]
+    );
 }
 
 #[test]
-fn linux_systemd_restart_reloads_then_restarts() {
+fn linux_systemd_stop_never_touches_a_unit_that_is_not_ours() {
     let f = fixture(HostOs::Linux);
+    f.script(&f.systemd_show(), vec![f.systemd_loaded_foreign()]);
+
+    assert!(stop_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert_eq!(f.calls(), vec![f.systemd_show()]);
+    assert!(!f.calls().iter().any(|call| call.contains(LEGACY_SYSTEMD_UNIT)));
+}
+
+#[test]
+fn linux_systemd_restart_verifies_reloads_reverifies_then_restarts() {
+    let f = installed_linux();
     restart_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert_eq!(
         f.calls(),
         vec![
-            "systemctl --user daemon-reload",
-            "systemctl --user restart zeroclaw.service",
+            f.systemd_show(),
+            "systemctl --user daemon-reload".to_string(),
+            f.systemd_show(),
+            format!("systemctl --user restart {}", f.id.systemd_unit()),
         ]
     );
 }
 
 #[test]
-fn linux_systemd_status_queries_is_active() {
+fn linux_systemd_status_queries_is_active_for_our_unit() {
     let f = fixture(HostOs::Linux);
     status_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert_eq!(
         f.calls(),
-        vec!["systemctl --user is-active zeroclaw.service"]
+        vec![format!(
+            "systemctl --user is-active {}",
+            f.id.systemd_unit()
+        )]
     );
 }
 
 #[test]
-fn linux_is_running_tries_systemd_then_openrc() {
-    let active = fixture_with(
-        HostOs::Linux,
-        ".zeroclaw",
-        &[(
-            "systemctl --user is-active zeroclaw.service",
-            stdout("active\n"),
-        )],
-        &[],
-    );
-    assert!(is_running_with(&active.host, &active.config));
-    assert_eq!(
-        active.calls(),
-        vec!["systemctl --user is-active zeroclaw.service"]
-    );
-
-    let openrc = fixture_with(
-        HostOs::Linux,
-        ".zeroclaw",
-        &[
-            (
-                "systemctl --user is-active zeroclaw.service",
-                stdout("inactive\n"),
-            ),
-            ("rc-service zeroclaw status", stdout(" * status: started\n")),
-        ],
-        &[],
-    );
-    assert!(is_running_with(&openrc.host, &openrc.config));
-    assert_eq!(
-        openrc.calls(),
-        vec![
-            "systemctl --user is-active zeroclaw.service",
-            "rc-service zeroclaw status",
-        ]
-    );
-}
-
-#[test]
-fn linux_systemd_uninstall_stops_removes_unit_and_reloads() {
+fn linux_is_running_asks_only_about_our_unit() {
     let f = fixture(HostOs::Linux);
-    install_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
-    f.calls.borrow_mut().clear();
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("active\n")],
+    );
+    assert!(is_running_with(&f.host, &f.config));
+    assert_eq!(
+        f.calls(),
+        vec![format!(
+            "systemctl --user is-active {}",
+            f.id.systemd_unit()
+        )]
+    );
+}
 
+#[test]
+fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
+    let f = installed_linux();
     uninstall_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert!(!f.unit().exists());
     assert_eq!(
         f.calls(),
         vec![
-            "systemctl --user stop zeroclaw.service",
-            "systemctl --user daemon-reload",
+            f.systemd_show(),
+            format!("systemctl --user stop {}", f.id.systemd_unit()),
+            "systemctl --user daemon-reload".to_string(),
         ]
     );
 }
 
 #[test]
-fn linux_named_instance_targets_its_own_unit_but_install_is_refused() {
-    let f = fixture_with(HostOs::Linux, ".zeroclaw-p1", &[], &[]);
+fn linux_systemd_uninstall_keeps_a_unit_file_that_changed_with_nothing_loaded() {
+    let f = installed_linux();
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
+    fs::write(f.unit(), "[Service]\nExecStart=/bin/other daemon\n").unwrap();
 
-    stop_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
-    assert_eq!(f.calls(), vec!["systemctl --user stop zeroclaw-p1.service"]);
-
-    f.calls.borrow_mut().clear();
-    assert!(install_with(&f.host, &f.config, InitSystem::Systemd).is_err());
     assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
-    assert!(f.calls().is_empty());
+    assert!(f.unit().exists());
+    assert_eq!(f.calls(), vec![f.systemd_show()]);
 }
 
 #[test]
-fn linux_systemd_logs_run_journalctl_with_inherited_stdio() {
+fn linux_systemd_logs_run_journalctl_for_our_unit_with_inherited_stdio() {
     let f = fixture(HostOs::Linux);
     logs_with(&f.host, &f.config, InitSystem::Systemd, 25, true).unwrap();
 
     assert_eq!(
         f.calls(),
-        vec!["[status] journalctl --user -u zeroclaw.service -n 25 --no-pager -f"]
+        vec![format!(
+            "[status] journalctl --user -u {} -n 25 --no-pager -f",
+            f.id.systemd_unit()
+        )]
     );
 }
 
 // ---------------------------------------------------------------- Linux OpenRC
 
 #[test]
-fn linux_openrc_start_stop_restart_status_use_rc_service() {
+fn linux_openrc_refuses_every_action_without_touching_the_host() {
     let f = fixture(HostOs::Linux);
-    start_with(&f.host, &f.config, InitSystem::Openrc).unwrap();
-    stop_with(&f.host, &f.config, InitSystem::Openrc).unwrap();
-    restart_with(&f.host, &f.config, InitSystem::Openrc).unwrap();
-    status_with(&f.host, &f.config, InitSystem::Openrc).unwrap();
+    assert!(install_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(start_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(stop_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(restart_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(status_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Openrc).is_err());
+    assert!(logs_with(&f.host, &f.config, InitSystem::Openrc, 10, false).is_err());
 
-    assert_eq!(
-        f.calls(),
-        vec![
-            "rc-service zeroclaw start",
-            "rc-service zeroclaw stop",
-            "rc-service zeroclaw restart",
-            "rc-service zeroclaw status",
-        ]
-    );
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
 }
 
 // ---------------------------------------------------------------- Windows
+// NOT_VERIFIED on a real Windows host; these pin the injected command sequences only.
 
-fn replaceable_probe() -> String {
+fn replaceable_probe(f: &Fixture) -> String {
     format!(
         "[status] powershell -NoProfile -NonInteractive -Command '{}'",
-        windows_task_replaceable_command("ZeroClaw Daemon")
+        windows_task_replaceable_command(&f.id.windows_task())
     )
 }
 
-fn state_probe() -> String {
+fn state_probe(f: &Fixture) -> String {
     format!(
         "[status] powershell -NoProfile -NonInteractive -Command '{}'",
-        windows_task_state_command("ZeroClaw Daemon")
+        windows_task_state_command(&f.id.windows_task())
     )
 }
 
 #[test]
-fn windows_install_checks_replaceable_then_creates_the_task() {
+fn windows_install_probes_checks_replaceable_then_creates_the_task() {
     let f = fixture(HostOs::Windows);
+    f.script(&f.schtasks_query(), vec![f.task_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
     let action = format!(
         r#""C:\zc\zeroclaw.exe" --config-dir "{}" service run-windows-daemon"#,
-        f.config_dir().display()
+        f.id.canonical_dir()
     );
     assert_eq!(
         f.calls(),
         vec![
-            replaceable_probe(),
+            f.schtasks_query(),
+            replaceable_probe(&f),
             format!(
-                "schtasks /Create /TN 'ZeroClaw Daemon' /SC ONLOGON /TR '{action}' /RL LIMITED /F"
+                "schtasks /Create /TN '{}' /SC ONLOGON /TR '{action}' /RL LIMITED /F",
+                f.id.windows_task()
             ),
         ]
     );
@@ -484,38 +783,57 @@ fn windows_install_checks_replaceable_then_creates_the_task() {
 
 #[test]
 fn windows_install_refuses_when_task_is_not_replaceable() {
-    let f = fixture_with(
-        HostOs::Windows,
-        ".zeroclaw",
-        &[],
-        &[(
-            replaceable_probe().as_str(),
-            CommandStatus {
-                success: false,
-                code: Some(6),
-            },
-        )],
+    let f = fixture(HostOs::Windows);
+    f.script(&f.schtasks_query(), vec![f.task_absent()]);
+    f.statuses.borrow_mut().insert(
+        replaceable_probe(&f),
+        CommandStatus {
+            success: false,
+            code: Some(6),
+        },
     );
+
     assert!(install_with(&f.host, &f.config, InitSystem::Auto).is_err());
-    assert_eq!(f.calls(), vec![replaceable_probe()]);
+    assert_eq!(f.calls(), vec![f.schtasks_query(), replaceable_probe(&f)]);
 }
 
 #[test]
-fn windows_start_stop_restart_use_schtasks() {
+fn windows_start_stop_restart_verify_the_task_first() {
     let f = fixture(HostOs::Windows);
+    f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
     start_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     stop_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     restart_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
+    let task = f.id.windows_task();
     assert_eq!(
         f.calls(),
         vec![
-            "schtasks /Run /TN 'ZeroClaw Daemon'",
-            "schtasks /End /TN 'ZeroClaw Daemon'",
-            "schtasks /End /TN 'ZeroClaw Daemon'",
-            "schtasks /Run /TN 'ZeroClaw Daemon'",
+            f.schtasks_query(),
+            format!("schtasks /Run /TN '{task}'"),
+            f.schtasks_query(),
+            format!("schtasks /End /TN '{task}'"),
+            f.schtasks_query(),
+            format!("schtasks /End /TN '{task}'"),
+            format!("schtasks /Run /TN '{task}'"),
         ]
     );
+}
+
+#[test]
+fn windows_never_acts_on_a_task_that_is_not_ours() {
+    let f = fixture(HostOs::Windows);
+    f.script(
+        &f.schtasks_query(),
+        vec![stdout(
+            "<Task><Actions><Exec><Arguments>--config-dir &quot;D:\\other&quot; service run-windows-daemon</Arguments></Exec></Actions></Task>",
+        )],
+    );
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(stop_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(f.calls(), vec![f.schtasks_query(); 3]);
 }
 
 #[test]
@@ -523,30 +841,23 @@ fn windows_status_queries_task_state_through_powershell() {
     let f = fixture(HostOs::Windows);
     status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
-    assert_eq!(f.calls(), vec![state_probe()]);
+    assert_eq!(f.calls(), vec![state_probe(&f)]);
 }
 
 #[test]
 fn windows_is_running_queries_schtasks_list() {
-    let running = fixture_with(
-        HostOs::Windows,
-        ".zeroclaw",
-        &[(
-            "schtasks /Query /TN 'ZeroClaw Daemon' /FO LIST",
-            stdout("Status: Running\n"),
-        )],
-        &[],
-    );
-    assert!(is_running_with(&running.host, &running.config));
-    assert_eq!(
-        running.calls(),
-        vec!["schtasks /Query /TN 'ZeroClaw Daemon' /FO LIST"]
-    );
+    let f = fixture(HostOs::Windows);
+    let line = format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task());
+    f.script(&line, vec![stdout("Status: Running\n")]);
+
+    assert!(is_running_with(&f.host, &f.config));
+    assert_eq!(f.calls(), vec![line]);
 }
 
 #[test]
-fn windows_uninstall_ends_then_deletes_task_and_removes_wrappers() {
+fn windows_uninstall_verifies_ends_then_deletes_task_and_removes_wrappers() {
     let f = fixture(HostOs::Windows);
+    f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
     let dir = f.config_dir();
     fs::create_dir_all(dir.join("logs")).unwrap();
     fs::write(dir.join("zeroclaw-daemon.cmd"), "").unwrap();
@@ -556,11 +867,13 @@ fn windows_uninstall_ends_then_deletes_task_and_removes_wrappers() {
 
     assert!(!dir.join("zeroclaw-daemon.cmd").exists());
     assert!(!dir.join("logs").join("zeroclaw-daemon.cmd").exists());
+    let task = f.id.windows_task();
     assert_eq!(
         f.calls(),
         vec![
-            "schtasks /End /TN 'ZeroClaw Daemon'",
-            "schtasks /Delete /TN 'ZeroClaw Daemon' /F",
+            f.schtasks_query(),
+            format!("schtasks /End /TN '{task}'"),
+            format!("schtasks /Delete /TN '{task}' /F"),
         ]
     );
 }

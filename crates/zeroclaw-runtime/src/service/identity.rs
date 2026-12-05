@@ -287,7 +287,10 @@ pub(crate) fn classify_unit_file_text(text: &str, identity: &ServiceIdentity) ->
     let Some(exec) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
         return Ownership::Unverifiable("the unit file has no ExecStart".into());
     };
-    let tail = format!(" --config-dir {} daemon", identity.canonical_dir());
+    let tail = format!(
+        " --config-dir {} daemon",
+        super::systemd_quote(identity.canonical_dir())
+    );
     if exec.ends_with(&tail) {
         Ownership::Ours
     } else {
@@ -514,7 +517,7 @@ mod tests {
         assert!(matches!(classify_plist_text(&legacy, &id), Ownership::Foreign(_)));
         assert!(matches!(classify_plist_text("not a plist", &id), Ownership::Unverifiable(_)));
 
-        let unit = "[Service]\nExecStart=/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon\n";
+        let unit = "[Service]\nExecStart=\"/bin/zeroclaw\" --config-dir \"/Users/a b/.local-agent\" daemon\n";
         assert_eq!(classify_unit_file_text(unit, &id), Ownership::Ours);
         assert!(matches!(
             classify_unit_file_text("[Service]\nExecStart=/bin/zeroclaw daemon\n", &id),
