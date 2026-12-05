@@ -3995,7 +3995,12 @@ mod registry_tests {
             assert!(status.success(), "git {args:?} failed");
         };
         git(&["init", "-q"]);
-        git(&["remote", "add", "origin", "https://cached.invalid/upstream.git"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://cached.invalid/upstream.git",
+        ]);
 
         let err = ensure_skills_registry(&workspace, Some("https://configured.invalid/skills.git"))
             .expect_err("a checkout from a different remote must not be reused");
@@ -4030,16 +4035,15 @@ mod registry_tests {
         std::os::unix::fs::symlink(&external_skills, registry.join("skills")).unwrap();
         mark_test_registry_fresh(&registry);
 
-        let err =
-            install_registry_skill_source(
-                "victim",
-                &skills_path,
-                false,
-                &workspace,
-                test_registry_url(),
-                true,
-            )
-                .expect_err("a symlinked default-registry skills root must be rejected");
+        let err = install_registry_skill_source(
+            "victim",
+            &skills_path,
+            false,
+            &workspace,
+            test_registry_url(),
+            true,
+        )
+        .expect_err("a symlinked default-registry skills root must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");
         assert!(!skills_path.join("victim").exists());
@@ -4059,16 +4063,15 @@ mod registry_tests {
         std::os::unix::fs::symlink(&external, registry.join("skills/victim")).unwrap();
         mark_test_registry_fresh(&registry);
 
-        let err =
-            install_registry_skill_source(
-                "victim",
-                &skills_path,
-                false,
-                &workspace,
-                test_registry_url(),
-                true,
-            )
-                .expect_err("a symlinked default-registry skill must be rejected");
+        let err = install_registry_skill_source(
+            "victim",
+            &skills_path,
+            false,
+            &workspace,
+            test_registry_url(),
+            true,
+        )
+        .expect_err("a symlinked default-registry skill must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");
         assert!(!skills_path.join("victim").exists());
