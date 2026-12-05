@@ -25,7 +25,7 @@ The cause is inherited design. Every ZeroClaw-derived build names its service un
 
 1. **The minimal profile has no service surface.** Every `service` subcommand, and `channel bind-telegram` (which restarts the managed daemon service), is refused before configuration is loaded and before any service manager is contacted. `status` reports "Service: none" for this profile and never queries the host. This supersedes the earlier choice to keep `service stop`, `uninstall`, `status` and `logs` reachable so a unit installed by a standard build could be removed with the minimal binary: that teardown path is exactly what acted on another product's unit.
 2. **Standard builds use a product-specific identity.** The unit name is derived from a fixed product prefix and a short hash of the canonical config directory (macOS `com.horonomy.local-agent.<hash>`, systemd `local-agent-<hash>.service`, Windows `Local Agent <hash>`). The canonical path is resolved once, through symlinks, and the same string is written into the unit and used for every comparison.
-3. **Ownership is read from the service manager, not inferred from files under `HOME`.** Before `start`, `stop`, `restart`, `uninstall` or a replacing `install`, the build asks the service manager (`launchctl print gui/<uid>/<label>`, `systemctl --user show`, the Task Scheduler query) for the unit's arguments. A unit is ours only if its name is the derived name, it carries `--config-dir <canonical>` and it runs a service-runner subcommand. If a unit exists but is not provably ours, or the output cannot be parsed, the build refuses with a clear error and prints the manual command; it never falls back to "not found".
+3. **Ownership is read from the service manager, not inferred from files under `HOME`.** Before `start`, `stop`, `restart`, `uninstall` or a replacing `install`, the build asks the service manager (`launchctl print gui/<uid>/<label>`, `systemctl --user show`, the Task Scheduler query) for the unit's arguments. A unit is ours only if its name is the derived name, it carries `--config-dir <canonical>` and it runs a service-runner subcommand. If a unit exists but is not provably ours, or the output cannot be parsed, the build refuses with a clear error and prints the manual command; it never falls back to "not found". A replacing `install` also refuses when a definition already exists at the destination (a LaunchAgent plist, a unit file, a scheduled-task definition) and cannot be verified as ours, even when the service manager reports no loaded job for it.
 4. **Legacy names are never targeted.** `com.zeroclaw.daemon`, `zeroclaw.service`, `/etc/init.d/zeroclaw` and `ZeroClaw Daemon` may be read to print a notice ("exists, not managed by this build, may belong to another ZeroClaw-derived product") but are never stopped, unloaded, overwritten or deleted. There is no automatic adoption.
 5. **OpenRC refuses every action** until it can be renamed per product: it uses system-wide paths shared by every derivative and the check above cannot tell products apart there. This is a capability gap and is reported as DEFERRED with an owner and trigger on HORO-2412, not as PASS.
 
@@ -44,15 +44,16 @@ A temporary `HOME` redirects files under the user's home directory. It does not 
 ## Consequences
 
 - Units installed by older builds under the legacy names keep running untouched but are no longer managed by a new binary. The notice names the exact manual removal command.
-- A Local Agent build cannot stop, replace or remove another ZeroClaw-derived product's service, including the Engineering Supervisor.
+- Once the staged work lands (PR #152 for the minimal profile, PR 3 for the standard build), a Local Agent build cannot stop, replace or remove another ZeroClaw-derived product's service, including the Engineering Supervisor. Until PR 3, a standard build still acts on the shared legacy names; only the minimal profile is protected, and only once #152 is merged.
 - `launchctl print` output is not a stable interface; the code refuses on a parse failure, which can block an operator on a future macOS. The error prints the manual command.
-- `install.sh` uninstall stops and removes the unit through the new binary, then deletes the binary. A legacy-named unit therefore stays loaded and points at a deleted binary until the operator removes it; the notice covers this.
+- The documented Local Agent archive uninstaller (`scripts/local_agent/install_archive.py`) removes only the files and links its manifest lists; it does not manage service units. A legacy-named unit therefore stays loaded and may point at a removed executable until the operator removes it; the notice names the manual command.
 
 ## Implementation status
 
 | Part | Status |
 | --- | --- |
-| Minimal-profile refusal of every `service` subcommand and `channel bind-telegram`; `status` without a host service | In review (HORO-2412 PR 1, PR #152); the PATH-fake component tests land with it |
+| Minimal-profile refusal of every `service` subcommand and `channel bind-telegram`; `status` without a host service | In review (HORO-2412 PR 1, PR #152); the PATH-fake component tests land with it; the marker-based test is `#[cfg(unix)]`, so it does not run on Windows |
 | Injectable service-manager seam and recording tests | Staged (PR 2) |
 | Derived identity, ownership checks, legacy-name protection | Staged (PR 3) |
+| OpenRC refuses every action | Staged (PR 3) |
 | OpenRC per-product rename | DEFERRED: owner HORO-2412 engineering; trigger: before OpenRC service management is re-enabled |
