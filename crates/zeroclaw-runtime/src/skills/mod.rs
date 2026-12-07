@@ -3986,8 +3986,27 @@ mod registry_tests {
     }
 
     #[cfg(unix)]
-    fn mark_test_registry_fresh(registry_dir: &Path) {
+    /// Make `registry_dir` look like a fresh checkout of `remote_url`: the cache is only
+    /// trusted when its origin matches the configured registry.
+    fn mark_test_registry_fresh(registry_dir: &Path, remote_url: &str) {
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", remote_url],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(registry_dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git setup of the test registry failed");
+        }
         std::fs::write(registry_dir.join(SKILLS_REGISTRY_SYNC_MARKER), b"synced").unwrap();
+    }
+
+    /// The registry URL the default-registry install resolves to under this profile.
+    fn effective_default_registry_url() -> &'static str {
+        test_registry_url().unwrap_or(SKILLS_REGISTRY_REPO_URL)
     }
 
     /// The minimal profile refuses a bare-name install without a configured registry, so the
@@ -4107,7 +4126,7 @@ mod registry_tests {
         std::fs::create_dir_all(&registry).unwrap();
         write_clean_skill(&external_skills.join("victim"), "victim", "external secret");
         std::os::unix::fs::symlink(&external_skills, registry.join("skills")).unwrap();
-        mark_test_registry_fresh(&registry);
+        mark_test_registry_fresh(&registry, effective_default_registry_url());
 
         let err = install_registry_skill_source(
             "victim",
@@ -4135,7 +4154,7 @@ mod registry_tests {
         std::fs::create_dir_all(registry.join("skills")).unwrap();
         write_clean_skill(&external, "victim", "external secret");
         std::os::unix::fs::symlink(&external, registry.join("skills/victim")).unwrap();
-        mark_test_registry_fresh(&registry);
+        mark_test_registry_fresh(&registry, effective_default_registry_url());
 
         let err = install_registry_skill_source(
             "victim",
@@ -4173,7 +4192,7 @@ mod registry_tests {
                 )
                 .unwrap();
             }
-            mark_test_registry_fresh(&registry);
+            mark_test_registry_fresh(&registry, "unused");
             let configured = [zeroclaw_config::schema::ExternalRegistry {
                 name: "custom".to_string(),
                 url: "unused".to_string(),
