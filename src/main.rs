@@ -9138,9 +9138,23 @@ const MINIMAL_UNAVAILABLE_COMMANDS: [&str; 8] = [
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
 fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
-    // `channel bind-telegram` restarts the host's managed daemon service, so it is not offered.
+    // `channel bind-telegram` restarts the host's managed daemon service, so it is neither
+    // listed nor shown as an example in the `channel` help text.
     cmd = cmd.mut_subcommand("channel", |channel| {
-        channel.mut_subcommand("bind-telegram", |sub| sub.hide(true))
+        let long_about = channel
+            .get_long_about()
+            .map(ToString::to_string)
+            .map(|text| {
+                text.lines()
+                    .filter(|line| !line.contains("channel bind-telegram"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        let channel = channel.mut_subcommand("bind-telegram", |sub| sub.hide(true));
+        match long_about {
+            Some(text) => channel.long_about(text),
+            None => channel,
+        }
     });
     for name in MINIMAL_UNAVAILABLE_COMMANDS {
         cmd = cmd.mut_subcommand(name, |sub| {
