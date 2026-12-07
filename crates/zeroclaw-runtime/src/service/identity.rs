@@ -29,8 +29,6 @@ pub(crate) const LEGACY_LAUNCHD_LABEL: &str = "com.zeroclaw.daemon";
 #[cfg(test)]
 pub(crate) const LEGACY_SYSTEMD_UNIT: &str = "zeroclaw.service";
 #[cfg(test)]
-pub(crate) const LEGACY_OPENRC_SCRIPT: &str = "/etc/init.d/zeroclaw";
-#[cfg(test)]
 pub(crate) const LEGACY_WINDOWS_TASK: &str = "ZeroClaw Daemon";
 
 /// What the service manager or the on-disk definition says about a unit of ours.
