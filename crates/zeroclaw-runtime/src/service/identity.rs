@@ -24,9 +24,13 @@ pub(crate) const WINDOWS_RUNNER: &str = "run-windows-daemon";
 
 /// Names that earlier builds and other ZeroClaw-derived products use. They may be read to print a
 /// notice but are never stopped, unloaded, overwritten or deleted.
+#[cfg(test)]
 pub(crate) const LEGACY_LAUNCHD_LABEL: &str = "com.zeroclaw.daemon";
+#[cfg(test)]
 pub(crate) const LEGACY_SYSTEMD_UNIT: &str = "zeroclaw.service";
+#[cfg(test)]
 pub(crate) const LEGACY_OPENRC_SCRIPT: &str = "/etc/init.d/zeroclaw";
+#[cfg(test)]
 pub(crate) const LEGACY_WINDOWS_TASK: &str = "ZeroClaw Daemon";
 
 /// What the service manager or the on-disk definition says about a unit of ours.
@@ -44,11 +48,13 @@ pub(crate) enum Ownership {
 
 impl Ownership {
     /// Whether the action may proceed on a unit that is either ours or not there yet.
+    #[cfg(test)]
     pub(crate) fn permits_install(&self) -> bool {
         matches!(self, Self::Ours | Self::Absent)
     }
 
     /// Whether start/stop/restart/uninstall may act on the unit.
+    #[cfg(test)]
     pub(crate) fn permits_manage(&self) -> bool {
         matches!(self, Self::Ours)
     }

@@ -39,7 +39,6 @@ impl HostOs {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CommandOutput {
     pub success: bool,
-    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -77,7 +76,6 @@ impl CommandRunner for SystemRunner {
         let output = Command::new(program).args(args).output()?;
         Ok(CommandOutput {
             success: output.status.success(),
-            code: output.status.code(),
             stdout: output.stdout,
             stderr: output.stderr,
         })

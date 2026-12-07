@@ -51,7 +51,6 @@ impl CommandRunner for RecordingRunner {
         };
         Ok(scripted.unwrap_or(CommandOutput {
             success: true,
-            code: Some(0),
             ..CommandOutput::default()
         }))
     }
@@ -230,7 +229,6 @@ impl Fixture {
 fn stdout(text: &str) -> CommandOutput {
     CommandOutput {
         success: true,
-        code: Some(0),
         stdout: text.as_bytes().to_vec(),
         stderr: Vec::new(),
     }
@@ -239,7 +237,6 @@ fn stdout(text: &str) -> CommandOutput {
 fn failing(stderr: &str) -> CommandOutput {
     CommandOutput {
         success: false,
-        code: Some(1),
         stdout: Vec::new(),
         stderr: stderr.as_bytes().to_vec(),
     }
