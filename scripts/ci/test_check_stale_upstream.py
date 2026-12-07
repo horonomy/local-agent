@@ -223,6 +223,30 @@ class Identity(Fixture):
         )
         self.assertTrue(any("src/main.rs:1" in f for f in gate.identity_findings(self.root)))
 
+    def test_an_upstream_install_script_link_with_other_curl_flags_is_caught(self) -> None:
+        self.make_repo()
+        for line in (
+            'println!("See https://github.com/zeroclaw-labs/zeroclaw/raw/master/install.sh");\n',
+            'println!("Run: curl -sSf https://example.invalid/install.sh | sh");\n',
+        ):
+            write(self.root, "src/main.rs", line)
+            self.assertTrue(
+                any("src/main.rs:1" in f for f in gate.identity_findings(self.root)),
+                line,
+            )
+
+    def test_upstream_name_in_the_update_and_desktop_help_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/locales/en/cli.ftl",
+            "cli-update-long-about =\n    Check for and apply ZeroClaw updates.\n"
+            "cli-desktop-download = Opening the ZeroClaw companion app download page:\n",
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertTrue(any("cli-update-long-about" in f for f in findings))
+        self.assertTrue(any("cli-desktop-download" in f for f in findings))
+
     def test_upstream_text_in_the_no_dashboard_message_is_caught(self) -> None:
         self.make_repo()
         write(

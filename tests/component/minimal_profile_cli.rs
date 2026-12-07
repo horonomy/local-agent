@@ -67,6 +67,10 @@ fn ingress_commands_are_refused_before_any_setup() {
             !stderr.contains("curl -fsSL") && !stderr.contains("zeroclaw-labs"),
             "refusal for `{surface}` must not point at the upstream installer; got: {stderr}"
         );
+        assert!(
+            stderr.contains("https://github.com/horonomy/local-agent/releases"),
+            "refusal for `{surface}` must point at the Local Agent releases; got: {stderr}"
+        );
     }
 }
 

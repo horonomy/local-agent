@@ -45,7 +45,7 @@ cli-hardware-about = 发现并检查 USB 硬件
 cli-peripheral-about = 管理硬件外设
 cli-memory-about = 管理智能体记忆条目
 cli-config-about = 管理 Local Agent 配置
-cli-update-about = 检查并应用 ZeroClaw 更新
+cli-update-about = 检查并应用 更新
 cli-self-test-about = 运行诊断自检
 cli-completions-about = 生成 shell 补全脚本
 cli-desktop-about = 启动配套桌面应用，或打开其下载页面
@@ -322,7 +322,7 @@ cli-config-long-about =
 
     属性路径 Tab 补全会自动包含在 `zeroclaw completions <shell>` 中。
 cli-update-long-about =
-    检查并应用 ZeroClaw 更新。
+    检查并应用 更新。
 
     默认情况下，使用 6 阶段流水线下载并安装最新版本：预检、下载、备份、验证、交换和冒烟测试。失败时自动回滚。
 
@@ -363,7 +363,7 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    启动 ZeroClaw 配套桌面应用。
+    启动 配套桌面应用。
 
     配套应用是一个轻量级的菜单栏 / 系统托盘应用程序，它连接到与 CLI 相同的网关。它提供对仪表板、状态监控和设备配对的快速访问。
 
@@ -850,10 +850,10 @@ cli-status-service-stopped = 🔴 服务：       已停止
 cli-status-channels = 通道：
 cli-status-cli-always = {"  "}CLI:      ✅ 始终
 cli-status-peripherals = 外设：
-cli-desktop-download = 正在打开 ZeroClaw 配套应用的下载页面：
+cli-desktop-download = 正在打开 配套应用的下载页面：
 cli-desktop-homebrew = 或通过 Homebrew 安装（即将推出）：
 cli-desktop-linux-pkg = {"  "}该页面提供按架构分类的 .deb 和 .AppImage 下载。
-cli-desktop-launching = 正在启动 ZeroClaw 配套应用...
+cli-desktop-launching = 正在启动 配套应用...
 cli-status-version = 版本：     {$v}
 cli-status-workspace = 工作区：   {$v}
 cli-status-config = 配置：      {$v}
@@ -898,7 +898,7 @@ cli-status-word-not-configured = 未配置
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 已配置，未编译
-cli-desktop-not-installed = 未安装 ZeroClaw 配套应用。
+cli-desktop-not-installed = 未安装 配套应用。
 cli-desktop-blurb1 = 该配套应用是一个轻量级菜单栏应用，
 cli-desktop-blurb2 = 它连接到与 CLI 相同的网关。
 cli-config-all-configured = 所有部分均已配置。

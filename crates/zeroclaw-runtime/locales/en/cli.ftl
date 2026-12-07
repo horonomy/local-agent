@@ -46,7 +46,7 @@ cli-hardware-about = Discover and introspect USB hardware
 cli-peripheral-about = Manage hardware peripherals
 cli-memory-about = Manage agent memory entries
 cli-config-about = Manage Local Agent configuration
-cli-update-about = Check for and apply ZeroClaw updates
+cli-update-about = Check for and apply updates
 cli-self-test-about = Run diagnostic self-tests
 cli-completions-about = Generate shell completion scripts
 cli-desktop-about = Launch the companion desktop app, or open its download page
@@ -356,7 +356,7 @@ cli-config-long-about =
     Property path tab completion is included automatically in `zeroclaw completions <shell>`.
 
 cli-update-long-about =
-    Check for and apply ZeroClaw updates.
+    Check for and apply updates.
 
     By default, downloads and installs the latest release with a 6-phase pipeline: preflight, download, backup, validate, swap, and smoke test. Automatic rollback on failure.
 
@@ -404,7 +404,7 @@ cli-completions-long-about =
       zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 
 cli-desktop-long-about =
-    Launch the ZeroClaw companion desktop app.
+    Launch the companion desktop app.
 
     The companion app is a lightweight menu bar / system tray application that connects to the same gateway as the CLI. It provides quick access to the dashboard, status monitoring, and device pairing.
 
@@ -1000,10 +1000,10 @@ cli-status-service-stopped = 🔴 Service:       stopped
 cli-status-channels = Channels:
 cli-status-cli-always = {"  "}CLI:      ✅ always
 cli-status-peripherals = Peripherals:
-cli-desktop-download = Opening the ZeroClaw companion app download page:
+cli-desktop-download = Opening the companion app download page:
 cli-desktop-homebrew = Or install via Homebrew (coming soon):
 cli-desktop-linux-pkg = {"  "}The page provides .deb and .AppImage downloads by architecture.
-cli-desktop-launching = Launching ZeroClaw companion app...
+cli-desktop-launching = Launching the companion app...
 
 # ── status fields ──
 cli-status-version = Version:     {$v}
@@ -1056,7 +1056,7 @@ cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 configured, not compiled
 
 # ── desktop / config / plugins / estop / auth ──
-cli-desktop-not-installed = ZeroClaw companion app is not installed.
+cli-desktop-not-installed = The companion app is not installed.
 cli-desktop-blurb1 = The companion app is a lightweight menu bar app that
 cli-desktop-blurb2 = connects to the same gateway as the CLI.
 cli-config-all-configured = All sections already configured.

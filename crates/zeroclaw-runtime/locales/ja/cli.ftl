@@ -45,7 +45,7 @@ cli-hardware-about = USBハードウェアを発見・内省
 cli-peripheral-about = ハードウェアペリフェラルを管理
 cli-memory-about = エージェントメモリエントリを管理
 cli-config-about = Local Agent設定を管理
-cli-update-about = ZeroClaw更新を確認・適用
+cli-update-about = 更新を確認・適用
 cli-self-test-about = 診断自己テストを実行
 cli-completions-about = シェル補完スクリプトを生成
 cli-desktop-about = コンパニオンデスクトップアプリを起動、またはダウンロードページを開く
@@ -321,7 +321,7 @@ cli-config-long-about =
 
     プロパティパスタブ補完は `zeroclaw completions <shell>` に自動的に含まれます。
 cli-update-long-about =
-    ZeroClaw 更新を確認して適用します。
+    更新を確認して適用します。
 
     デフォルトでは、6 段階のパイプライン（プリフライト、ダウンロード、バックアップ、検証、スワップ、スモークテスト）で最新リリースをダウンロードしてインストールします。失敗時に自動ロールバックします。
 
@@ -362,7 +362,7 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    ZeroClaw コンパニオンデスクトップアプリを起動します。
+    コンパニオンデスクトップアプリを起動します。
 
     コンパニオンアプリは、CLI と同じゲートウェイに接続する軽量のメニューバー/システムトレイアプリケーションです。ダッシュボードへのクイックアクセス、ステータス監視、およびデバイスペアリングを提供します。
 
@@ -849,10 +849,10 @@ cli-status-service-stopped = 🔴 サービス:       停止
 cli-status-channels = チャンネル:
 cli-status-cli-always = {"  "}CLI:      ✅ 常時
 cli-status-peripherals = 周辺機器:
-cli-desktop-download = ZeroClaw コンパニオンアプリのダウンロードページを開きます:
+cli-desktop-download = コンパニオンアプリのダウンロードページを開きます:
 cli-desktop-homebrew = または Homebrew でインストール(近日対応予定):
 cli-desktop-linux-pkg = {"  "}このページには、アーキテクチャ別の .deb と .AppImage があります。
-cli-desktop-launching = ZeroClaw コンパニオンアプリを起動中...
+cli-desktop-launching = コンパニオンアプリを起動中...
 cli-status-version = バージョン:     {$v}
 cli-status-workspace = ワークスペース:   {$v}
 cli-status-config = 設定:      {$v}
@@ -897,7 +897,7 @@ cli-status-word-not-configured = 未設定
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 設定済み、未コンパイル
-cli-desktop-not-installed = ZeroClaw コンパニオンアプリがインストールされていません。
+cli-desktop-not-installed = コンパニオンアプリがインストールされていません。
 cli-desktop-blurb1 = コンパニオンアプリは軽量なメニューバーアプリで、
 cli-desktop-blurb2 = CLI と同じゲートウェイに接続します。
 cli-config-all-configured = すべてのセクションは既に設定済みです。

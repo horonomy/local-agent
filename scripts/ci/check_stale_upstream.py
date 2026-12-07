@@ -59,6 +59,12 @@ IDENTITY_MESSAGES = {
         "cli-skills-install-tier-configured-registry",
         "cli-skills-install-registry-not-configured",
         "cli-no-dashboard-in-build",
+        "cli-update-about",
+        "cli-update-long-about",
+        "cli-desktop-long-about",
+        "cli-desktop-download",
+        "cli-desktop-launching",
+        "cli-desktop-not-installed",
         "cli-standalone-daemon-owned",
         "cli-config-data-dir-root-owner",
         "cli-config-lifecycle-dir-root-owner",
@@ -79,6 +85,7 @@ IDENTITY_SOURCES = {
     "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor"),
     "src/main.rs": re.compile(
         r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
+        r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
         r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b"
     ),
 }

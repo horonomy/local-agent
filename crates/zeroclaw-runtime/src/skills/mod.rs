@@ -3247,7 +3247,9 @@ fn pull_skills_registry(registry_dir: &Path) -> bool {
     let output = Command::new("git")
         .arg("-C")
         .arg(registry_dir)
-        .args(["pull", "--ff-only"])
+        // Name the remote: a bare `git pull` follows the branch's configured remote, which the
+        // identity check does not cover.
+        .args(["pull", "--ff-only", "origin"])
         .output();
 
     match output {
@@ -3324,6 +3326,25 @@ fn skills_registry_remote(registry_dir: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Whether a cached registry checkout's `origin` is the configured registry. The configured URL
+/// is rewritten the way git rewrites remotes (`url.<base>.insteadOf`), so a mirror setup does not
+/// reject its own checkout. An absent or unreadable `origin` never matches.
+fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
+    let Some(existing) = skills_registry_remote(registry_dir) else {
+        return false;
+    };
+    let configured = Command::new("git")
+        .arg("-C")
+        .arg(registry_dir)
+        .args(["ls-remote", "--get-url", repo_url])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|| repo_url.to_string());
+    existing.trim_end_matches('/') == configured.trim_end_matches('/')
+}
+
 fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> Result<PathBuf> {
     let registry_dir = workspace_dir.join(SKILLS_REGISTRY_DIR_NAME);
     let repo_url = resolve_skills_registry_url(registry_url, MINIMAL_PROFILE)?;
@@ -3335,9 +3356,7 @@ fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> R
 
     // A cached checkout from another registry (for example one a standard build cloned from
     // the upstream default) must never be used or pulled for a different configured registry.
-    if let Some(existing) = skills_registry_remote(&registry_dir)
-        && existing.trim_end_matches('/') != repo_url.trim_end_matches('/')
-    {
+    if !cached_registry_matches(&registry_dir, repo_url) {
         anyhow::bail!(
             "the cached skills registry at {} comes from a different remote than the configured \
              registry; remove that directory to use the configured one",
@@ -3562,9 +3581,7 @@ fn ensure_extra_registry(
 
     // A cached checkout from another registry (for example one a standard build cloned from
     // the upstream default) must never be used or pulled for a different configured registry.
-    if let Some(existing) = skills_registry_remote(&registry_dir)
-        && existing.trim_end_matches('/') != repo_url.trim_end_matches('/')
-    {
+    if !cached_registry_matches(&registry_dir, repo_url) {
         anyhow::bail!(
             "the cached skills registry at {} comes from a different remote than the configured \
              registry; remove that directory to use the configured one",
@@ -4006,6 +4023,63 @@ mod registry_tests {
             .expect_err("a checkout from a different remote must not be reused");
 
         assert!(err.to_string().contains("different remote"), "got: {err}");
+    }
+
+    #[test]
+    fn cached_registry_without_an_origin_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let registry = workspace.join(SKILLS_REGISTRY_DIR_NAME);
+        std::fs::create_dir_all(&registry).unwrap();
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&registry)
+            .args(["init", "-q"])
+            .status()
+            .expect("git available");
+        assert!(status.success());
+
+        let err = ensure_skills_registry(&workspace, Some("https://configured.invalid/skills.git"))
+            .expect_err("a checkout whose origin cannot be read must not be reused");
+
+        assert!(err.to_string().contains("different remote"), "got: {err}");
+    }
+
+    #[test]
+    fn cached_registry_matches_a_url_rewritten_by_git_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "config",
+            "url.https://mirror.invalid/.insteadOf",
+            "https://configured.invalid/",
+        ]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://configured.invalid/skills.git",
+        ]);
+
+        assert!(cached_registry_matches(
+            &registry,
+            "https://configured.invalid/skills.git"
+        ));
+        assert!(!cached_registry_matches(
+            &registry,
+            "https://other.invalid/skills.git"
+        ));
     }
 
     #[cfg(unix)]

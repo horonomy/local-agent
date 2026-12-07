@@ -45,7 +45,7 @@ cli-hardware-about = Descubre e inspecciona hardware USB
 cli-peripheral-about = Gestiona los periféricos de hardware
 cli-memory-about = Gestiona las entradas de memoria del agente
 cli-config-about = Gestiona la configuración de Local Agent
-cli-update-about = Comprueba y aplica las actualizaciones de ZeroClaw
+cli-update-about = Comprueba y aplica las actualizaciones
 cli-self-test-about = Ejecuta autopruebas de diagnóstico
 cli-completions-about = Genera scripts de autocompletado del shell
 cli-desktop-about = Inicia la aplicación de escritorio complementaria, o abre su página de descarga
@@ -323,7 +323,7 @@ cli-config-long-about =
 
     El autocompletado de la ruta de propiedades se incluye automáticamente en `zeroclaw completions <shell>`.
 cli-update-long-about =
-    Comprueba y aplica actualizaciones de ZeroClaw.
+    Comprueba y aplica actualizaciones.
 
     De forma predeterminada, descarga e instala la última versión con un pipeline de 6 fases: verificación previa, descarga, copia de seguridad, validación, intercambio y prueba de humo. Reversión automática en caso de fallo.
 
@@ -364,7 +364,7 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    Lanza la aplicación de escritorio complementaria de ZeroClaw.
+    Lanza la aplicación de escritorio complementaria.
 
     La aplicación complementaria es una aplicación ligera de barra de menú / bandeja del sistema que se conecta al mismo gateway que la CLI. Proporciona acceso rápido al panel, monitoreo de estado y emparejamiento de dispositivos.
 
@@ -851,10 +851,10 @@ cli-status-service-stopped = 🔴 Servicio:       detenido
 cli-status-channels = Canales:
 cli-status-cli-always = {"  "}CLI:      ✅ siempre
 cli-status-peripherals = Periféricos:
-cli-desktop-download = Abriendo la página de descargas de la aplicación complementaria ZeroClaw:
+cli-desktop-download = Abriendo la página de descargas de la aplicación complementaria:
 cli-desktop-homebrew = O instálala con Homebrew (próximamente):
 cli-desktop-linux-pkg = {"  "}La página ofrece archivos .deb y .AppImage para tu arquitectura.
-cli-desktop-launching = Iniciando la aplicación complementaria de ZeroClaw...
+cli-desktop-launching = Iniciando la aplicación complementaria...
 cli-status-version = Versión:     {$v}
 cli-status-workspace = Espacio de trabajo:   {$v}
 cli-status-config = Configuración:      {$v}
@@ -899,7 +899,7 @@ cli-status-word-not-configured = no configurado
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 configurado, no compilado
-cli-desktop-not-installed = La aplicación complementaria de ZeroClaw no está instalada.
+cli-desktop-not-installed = La aplicación complementaria no está instalada.
 cli-desktop-blurb1 = La aplicación complementaria es una ligera app de la barra de menú que
 cli-desktop-blurb2 = se conecta a la misma puerta de enlace que la CLI.
 cli-config-all-configured = Todas las secciones ya están configuradas.

@@ -45,7 +45,7 @@ cli-hardware-about = Découvrir et analyser le matériel USB
 cli-peripheral-about = Gérer les périphériques matériels
 cli-memory-about = Gérer les entrées de mémoire de l'agent
 cli-config-about = Gérer la configuration de Local Agent
-cli-update-about = Vérifier et appliquer les mises à jour de ZeroClaw
+cli-update-about = Vérifier et appliquer les mises à jour
 cli-self-test-about = Exécuter les tests d'autodiagnostic
 cli-completions-about = Générer des scripts d'achèvement de shell
 cli-desktop-about = Lancer l'application de bureau compagnon, ou ouvrir sa page de téléchargement
@@ -326,7 +326,7 @@ cli-config-long-about =
 
     La complétion par tabulation du chemin de propriété est incluse automatiquement dans `zeroclaw completions <shell>`.
 cli-update-long-about =
-    Vérifie et applique les mises à jour de ZeroClaw.
+    Vérifie et applique les mises à jour.
 
     Par défaut, télécharge et installe la dernière version avec un pipeline en 6 phases : pré-validation, téléchargement, sauvegarde, validation, remplacement et test de fumée. Rollback automatique en cas d'échec.
 
@@ -367,7 +367,7 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    Lance l'application de bureau compagnon ZeroClaw.
+    Lance l'application de bureau compagnon.
 
     L'application compagnon est une application légère pour la barre de menu / zone de dénombrement du système qui se connecte au même pont que la CLI. Elle fournit un accès rapide au tableau de bord, à la supervision de l'état et à l'appairage des appareils.
 
@@ -854,10 +854,10 @@ cli-status-service-stopped = 🔴 Service :       arrêté
 cli-status-channels = Canaux :
 cli-status-cli-always = {"  "}CLI :      ✅ toujours
 cli-status-peripherals = Périphériques :
-cli-desktop-download = Ouverture de la page de téléchargement de l'application compagnon ZeroClaw :
+cli-desktop-download = Ouverture de la page de téléchargement de l'application compagnon :
 cli-desktop-homebrew = Ou installez via Homebrew (bientôt disponible) :
 cli-desktop-linux-pkg = {"  "}La page propose des fichiers .deb et .AppImage selon l'architecture.
-cli-desktop-launching = Lancement de l'application compagnon ZeroClaw...
+cli-desktop-launching = Lancement de l'application compagnon...
 cli-status-version = Version :     {$v}
 cli-status-workspace = Espace de travail :   {$v}
 cli-status-config = Config :      {$v}
@@ -902,7 +902,7 @@ cli-status-word-not-configured = non configuré
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 configuré, non compilé
-cli-desktop-not-installed = L'application compagnon ZeroClaw n'est pas installée.
+cli-desktop-not-installed = L'application compagnon n'est pas installée.
 cli-desktop-blurb1 = L'application compagnon est une application légère de barre de menus qui
 cli-desktop-blurb2 = se connecte à la même passerelle que la CLI.
 cli-config-all-configured = Toutes les sections sont déjà configurées.
