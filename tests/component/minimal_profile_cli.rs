@@ -200,6 +200,9 @@ fn every_service_subcommand_is_refused_before_any_service_manager_call() {
     }
 }
 
+// Unix only: on Windows the system directory is searched even with an unresolvable PATH, so a
+// regression could reach the real Task Scheduler.
+#[cfg(unix)]
 #[test]
 fn status_does_not_report_a_host_service() {
     let output = run_with_config("", &["status"]);
@@ -401,6 +404,10 @@ fn channel_help_does_not_offer_bind_telegram() {
         !text.contains("bind-telegram"),
         "bind-telegram restarts a host service and must not be offered; got: {text}"
     );
+    assert!(
+        !text.contains("Start all configured channels"),
+        "channel start is refused in this profile and must not be listed; got: {text}"
+    );
 }
 
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
@@ -419,6 +426,15 @@ fn status_exit_code_never_probes_a_gateway() {
     assert!(
         !output.status.success(),
         "minimal status --format exit-code must not report success"
+    );
+    // Reaching the intended branch, not failing earlier in setup, is what makes the
+    // no-probe check below meaningful.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stderr.contains("no background service or gateway to probe")
+            || stdout.contains("no background service or gateway to probe"),
+        "status must stop at the minimal no-gateway branch; stdout: {stdout} stderr: {stderr}"
     );
     let mut probed = false;
     if let Ok((mut conn, _)) = listener.accept() {

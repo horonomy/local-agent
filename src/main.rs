@@ -9150,7 +9150,10 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
                     .collect::<Vec<_>>()
                     .join("\n")
             });
-        let channel = channel.mut_subcommand("bind-telegram", |sub| sub.hide(true));
+        // `channel start` runs the channel runtime, which this profile refuses.
+        let channel = channel
+            .mut_subcommand("bind-telegram", |sub| sub.hide(true))
+            .mut_subcommand("start", |sub| sub.hide(true));
         match long_about {
             Some(text) => channel.long_about(text),
             None => channel,

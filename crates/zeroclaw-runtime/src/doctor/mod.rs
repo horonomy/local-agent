@@ -1206,6 +1206,9 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     check_config_semantics_scoped(config, items, DoctorScope::FULL);
 }
 
+/// Warning code for a peer group bound to a channel that is not configured.
+const PEER_GROUP_CHANNEL_DANGLING: &str = "peer_group_channel_dangling";
+
 fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
 
@@ -1547,6 +1550,10 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     // Source of truth: `Config::collect_warnings()` (same signal as gateway API
     // and `Config::validate()` tracing). Do not duplicate checks here.
     for warning in config.collect_warnings() {
+        // A build without channels has no channel to repair, so it must not report one.
+        if !scope.channels && warning.code == PEER_GROUP_CHANNEL_DANGLING {
+            continue;
+        }
         items.push(DiagItem::warn(
             cat,
             format!(
@@ -2579,6 +2586,39 @@ mod tests {
         assert!(full.iter().any(|r| r.message.contains("channel")));
     }
 
+    /// A saved peer group that names a channel is a channel diagnostic: a build without
+    /// channels must not report it, while the full build still does.
+    #[test]
+    fn minimal_scope_omits_the_peer_group_channel_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
+        config.peer_groups.insert(
+            "team_chat".to_string(),
+            zeroclaw_config::multi_agent::PeerGroupConfig {
+                channel: "telegram".into(),
+                ..Default::default()
+            },
+        );
+
+        let full = diagnose_scoped(&config, NO_DAEMON);
+        assert!(
+            full.iter()
+                .any(|r| r.message.contains("peer_groups.team_chat")),
+            "the full build must still report the dangling peer group"
+        );
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(
+            !minimal
+                .iter()
+                .any(|r| r.message.contains("peer_groups.team_chat")),
+            "a build without channels must not report a peer group channel: {:?}",
+            minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+    }
+
     /// The web_dist_dir warning is a localized message; the scope must gate the
     /// check itself, not match on the English wording of its output.
     #[test]
@@ -3386,7 +3426,9 @@ mod tests {
     #[test]
     fn environment_check_finds_git() {
         let mut items = Vec::new();
-        check_environment(&mut items, true);
+        // No service-manager probe: this test only needs the git check, and the probe would
+        // run the host's `loginctl`.
+        check_environment(&mut items, false);
         let git_item = items.iter().find(|i| i.message.starts_with("git:"));
         // git should be available in any CI/dev environment
         assert!(git_item.is_some());
