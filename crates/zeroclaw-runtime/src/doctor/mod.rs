@@ -2598,7 +2598,7 @@ mod tests {
         config.peer_groups.insert(
             "team_chat".to_string(),
             zeroclaw_config::multi_agent::PeerGroupConfig {
-                channel: "telegram".into(),
+                channel: "telegram.alert".into(),
                 ..Default::default()
             },
         );
