@@ -3335,10 +3335,10 @@ fn skills_registry_stored_origin(registry_dir: &Path) -> Option<String> {
 fn resolve_url_outside_checkout(url: &str, clone_cwd: &Path) -> String {
     // `git clone ./registry` stores the absolute path, so a relative local source is made
     // absolute from the directory the clone ran in before comparing.
-    if !url.contains("://") {
-        if let Ok(absolute) = clone_cwd.join(url).canonicalize() {
-            return absolute.to_string_lossy().into_owned();
-        }
+    if !url.contains("://")
+        && let Ok(absolute) = clone_cwd.join(url).canonicalize()
+    {
+        return absolute.to_string_lossy().into_owned();
     }
     Command::new("git")
         .current_dir(std::env::temp_dir())
