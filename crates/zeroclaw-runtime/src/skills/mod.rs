@@ -3311,16 +3311,17 @@ fn resolve_skills_registry_url(registry_url: Option<&str>, minimal: bool) -> Res
     }
 }
 
-/// Raw `remote.origin.url` of a cached checkout, exactly as stored in its own config (no
-/// `insteadOf` rewriting), or `None` when it is unreadable.
-fn skills_registry_stored_origin(registry_dir: &Path) -> Option<String> {
+/// The URL a pull in this cached checkout would fetch from: git's own answer for `origin`
+/// (first configured URL, with the checkout's rewrite rules applied), or `None` when the
+/// directory is not a readable checkout.
+fn skills_registry_fetch_url(registry_dir: &Path) -> Option<String> {
     if !registry_dir.join(".git").exists() {
         return None;
     }
     let output = Command::new("git")
         .arg("-C")
         .arg(registry_dir)
-        .args(["config", "--local", "--get", "remote.origin.url"])
+        .args(["remote", "get-url", "origin"])
         .output()
         .ok()?;
     output
@@ -3329,16 +3330,26 @@ fn skills_registry_stored_origin(registry_dir: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Rewrite `url` the way git would for a fresh clone: with the user's and system git config only,
-/// from a directory that is not a repository, so no checkout's own `url.<base>.insteadOf` can
+/// `url` as an absolute path when it names an existing local path relative to `clone_cwd`.
+/// `git clone ./registry` stores the absolute path, so a relative local source is made
+/// absolute from the directory the clone ran in before comparing.
+fn canonical_local_source(url: &str, clone_cwd: &Path) -> Option<String> {
+    if url.contains("://") {
+        return None;
+    }
+    clone_cwd
+        .join(url)
+        .canonicalize()
+        .ok()
+        .map(|absolute| absolute.to_string_lossy().into_owned())
+}
+
+/// What a fresh clone of `url` would fetch: the user's and system git config only, from a
+/// directory that is not a repository, so no checkout's own `url.<base>.insteadOf` can
 /// influence the answer.
 fn resolve_url_outside_checkout(url: &str, clone_cwd: &Path) -> String {
-    // `git clone ./registry` stores the absolute path, so a relative local source is made
-    // absolute from the directory the clone ran in before comparing.
-    if !url.contains("://")
-        && let Ok(absolute) = clone_cwd.join(url).canonicalize()
-    {
-        return absolute.to_string_lossy().into_owned();
+    if let Some(absolute) = canonical_local_source(url, clone_cwd) {
+        return absolute;
     }
     Command::new("git")
         .current_dir(std::env::temp_dir())
@@ -3350,17 +3361,19 @@ fn resolve_url_outside_checkout(url: &str, clone_cwd: &Path) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
-/// Whether a cached registry checkout's `origin` is the configured registry. Both sides are
-/// rewritten the way a fresh clone would rewrite them (`url.<base>.insteadOf` in the user's git
-/// config), so a mirror setup does not reject its own checkout, and the checkout's own config
-/// cannot make a different remote compare equal. An absent or unreadable `origin` never matches.
+/// Whether a cached registry checkout would fetch from the configured registry. The checkout's
+/// effective fetch URL (what a pull really uses, including its own rewrite rules) is compared with
+/// what a fresh clone of the configured source would fetch, so neither a rewrite rule stored in
+/// the checkout nor a second `origin` URL can make a different source look the same. A mirror
+/// rewrite in the user's git config applies to both sides. An absent or unreadable `origin` never
+/// matches.
 fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
     let clone_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     cached_registry_matches_from(registry_dir, repo_url, &clone_cwd)
 }
 
 fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: &Path) -> bool {
-    let Some(stored) = skills_registry_stored_origin(registry_dir) else {
+    let Some(fetch_url) = skills_registry_fetch_url(registry_dir) else {
         return false;
     };
     // A configured value that is also one of the checkout's remote names is a path to `git clone`
@@ -3380,7 +3393,7 @@ fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: 
     if names_a_remote {
         return false;
     }
-    let existing = resolve_url_outside_checkout(&stored, clone_cwd);
+    let existing = canonical_local_source(&fetch_url, clone_cwd).unwrap_or(fetch_url);
     let configured = resolve_url_outside_checkout(repo_url, clone_cwd);
     existing.trim_end_matches('/') == configured.trim_end_matches('/')
 }
@@ -4169,7 +4182,7 @@ mod registry_tests {
     }
 
     #[test]
-    fn cached_registry_ignores_its_own_rewrite_rules_when_comparing_sources() {
+    fn cached_registry_compares_the_url_a_pull_would_fetch() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = tmp.path().join("registry");
         std::fs::create_dir_all(&registry).unwrap();
@@ -4189,8 +4202,8 @@ mod registry_tests {
             "origin",
             "https://configured.invalid/skills.git",
         ]);
-        // A rewrite rule stored in the checkout itself must not make a different source match;
-        // a fresh clone would not see it.
+        // The checkout's own rewrite rule makes a pull fetch from other.invalid, so the cache
+        // is not a clone of the configured configured.invalid even though its stored origin says so.
         git(&[
             "config",
             "url.https://other.invalid/.insteadOf",
@@ -4199,11 +4212,50 @@ mod registry_tests {
 
         assert!(!cached_registry_matches(
             &registry,
-            "https://other.invalid/skills.git"
+            "https://configured.invalid/skills.git"
         ));
+        // A source that really is what the checkout fetches from still matches.
         assert!(cached_registry_matches(
             &registry,
-            "https://configured.invalid/skills.git"
+            "https://other.invalid/skills.git"
+        ));
+    }
+
+    #[test]
+    fn cached_registry_with_two_origin_urls_is_compared_by_the_one_a_pull_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://first.invalid/skills.git",
+        ]);
+        git(&[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "https://second.invalid/skills.git",
+        ]);
+
+        assert!(cached_registry_matches(
+            &registry,
+            "https://first.invalid/skills.git"
+        ));
+        assert!(!cached_registry_matches(
+            &registry,
+            "https://second.invalid/skills.git"
         ));
     }
 

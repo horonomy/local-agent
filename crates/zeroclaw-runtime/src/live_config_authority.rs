@@ -2128,7 +2128,8 @@ mod tests {
             "{error}"
         );
         assert!(
-            !error.to_lowercase().contains("run zeroclaw as root"),
+            !error.to_lowercase().contains("run zeroclaw as root")
+                && !error.to_lowercase().contains("run local agent as root"),
             "wrong advice: {error}"
         );
         let user = user_name(euid).unwrap_or_else(|| euid.to_string());
