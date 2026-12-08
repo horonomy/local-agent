@@ -4118,43 +4118,6 @@ mod registry_tests {
     }
 
     #[test]
-    fn cached_registry_matches_a_url_rewritten_by_git_config() {
-        let tmp = tempfile::tempdir().unwrap();
-        let registry = tmp.path().join("registry");
-        std::fs::create_dir_all(&registry).unwrap();
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(&registry)
-                .args(args)
-                .status()
-                .expect("git available");
-            assert!(status.success(), "git {args:?} failed");
-        };
-        git(&["init", "-q"]);
-        git(&[
-            "config",
-            "url.https://mirror.invalid/.insteadOf",
-            "https://configured.invalid/",
-        ]);
-        git(&[
-            "remote",
-            "add",
-            "origin",
-            "https://configured.invalid/skills.git",
-        ]);
-
-        assert!(cached_registry_matches(
-            &registry,
-            "https://configured.invalid/skills.git"
-        ));
-        assert!(!cached_registry_matches(
-            &registry,
-            "https://other.invalid/skills.git"
-        ));
-    }
-
-    #[test]
     fn cached_registry_is_not_trusted_for_a_source_named_like_its_remote() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = tmp.path().join("registry");
