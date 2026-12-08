@@ -1835,11 +1835,30 @@ fn combine_ownership(loaded: Ownership, on_disk: Ownership) -> Ownership {
     }
 }
 
+/// The per-user launchd domain `gui/<uid>`. Every launchctl verb this build runs names this domain
+/// and the derived label explicitly, so the job that was verified is the job that is acted on.
+/// Root is refused: there the legacy verbs would address the system domain, which the `gui/<uid>`
+/// probe says nothing about.
+fn launchd_domain(host: &ServiceHost) -> Result<String> {
+    match host.uid {
+        Some(0) => bail!(
+            "Refusing to manage a launchd service as root: this build verifies and acts on the \
+             per-user `gui/<uid>` domain only. Run it as the user that owns the service."
+        ),
+        Some(uid) => Ok(format!("gui/{uid}")),
+        None => bail!("The user id for launchctl is unknown"),
+    }
+}
+
+fn launchd_target(host: &ServiceHost, id: &ServiceIdentity) -> Result<String> {
+    Ok(format!("{}/{}", launchd_domain(host)?, id.launchd_label()))
+}
+
 fn probe_launchd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
-    let Some(uid) = host.uid else {
-        return Ownership::Unverifiable("the user id for launchctl is unknown".into());
+    let target = match launchd_target(host, id) {
+        Ok(target) => target,
+        Err(error) => return Ownership::Unverifiable(error.to_string()),
     };
-    let target = format!("gui/{uid}/{}", id.launchd_label());
     match host.run_probe("launchctl", ["print", target.as_str()]) {
         Ok(out) => classify_launchd_print(out.success, &out.text(), id),
         Err(error) => Ownership::Unverifiable(format!("launchctl could not run: {error}")),
@@ -1957,7 +1976,7 @@ fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
     match host.os {
         HostOs::Macos => host
             .run_capture("launchctl", ["list"])
-            .map(|out| out.lines().any(|l| l.contains(&id.launchd_label())))
+            .map(|out| launchctl_list_has(&out, &id.launchd_label()))
             .unwrap_or(false),
         HostOs::Linux => host
             .run_capture("systemctl", linux_systemd_action_args(&id, "is-active"))
@@ -1971,6 +1990,14 @@ fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
             .map(|out| out.contains("Running"))
             .unwrap_or(false),
     }
+}
+
+/// `launchctl list` prints `<pid>\t<status>\t<label>`; match the label field exactly, never a
+/// substring, so a label that merely contains ours is not counted.
+fn launchctl_list_has(output: &str, label: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.split_whitespace().last() == Some(label))
 }
 
 const UNSUPPORTED_SERVICE_OS: &str = "Service management is supported on macOS and Linux only";
@@ -2012,13 +2039,38 @@ fn start_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> R
 fn start_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     match host.os {
         HostOs::Macos => {
-            let plist = host.macos_service_file(&id.launchd_label())?;
-            host.run_checked(
-                "launchctl",
-                [OsStr::new("load"), OsStr::new("-w"), plist.as_os_str()],
-            )?;
-            require_loaded_ours(probe_launchd_loaded(host, id), id)?;
-            host.run_checked("launchctl", ["start", id.launchd_label().as_str()])?;
+            let domain = launchd_domain(host)?;
+            let target = launchd_target(host, id)?;
+            match probe_launchd_loaded(host, id) {
+                // Already loaded with the verified definition: ask launchd to start it.
+                Ownership::Ours => {
+                    host.run_checked("launchctl", ["kickstart", target.as_str()])?;
+                }
+                Ownership::Absent => {
+                    // launchd reads the plist path itself, so the file is verified again right
+                    // before it is handed over, and the loaded job is checked once more after.
+                    require_disk_ours(probe_plist_on_disk(host, id), id)?;
+                    let plist = host.macos_service_file(&id.launchd_label())?;
+                    host.run_checked("launchctl", ["enable", target.as_str()])?;
+                    host.run_checked(
+                        "launchctl",
+                        [
+                            OsStr::new("bootstrap"),
+                            OsStr::new(domain.as_str()),
+                            plist.as_os_str(),
+                        ],
+                    )?;
+                    if let Err(error) = require_loaded_ours(probe_launchd_loaded(host, id), id) {
+                        let _ = host.run_checked("launchctl", ["bootout", target.as_str()]);
+                        return Err(error);
+                    }
+                }
+                other => bail!(
+                    "The job {} is loaded but is not the verified definition for {} ({other:?}); not starting it.",
+                    id.launchd_label(),
+                    id.canonical_dir()
+                ),
+            }
         }
         HostOs::Linux => {
             host.run_checked("systemctl", ["--user", "daemon-reload"])?;
@@ -2032,6 +2084,17 @@ fn start_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     }
     println!("✅ Service started");
     Ok(())
+}
+
+/// The definition on disk must be exactly the one this build wrote, immediately before it is loaded.
+fn require_disk_ours(own: Ownership, id: &ServiceIdentity) -> Result<()> {
+    match own {
+        Ownership::Ours => Ok(()),
+        other => bail!(
+            "The definition on disk for {} is not the verified one ({other:?}); not loading it.",
+            id.canonical_dir()
+        ),
+    }
 }
 
 fn require_loaded_ours(own: Ownership, id: &ServiceIdentity) -> Result<()> {
@@ -2068,12 +2131,11 @@ fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Re
 fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     match host.os {
         HostOs::Macos => {
-            let plist = host.macos_service_file(&id.launchd_label())?;
-            let _ = host.run_checked("launchctl", ["stop", id.launchd_label().as_str()]);
-            let _ = host.run_checked(
-                "launchctl",
-                [OsStr::new("unload"), OsStr::new("-w"), plist.as_os_str()],
-            );
+            let target = launchd_target(host, id)?;
+            // `disable` keeps launchd from relaunching it later (the persistent part of the old
+            // `unload -w`); `bootout` removes the job. Both name the verified label and domain.
+            let _ = host.run_checked("launchctl", ["disable", target.as_str()]);
+            let _ = host.run_checked("launchctl", ["bootout", target.as_str()]);
         }
         HostOs::Linux => {
             let _ = host.run_checked("systemctl", linux_systemd_action_args(id, "stop"));
@@ -2122,7 +2184,7 @@ fn status_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> 
         HostOs::Macos => {
             let out = host.run_capture("launchctl", ["list"])?;
             let label = id.launchd_label();
-            let running = out.lines().any(|line| line.contains(&label));
+            let running = launchctl_list_has(&out, &label);
             println!(
                 "Service: {}",
                 if running {
@@ -2480,9 +2542,16 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     match host.os {
         HostOs::Macos => {
             let file = host.macos_service_file(&id.launchd_label())?;
-            if file.exists() {
-                fs::remove_file(&file)
-                    .with_context(|| format!("Failed to remove {}", file.display()))?;
+            // The file is read again after the job was stopped and removed only if it is still
+            // exactly what this build wrote.
+            match probe_plist_on_disk(host, &id) {
+                Ownership::Ours => fs::remove_file(&file)
+                    .with_context(|| format!("Failed to remove {}", file.display()))?,
+                Ownership::Absent => {}
+                other => bail!(
+                    "Left {} in place: it is no longer the verified definition ({other:?}).",
+                    file.display()
+                ),
             }
             println!("✅ Service uninstalled ({})", file.display());
         }

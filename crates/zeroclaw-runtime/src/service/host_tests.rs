@@ -159,6 +159,10 @@ impl Fixture {
         self.config.config_path.parent().unwrap().to_path_buf()
     }
 
+    fn launchd_target(&self) -> String {
+        format!("gui/1000/{}", self.id.launchd_label())
+    }
+
     fn launchd_print(&self) -> String {
         format!("launchctl print gui/1000/{}", self.id.launchd_label())
     }
@@ -310,7 +314,7 @@ fn macos_unverifiable_launchctl_output_refuses_and_changes_nothing() {
 }
 
 #[test]
-fn macos_start_verifies_loads_reverifies_then_starts_the_label() {
+fn macos_start_kickstarts_a_job_of_ours_that_is_already_loaded() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
@@ -323,30 +327,119 @@ fn macos_start_verifies_loads_reverifies_then_starts_the_label() {
         f.calls(),
         vec![
             f.launchd_print(),
-            format!("launchctl load -w {}", f.plist().display()),
             f.launchd_print(),
-            format!("launchctl start {}", f.id.launchd_label()),
+            format!("launchctl kickstart {}", f.launchd_target()),
         ]
     );
 }
 
 #[test]
-fn macos_start_is_withheld_when_launchd_holds_a_different_definition_after_load() {
+fn macos_start_bootstraps_an_unloaded_job_into_the_user_domain_and_reverifies() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     f.clear_calls();
-    // Before the load nothing is loaded; after it launchd reports another definition.
+    // Not loaded when asked twice (ownership probe, then the loaded-state probe); loaded after.
     f.script(
         &f.launchd_print(),
-        vec![f.launchd_absent(), f.launchd_loaded_foreign()],
+        vec![
+            f.launchd_absent(),
+            f.launchd_absent(),
+            f.launchd_loaded_ours(),
+        ],
+    );
+
+    start_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+
+    assert_eq!(
+        f.calls(),
+        vec![
+            f.launchd_print(),
+            f.launchd_print(),
+            format!("launchctl enable {}", f.launchd_target()),
+            format!("launchctl bootstrap gui/1000 {}", f.plist().display()),
+            f.launchd_print(),
+        ]
+    );
+}
+
+#[test]
+fn macos_start_boots_out_and_does_not_start_when_launchd_holds_a_different_definition() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    // Nothing loaded before the bootstrap; afterwards launchd reports another definition.
+    f.script(
+        &f.launchd_print(),
+        vec![
+            f.launchd_absent(),
+            f.launchd_absent(),
+            f.launchd_loaded_foreign(),
+        ],
     );
 
     assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+
+    let calls = f.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("launchctl kickstart")));
+    assert_eq!(
+        calls.last().unwrap(),
+        &format!("launchctl bootout {}", f.launchd_target())
+    );
+}
+
+#[test]
+fn macos_start_never_reaches_the_load_for_a_foreign_definition_on_disk() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    // A forged file: a comment repeats our label and arguments, the effective Label is another's.
+    let ours = fs::read_to_string(f.plist()).unwrap();
+    let forged = ours.replacen(
+        &format!("<string>{}</string>", f.id.launchd_label()),
+        &format!(
+            "<string>{LEGACY_LAUNCHD_LABEL}</string>\n  <!-- {} -->",
+            f.id.launchd_label()
+        ),
+        1,
+    );
+    fs::write(f.plist(), &forged).unwrap();
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(fs::read_to_string(f.plist()).unwrap(), forged);
     assert!(
         !f.calls()
             .iter()
-            .any(|call| call.starts_with("launchctl start"))
+            .any(|c| c.contains("bootstrap") || c.contains("kickstart") || c.contains("enable")),
+        "{:?}",
+        f.calls()
+    );
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.contains(LEGACY_LAUNCHD_LABEL))
+    );
+}
+
+#[test]
+fn macos_actions_refuse_to_run_as_root_before_any_launchctl_mutation() {
+    let mut f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).ok();
+    f.host.uid = Some(0);
+    f.clear_calls();
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(stop_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(restart_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(
+        f.calls().is_empty(),
+        "no launchctl may run as root: {:?}",
+        f.calls()
     );
 }
 
@@ -360,11 +453,11 @@ fn macos_start_refuses_when_not_installed() {
 }
 
 #[test]
-fn macos_stop_stops_then_unloads_and_ignores_failures() {
+fn macos_stop_disables_then_boots_out_the_verified_label_and_ignores_failures() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
     f.script(
-        &format!("launchctl stop {}", f.id.launchd_label()),
+        &format!("launchctl disable {}", f.launchd_target()),
         vec![failing("not loaded")],
     );
     fs::create_dir_all(f.plist().parent().unwrap()).unwrap();
@@ -384,8 +477,8 @@ fn macos_stop_stops_then_unloads_and_ignores_failures() {
         f.calls(),
         vec![
             f.launchd_print(),
-            format!("launchctl stop {}", f.id.launchd_label()),
-            format!("launchctl unload -w {}", f.plist().display()),
+            format!("launchctl disable {}", f.launchd_target()),
+            format!("launchctl bootout {}", f.launchd_target()),
         ]
     );
 }
@@ -415,25 +508,33 @@ fn macos_stop_never_touches_a_job_that_is_not_ours() {
 }
 
 #[test]
-fn macos_restart_is_stop_then_verified_start() {
+fn macos_restart_stops_then_reverifies_and_bootstraps_afresh() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     f.clear_calls();
-    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    // Loaded when the restart starts, gone after the bootout, loaded again after the bootstrap.
+    f.script(
+        &f.launchd_print(),
+        vec![
+            f.launchd_loaded_ours(),
+            f.launchd_absent(),
+            f.launchd_loaded_ours(),
+        ],
+    );
 
     restart_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
-    let plist = f.plist().display().to_string();
     assert_eq!(
         f.calls(),
         vec![
             f.launchd_print(),
-            format!("launchctl stop {}", f.id.launchd_label()),
-            format!("launchctl unload -w {plist}"),
-            format!("launchctl load -w {plist}"),
+            format!("launchctl disable {}", f.launchd_target()),
+            format!("launchctl bootout {}", f.launchd_target()),
             f.launchd_print(),
-            format!("launchctl start {}", f.id.launchd_label()),
+            format!("launchctl enable {}", f.launchd_target()),
+            format!("launchctl bootstrap gui/1000 {}", f.plist().display()),
+            f.launchd_print(),
         ]
     );
 }
@@ -474,8 +575,8 @@ fn macos_uninstall_verifies_stops_then_removes_the_plist() {
         f.calls(),
         vec![
             f.launchd_print(),
-            format!("launchctl stop {}", f.id.launchd_label()),
-            format!("launchctl unload -w {}", f.plist().display()),
+            format!("launchctl disable {}", f.launchd_target()),
+            format!("launchctl bootout {}", f.launchd_target()),
         ]
     );
 }
