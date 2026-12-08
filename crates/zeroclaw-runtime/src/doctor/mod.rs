@@ -130,7 +130,9 @@ impl DoctorScope {
                     .strip_prefix(root)
                     .is_some_and(|rest| rest.starts_with('.'))
         };
-        (!self.channels && under("channels")) || (!self.gateway && under("gateway"))
+        // The A2A agent card is served by the gateway, so its skill advertising is a gateway concern.
+        let under_a2a = path.split('.').any(|segment| segment == "a2a");
+        (!self.channels && under("channels")) || (!self.gateway && (under("gateway") || under_a2a))
     }
 }
 
@@ -1359,7 +1361,8 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     // missing/blank `api_key` before the entry is ever registered, so the
     // provider silently drops out of `[providers.tts.*]` entirely.
     // `edge` and `piper` have no key gate and are never checked here.
-    {
+    // Registration happens in the channel runtime, which a build without channels lacks.
+    if scope.channels {
         const TTS_KEY_GATED_FAMILIES: &[&str] = &["openai", "elevenlabs", "google"];
         for (family, alias, entry) in config.providers.tts.iter_entries() {
             if !TTS_KEY_GATED_FAMILIES.contains(&family) {
@@ -1389,8 +1392,8 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     // gate registration on `api_key` in
     // `crates/zeroclaw-channels/src/transcription.rs`. `local_whisper` has
     // no api_key concept (its optional `bearer_token` is a different field)
-    // and is never checked here.
-    {
+    // and is never checked here. Same channel-runtime gate as above.
+    if scope.channels {
         use zeroclaw_config::providers::TranscriptionProviderEntry;
 
         for (family, alias, entry) in config.providers.transcription.iter_entries() {
@@ -2768,7 +2771,9 @@ mod tests {
         assert!(minimal.lacks_surface_of("gateway"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
         // A prefix match on the name alone would wrongly swallow unrelated sections.
+        assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(!minimal.lacks_surface_of("channels_extra"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(!minimal.lacks_surface_of("memory"));
         assert!(!DoctorScope::FULL.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
         assert!(!DoctorScope::FULL.lacks_surface_of("gateway"));
