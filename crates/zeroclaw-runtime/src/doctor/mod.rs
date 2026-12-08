@@ -124,7 +124,7 @@ impl DoctorScope {
 pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     let mut items: Vec<DiagItem> = Vec::new();
 
-    check_degraded_sections(config, &mut items);
+    check_degraded_sections(config, &mut items, scope);
     check_config_semantics_scoped(config, &mut items, scope);
     check_workspace(config, &mut items);
     if scope.daemon {
@@ -1179,7 +1179,7 @@ pub fn run_traces(
 /// `migrate_to_current_salvaged` in `zeroclaw-config`) so `doctor` names the
 /// actual malformed section instead of downstream checks reporting confusing
 /// secondary symptoms (e.g. "no channels configured").
-fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
+fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
     for path in &config.degraded_security {
         items.push(DiagItem::error(
@@ -1191,6 +1191,10 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
         ));
     }
     for path in &config.degraded_sections {
+        // A section of a surface the build does not have is not this build's to report.
+        if !scope.channels && path.starts_with("channels.") {
+            continue;
+        }
         items.push(DiagItem::warn(
             cat,
             crate::i18n::get_required_cli_string_with_args(
@@ -2701,6 +2705,33 @@ mod tests {
         }
     }
 
+    /// A malformed section of a surface the build lacks is that surface's diagnostic: the
+    /// minimal profile must not report a channel section, while other sections and the
+    /// full build still do.
+    #[test]
+    fn minimal_scope_omits_degraded_channel_sections() {
+        let config = Config {
+            degraded_sections: vec!["channels.telegram.bad".to_string(), "memory".to_string()],
+            ..Default::default()
+        };
+
+        let mut minimal = Vec::new();
+        check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+        assert!(
+            !minimal
+                .iter()
+                .any(|i| i.message.contains("channels.telegram.bad"))
+        );
+        assert!(minimal.iter().any(|i| i.message.contains("memory")));
+
+        let mut full = Vec::new();
+        check_degraded_sections(&config, &mut full, DoctorScope::FULL);
+        assert!(
+            full.iter()
+                .any(|i| i.message.contains("channels.telegram.bad"))
+        );
+    }
+
     #[test]
     fn degraded_sections_reported_as_warning() {
         let config = Config {
@@ -2708,7 +2739,7 @@ mod tests {
             ..Default::default()
         };
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         let item = items
             .iter()
             .find(|i| i.message.contains("channels.telegram.default"));
@@ -2727,7 +2758,7 @@ mod tests {
             ..Default::default()
         };
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         let item = items.iter().find(|i| {
             i.category == "config"
                 && i.severity == Severity::Error
@@ -2744,7 +2775,7 @@ mod tests {
     fn clean_config_reports_no_degraded_sections() {
         let config = Config::default();
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         assert!(
             items.is_empty(),
             "a config with no degraded sections must not produce degraded-section diagnostics, got messages: {:?}",
