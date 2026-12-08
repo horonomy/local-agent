@@ -274,44 +274,88 @@ pub(crate) fn classify_schtasks_xml(
     }
 }
 
-/// The LaunchAgent plist already on disk.
+/// The LaunchAgent plist already on disk. Ours only when it is byte for byte what this build
+/// writes for this identity and the executable it names, so a comment, a second `<dict>` or a
+/// different `Label` cannot be mistaken for ours by a substring match.
 pub(crate) fn classify_plist_text(text: &str, identity: &ServiceIdentity) -> Ownership {
-    let label = identity.launchd_label();
-    let dir = super::xml_escape(identity.canonical_dir());
-    let has_label = text.contains(&format!("<key>Label</key>\n  <string>{label}</string>"));
-    let has_args = text.contains(&format!(
-        "<string>--config-dir</string>\n    <string>{dir}</string>\n    <string>service</string>\n    <string>{LAUNCHD_RUNNER}</string>"
-    ));
-    if !text.contains("<key>Label</key>") {
-        return Ownership::Unverifiable("the plist has no Label".into());
-    }
-    if has_label && has_args {
+    let Some(exe) = plist_executable(text) else {
+        return Ownership::Unverifiable("the plist does not name a readable executable".into());
+    };
+    let expected = super::render_macos_launch_agent_plist(
+        Path::new(&exe),
+        Path::new(identity.canonical_dir()),
+        &identity.launchd_label(),
+    );
+    if text == expected {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(
-            "the plist is not {label} running `--config-dir {}`",
+            "the plist is not exactly the {} definition this build writes for `--config-dir {}`",
+            identity.launchd_label(),
             identity.canonical_dir()
         ))
     }
 }
 
-/// The systemd unit file already on disk.
+/// The one value of a plist that varies between installs of the same identity: the executable.
+fn plist_executable(text: &str) -> Option<String> {
+    const OPEN: &str = "<key>ProgramArguments</key>\n  <array>\n    <string>";
+    let (_, rest) = text.split_once(OPEN)?;
+    let (raw, _) = rest.split_once("</string>")?;
+    Some(xml_unescape(raw))
+}
+
+/// Inverse of `super::xml_escape`; `&amp;` is last so `&amp;lt;` stays `&lt;`.
+fn xml_unescape(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The systemd unit file already on disk. Ours only when it is byte for byte what this build writes
+/// for this identity and the executable it names; a second or reset `ExecStart=`, an `ExecStartPre=`,
+/// an `[Install]` alias or any other addition makes it foreign.
 pub(crate) fn classify_unit_file_text(text: &str, identity: &ServiceIdentity) -> Ownership {
-    let Some(exec) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
-        return Ownership::Unverifiable("the unit file has no ExecStart".into());
+    let Some(exe) = unit_executable(text) else {
+        return Ownership::Unverifiable(
+            "the unit file has no readable quoted ExecStart executable".into(),
+        );
     };
-    let tail = format!(
-        " --config-dir {} daemon",
-        super::systemd_quote(identity.canonical_dir())
-    );
-    if exec.ends_with(&tail) {
+    let expected = super::render_systemd_unit(Path::new(&exe), identity);
+    if text == expected {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(
-            "the unit file does not run `daemon` with `--config-dir {}`",
+            "the unit file is not exactly the {} definition this build writes for `--config-dir {}`",
+            identity.systemd_unit(),
             identity.canonical_dir()
         ))
     }
+}
+
+/// The executable of the first `ExecStart=` line, undoing `super::systemd_quote`.
+fn unit_executable(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    let mut chars = value.strip_prefix('"')?.chars();
+    let mut exe = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(exe),
+            '\\' => exe.push(chars.next()?),
+            '%' => {
+                if chars.next()? != '%' {
+                    return None;
+                }
+                exe.push('%');
+            }
+            other => exe.push(other),
+        }
+    }
+    None
 }
 
 fn property<'a>(output: &'a str, key: &str) -> Option<&'a str> {
@@ -599,16 +643,99 @@ mod tests {
             Ownership::Unverifiable(_)
         ));
 
-        let unit = "[Service]\nExecStart=\"/bin/zeroclaw\" --config-dir \"/Users/a b/.local-agent\" daemon\n";
-        assert_eq!(classify_unit_file_text(unit, &id), Ownership::Ours);
+        let unit = super::super::render_systemd_unit(Path::new("/bin/zeroclaw"), &id);
+        assert_eq!(classify_unit_file_text(&unit, &id), Ownership::Ours);
         assert!(matches!(
             classify_unit_file_text("[Service]\nExecStart=/bin/zeroclaw daemon\n", &id),
-            Ownership::Foreign(_)
+            Ownership::Unverifiable(_)
         ));
         assert!(matches!(
             classify_unit_file_text("[Unit]\n", &id),
             Ownership::Unverifiable(_)
         ));
+    }
+
+    #[test]
+    fn a_plist_is_ours_only_when_byte_identical_to_what_this_build_writes() {
+        let id = identity();
+        let plist = super::super::render_macos_launch_agent_plist(
+            Path::new("/bin/zeroclaw"),
+            Path::new(id.canonical_dir()),
+            &id.launchd_label(),
+        );
+        // A comment that repeats our label and argument block, ahead of a foreign label.
+        let forged = plist.replacen(
+            &format!("<string>{}</string>", id.launchd_label()),
+            &format!(
+                "<string>{LEGACY_LAUNCHD_LABEL}</string>\n  <!-- {} -->",
+                plist
+                    .lines()
+                    .filter(|l| l.contains(&id.launchd_label()) || l.contains("--config-dir"))
+                    .collect::<String>()
+            ),
+            1,
+        );
+        assert!(matches!(
+            classify_plist_text(&forged, &id),
+            Ownership::Foreign(_)
+        ));
+        // Extra keys and extra program arguments are additions this build never writes.
+        for edited in [
+            plist.replace(
+                "</dict>\n</plist>",
+                "  <key>Disabled</key>\n  <false/>\n</dict>\n</plist>",
+            ),
+            plist.replace(
+                "<string>run-launchd-daemon</string>",
+                "<string>run-launchd-daemon</string>\n    <string>--extra</string>",
+            ),
+            format!("{plist}<!-- trailing -->\n"),
+        ] {
+            assert!(
+                matches!(classify_plist_text(&edited, &id), Ownership::Foreign(_)),
+                "{edited}"
+            );
+        }
+        // An XML-escaped executable still round-trips.
+        let tricky = super::super::render_macos_launch_agent_plist(
+            Path::new("/tmp/a&b<c>/zeroclaw"),
+            Path::new(id.canonical_dir()),
+            &id.launchd_label(),
+        );
+        assert_eq!(classify_plist_text(&tricky, &id), Ownership::Ours);
+    }
+
+    #[test]
+    fn a_unit_is_ours_only_when_byte_identical_to_what_this_build_writes() {
+        let id = identity();
+        let unit = super::super::render_systemd_unit(Path::new("/bin/zeroclaw"), &id);
+        for edited in [
+            // A second ExecStart, a reset followed by a foreign one, extra Exec* and an alias.
+            unit.replace(
+                "Restart=always",
+                "ExecStart=\"/bin/evil\" run\nRestart=always",
+            ),
+            unit.replace(
+                "Restart=always",
+                "ExecStart=\nExecStart=/bin/evil\nRestart=always",
+            ),
+            unit.replace("Restart=always", "ExecStartPre=/bin/evil\nRestart=always"),
+            unit.replace(
+                "WantedBy=default.target",
+                "WantedBy=default.target\nAlias=zeroclaw.service",
+            ),
+            // Same ExecStart suffix, different executable text appended after the config dir.
+            unit.replace(" daemon\n", " daemon --extra\n"),
+        ] {
+            assert!(
+                matches!(classify_unit_file_text(&edited, &id), Ownership::Foreign(_)),
+                "{edited}"
+            );
+        }
+        // An executable with quote, backslash and percent characters round-trips.
+        let tricky =
+            super::super::render_systemd_unit(Path::new("/opt/a \"b\"\\c%d/zeroclaw"), &id);
+        assert_eq!(classify_unit_file_text(&tricky, &id), Ownership::Ours);
     }
 
     #[test]
