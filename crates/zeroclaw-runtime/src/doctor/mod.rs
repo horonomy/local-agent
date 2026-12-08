@@ -120,6 +120,20 @@ impl DoctorScope {
     };
 }
 
+impl DoctorScope {
+    /// Whether `path` (a config section or a dotted property path) belongs to a surface
+    /// this build does not have, so reporting it would only describe something it lacks.
+    fn lacks_surface_of(self, path: &str) -> bool {
+        let under = |root: &str| {
+            path == root
+                || path
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        };
+        (!self.channels && under("channels")) || (!self.gateway && under("gateway"))
+    }
+}
+
 /// Run the synchronous diagnostics for the surfaces named by `scope`.
 pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     let mut items: Vec<DiagItem> = Vec::new();
@@ -1192,7 +1206,7 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>, scope: Do
     }
     for path in &config.degraded_sections {
         // A section of a surface the build does not have is not this build's to report.
-        if !scope.channels && path.starts_with("channels.") {
+        if scope.lacks_surface_of(path) {
             continue;
         }
         items.push(DiagItem::warn(
@@ -1555,7 +1569,9 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     // and `Config::validate()` tracing). Do not duplicate checks here.
     for warning in config.collect_warnings() {
         // A build without channels has no channel to repair, so it must not report one.
-        if !scope.channels && warning.code == PEER_GROUP_CHANNEL_DANGLING {
+        if (!scope.channels && warning.code == PEER_GROUP_CHANNEL_DANGLING)
+            || scope.lacks_surface_of(&warning.path)
+        {
             continue;
         }
         items.push(DiagItem::warn(
@@ -2711,7 +2727,12 @@ mod tests {
     #[test]
     fn minimal_scope_omits_degraded_channel_sections() {
         let config = Config {
-            degraded_sections: vec!["channels.telegram.bad".to_string(), "memory".to_string()],
+            degraded_sections: vec![
+                "channels.telegram.bad".to_string(),
+                "channels".to_string(),
+                "gateway".to_string(),
+                "memory".to_string(),
+            ],
             ..Default::default()
         };
 
@@ -2723,6 +2744,13 @@ mod tests {
                 .any(|i| i.message.contains("channels.telegram.bad"))
         );
         assert!(minimal.iter().any(|i| i.message.contains("memory")));
+        // Whole-section names are surface roots too, not only dotted channel paths.
+        assert_eq!(
+            minimal.len(),
+            1,
+            "only the section this build has is reported: {:?}",
+            minimal.iter().map(|i| &i.message).collect::<Vec<_>>()
+        );
 
         let mut full = Vec::new();
         check_degraded_sections(&config, &mut full, DoctorScope::FULL);
@@ -2730,6 +2758,20 @@ mod tests {
             full.iter()
                 .any(|i| i.message.contains("channels.telegram.bad"))
         );
+    }
+
+    #[test]
+    fn scope_knows_which_paths_belong_to_an_absent_surface() {
+        let minimal = DoctorScope::MINIMAL;
+        assert!(minimal.lacks_surface_of("channels"));
+        assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        assert!(minimal.lacks_surface_of("gateway"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        // A prefix match on the name alone would wrongly swallow unrelated sections.
+        assert!(!minimal.lacks_surface_of("channels_extra"));
+        assert!(!minimal.lacks_surface_of("memory"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("gateway"));
     }
 
     #[test]

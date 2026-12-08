@@ -154,6 +154,16 @@ fn default_config_is_not_refused_as_hostile() {
     );
 }
 
+/// Whether this test process may write system paths a regressed service command would touch.
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+        .unwrap_or(true)
+}
+
 /// Service-manager unit names are host-global, so no `service` subcommand may reach the
 /// service manager from this profile (an earlier QA run stopped another product's unit).
 // Unix only: on Windows an executable lookup still reaches the system directory, so a regression
@@ -174,6 +184,11 @@ fn every_service_subcommand_is_refused_before_any_service_manager_call() {
         vec!["run-desktop-daemon", "--port", "1"],
         vec!["run-openrc-log-writer", "stdout"],
     ] {
+        // These two reach /etc/init.d and /var/log on a regressed OpenRC path, which a fake
+        // PATH does not intercept; refuse to run them where that write could succeed.
+        if running_as_root() && matches!(sub[0], "uninstall" | "run-openrc-log-writer") {
+            continue;
+        }
         let config_dir = tempfile::tempdir().unwrap();
         let mut args = vec!["service"];
         args.extend(sub.iter().copied());
@@ -324,6 +339,9 @@ fn refused_service_commands_never_invoke_a_service_manager() {
         &["channel", "bind-telegram", "someone"],
     ];
     for args in refused {
+        if running_as_root() && args == ["service", "uninstall"] {
+            continue;
+        }
         let config_dir = tempfile::tempdir().unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
             .arg("--config-dir")
