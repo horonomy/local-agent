@@ -131,7 +131,8 @@ impl DoctorScope {
                     .is_some_and(|rest| rest.starts_with('.'))
         };
         // The A2A agent card is served by the gateway, so its skill advertising is a gateway concern.
-        let under_a2a = path.split('.').any(|segment| segment == "a2a");
+        let mut segments = path.split('.');
+        let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
         (!self.channels && under("channels")) || (!self.gateway && (under("gateway") || under_a2a))
     }
 }
@@ -2772,6 +2773,9 @@ mod tests {
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
         // A prefix match on the name alone would wrongly swallow unrelated sections.
         assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
+        assert!(
+            !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
+        );
         assert!(!minimal.lacks_surface_of("channels_extra"));
         assert!(!DoctorScope::FULL.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(!minimal.lacks_surface_of("memory"));

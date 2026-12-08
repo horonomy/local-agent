@@ -158,15 +158,20 @@ fn default_config_is_not_refused_as_hostile() {
 /// Privilege alone is not the test: the service account owns its own log directory.
 #[cfg(unix)]
 fn can_write_host_service_paths() -> bool {
-    ["/etc/init.d", "/var/log/zeroclaw", "/var/log"]
-        .iter()
-        .any(|path| {
-            Command::new("test")
-                .args(["-w", path])
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(true)
-        })
+    [
+        "/etc/init.d",
+        "/var/log/zeroclaw",
+        "/var/log/zeroclaw/access.log",
+        "/var/log",
+    ]
+    .iter()
+    .any(|path| {
+        Command::new("test")
+            .args(["-w", path])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(true)
+    })
 }
 
 /// Service-manager unit names are host-global, so no `service` subcommand may reach the
