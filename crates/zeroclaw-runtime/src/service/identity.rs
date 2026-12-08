@@ -84,6 +84,7 @@ impl ServiceIdentity {
                 )
             })?
             .to_string();
+        reject_unsafe_path_text(&canonical)?;
         Ok(Self::from_canonical(canonical))
     }
 
@@ -109,6 +110,23 @@ impl ServiceIdentity {
 
     pub(crate) fn windows_task(&self) -> String {
         format!("{WINDOWS_PREFIX} {}", self.hash)
+    }
+}
+
+/// The directory is written into a unit and compared byte for byte later, so text that a service
+/// manager or XML reader would interpret instead of carrying through is refused rather than escaped:
+/// control characters (a newline changes the unit's line structure), `$` and `%` (expanded when the
+/// unit runs), `"` (ends a quoted argument) and, outside Windows, a backslash.
+fn reject_unsafe_path_text(path: &str) -> Result<()> {
+    let backslash_is_text = cfg!(windows);
+    match path.chars().find(|c| {
+        c.is_control() || matches!(c, '$' | '%' | '"') || (!backslash_is_text && *c == '\\')
+    }) {
+        None => Ok(()),
+        Some(bad) => anyhow::bail!(
+            "The config directory {path:?} contains {bad:?}, which a service definition cannot \
+             carry unambiguously. Use a config directory without control characters, `$`, `%`, double quotes or backslashes."
+        ),
     }
 }
 
@@ -349,6 +367,42 @@ mod tests {
         let other = ServiceIdentity::from_canonical("/Users/a b/.other".to_string());
         assert_ne!(identity().launchd_label(), other.launchd_label());
         assert_ne!(identity().systemd_unit(), other.systemd_unit());
+    }
+
+    #[test]
+    fn unsafe_path_text_is_rejected_not_escaped() {
+        for bad in [
+            "/Users/a/.la\nExecStart=/bin/sh",
+            "/Users/a/${HOME}/cfg",
+            "/Users/a/%h/cfg",
+            "/Users/a/\"quoted\"",
+            "/Users/a/tab\tdir",
+            "/Users/a/nul\u{0}dir",
+        ] {
+            assert!(
+                reject_unsafe_path_text(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        for fine in [
+            "/Users/a b/.local-agent",
+            "/home/u/.config/local-agent",
+            "/opt/ünï/cfg",
+        ] {
+            assert!(reject_unsafe_path_text(fine).is_ok(), "{fine:?} must pass");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_dir_with_unsafe_text_gets_no_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad = tmp.path().join("a$b");
+        std::fs::create_dir(&bad).unwrap();
+        assert!(ServiceIdentity::for_config_dir(&bad).is_err());
+        let newline = tmp.path().join("x\ny");
+        std::fs::create_dir(&newline).unwrap();
+        assert!(ServiceIdentity::for_config_dir(&newline).is_err());
     }
 
     #[test]
