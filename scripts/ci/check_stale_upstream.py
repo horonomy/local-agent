@@ -59,6 +59,7 @@ IDENTITY_MESSAGES = {
         "cli-skills-install-tier-configured-registry",
         "cli-skills-install-registry-not-configured",
         "cli-no-dashboard-in-build",
+        "cli-update-cli-only-needs-standard",
         "cli-update-about",
         "cli-update-long-about",
         "cli-desktop-long-about",

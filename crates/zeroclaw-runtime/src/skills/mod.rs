@@ -3332,7 +3332,14 @@ fn skills_registry_stored_origin(registry_dir: &Path) -> Option<String> {
 /// Rewrite `url` the way git would for a fresh clone: with the user's and system git config only,
 /// from a directory that is not a repository, so no checkout's own `url.<base>.insteadOf` can
 /// influence the answer.
-fn resolve_url_outside_checkout(url: &str) -> String {
+fn resolve_url_outside_checkout(url: &str, clone_cwd: &Path) -> String {
+    // `git clone ./registry` stores the absolute path, so a relative local source is made
+    // absolute from the directory the clone ran in before comparing.
+    if !url.contains("://") {
+        if let Ok(absolute) = clone_cwd.join(url).canonicalize() {
+            return absolute.to_string_lossy().into_owned();
+        }
+    }
     Command::new("git")
         .current_dir(std::env::temp_dir())
         .args(["ls-remote", "--get-url", url])
@@ -3348,6 +3355,11 @@ fn resolve_url_outside_checkout(url: &str) -> String {
 /// config), so a mirror setup does not reject its own checkout, and the checkout's own config
 /// cannot make a different remote compare equal. An absent or unreadable `origin` never matches.
 fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
+    let clone_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cached_registry_matches_from(registry_dir, repo_url, &clone_cwd)
+}
+
+fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: &Path) -> bool {
     let Some(stored) = skills_registry_stored_origin(registry_dir) else {
         return false;
     };
@@ -3368,8 +3380,8 @@ fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
     if names_a_remote {
         return false;
     }
-    let existing = resolve_url_outside_checkout(&stored);
-    let configured = resolve_url_outside_checkout(repo_url);
+    let existing = resolve_url_outside_checkout(&stored, clone_cwd);
+    let configured = resolve_url_outside_checkout(repo_url, clone_cwd);
     existing.trim_end_matches('/') == configured.trim_end_matches('/')
 }
 
@@ -4192,6 +4204,39 @@ mod registry_tests {
         assert!(cached_registry_matches(
             &registry,
             "https://configured.invalid/skills.git"
+        ));
+    }
+
+    #[test]
+    fn cached_registry_reuses_a_checkout_cloned_from_a_relative_local_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let source = tmp.path().join("upstream");
+        std::fs::create_dir_all(&source).unwrap();
+        git_in(&source, &["init", "-q"]);
+        // Cloned from `tmp` with a relative source, as a user's `./upstream` registry would be.
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--origin", "origin", "./upstream", "cache"],
+        );
+
+        let cache = tmp.path().join("cache");
+        assert!(cached_registry_matches_from(
+            &cache,
+            "./upstream",
+            tmp.path()
+        ));
+        assert!(!cached_registry_matches_from(
+            &cache,
+            "./elsewhere",
+            tmp.path()
         ));
     }
 
