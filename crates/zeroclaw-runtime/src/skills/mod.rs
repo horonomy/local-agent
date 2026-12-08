@@ -3212,7 +3212,9 @@ fn clone_skills_repository(target_dir: &Path, repo_url: &str) -> Result<()> {
     }
 
     let output = Command::new("git")
-        .args(["clone", "--depth", "1", repo_url])
+        // Name the remote: `clone.defaultRemoteName` would otherwise rename it and the
+        // identity check, which reads `origin`, would refuse a checkout this very call made.
+        .args(["clone", "--depth", "1", "--origin", "origin", repo_url])
         .arg(target_dir)
         .output()
         .context("failed to run git clone for skills registry")?;

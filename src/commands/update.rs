@@ -121,8 +121,9 @@ fn cli_only_needs_standard_message() -> String {
             "This is a CLI-only build, and releases publish only the standard build. The \
              standard build adds the dashboard and web gateway, which start with the daemon, \
              by default on {address} with pairing required.\n\
-             To switch to the standard build, run: zeroclaw update --standard\n\
-             To stay CLI-only, re-run the installer: install.sh --cli-only"
+             To switch to the standard build, download it from \
+             https://github.com/horonomy/local-agent/releases\n\
+             To stay CLI-only, keep using this build."
         )
     }
 }
@@ -1751,8 +1752,12 @@ mod tests {
         assert_eq!(find_asset_url(&release, false), None);
 
         let message = no_release_archive_message(false);
-        assert!(message.contains("zeroclaw update --standard"), "{message}");
-        assert!(message.contains("install.sh --cli-only"), "{message}");
+        assert!(
+            message.contains("https://github.com/horonomy/local-agent/releases"),
+            "{message}"
+        );
+        assert!(!message.contains("zeroclaw-labs"), "{message}");
+        assert!(!message.contains("install.sh"), "{message}");
         let gateway = zeroclaw_config::schema::GatewayConfig::default();
         let address = format!("{}:{}", gateway.host, gateway.port);
         assert!(message.contains(&address), "{message}");

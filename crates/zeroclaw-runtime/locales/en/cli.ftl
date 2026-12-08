@@ -1282,8 +1282,8 @@ cli-update-not-writable = install directory {$dir} is not writable ({$error}); r
 # A CLI-only build (no gateway) answers `zeroclaw update` with this unless --standard is given.
 cli-update-cli-only-needs-standard =
     This is a CLI-only build, and releases publish only the standard build. The standard build adds the dashboard and web gateway, which start with the daemon, by default on {$address} with pairing required.
-    To switch to the standard build, run: zeroclaw update --standard
-    To stay CLI-only, re-run the installer: install.sh --cli-only
+    To switch to the standard build, download it from https://github.com/horonomy/local-agent/releases
+    To stay CLI-only, keep using this build.
 cli-update-switching-to-standard = Switching this CLI-only build to the standard build, which adds the dashboard and web gateway.
 
 # ── self-test (zeroclaw self-test) ──
