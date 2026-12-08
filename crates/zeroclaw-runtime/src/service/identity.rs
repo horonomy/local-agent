@@ -15,7 +15,7 @@ pub(crate) const SYSTEMD_PREFIX: &str = "local-agent";
 pub(crate) const WINDOWS_PREFIX: &str = "Local Agent";
 
 /// Hex characters of the config-directory digest used in unit names.
-const HASH_LEN: usize = 12;
+const HASH_LEN: usize = 16;
 
 /// Subcommand the launchd plist runs.
 pub(crate) const LAUNCHD_RUNNER: &str = "run-launchd-daemon";
@@ -363,6 +363,17 @@ mod tests {
     }
 
     #[test]
+    fn names_carry_a_sixteen_hex_digit_digest_of_the_config_dir() {
+        let id = identity();
+        let hash = id.launchd_label();
+        let hash = hash.rsplit('.').next().unwrap();
+        assert_eq!(hash.len(), 16);
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{hash}");
+        assert!(id.systemd_unit().contains(hash));
+        assert!(id.windows_task().ends_with(hash));
+    }
+
+    #[test]
     fn different_config_dirs_never_share_a_name() {
         let other = ServiceIdentity::from_canonical("/Users/a b/.other".to_string());
         assert_ne!(identity().launchd_label(), other.launchd_label());
@@ -575,7 +586,6 @@ mod tests {
         let plist = super::super::render_macos_launch_agent_plist(
             Path::new("/bin/zeroclaw"),
             Path::new(id.canonical_dir()),
-            None,
             &id.launchd_label(),
         );
         assert_eq!(classify_plist_text(&plist, &id), Ownership::Ours);

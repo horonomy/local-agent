@@ -1777,25 +1777,18 @@ const OPENRC_REFUSAL: &str = "OpenRC is not supported by this build: its service
 shared system-wide, so a Local Agent service cannot be told apart from another product's. \
 Use systemd, or run the daemon directly.";
 
-/// The directory a unit is named after and told to serve. On macOS a Homebrew install serves
-/// the Homebrew var directory instead of the config directory.
-fn service_config_dir(host: &ServiceHost, config: &Config) -> PathBuf {
-    let config_dir = config
+/// The directory a unit is named after and told to serve: the config directory on every OS. A
+/// package manager's own data directory is never substituted, because that directory belongs to
+/// the upstream formula and would give every config directory one shared identity.
+fn service_config_dir(config: &Config) -> PathBuf {
+    config
         .config_path
         .parent()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    match host.os {
-        HostOs::Macos => host
-            .exe
-            .as_deref()
-            .and_then(homebrew_var_dir_from_exe)
-            .unwrap_or(config_dir),
-        HostOs::Linux | HostOs::Windows => config_dir,
-    }
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-fn service_identity(host: &ServiceHost, config: &Config) -> Result<ServiceIdentity> {
-    ServiceIdentity::for_config_dir(&service_config_dir(host, config))
+fn service_identity(config: &Config) -> Result<ServiceIdentity> {
+    ServiceIdentity::for_config_dir(&service_config_dir(config))
 }
 
 fn linux_systemd_action_args(id: &ServiceIdentity, action: &str) -> Vec<String> {
@@ -1958,7 +1951,7 @@ pub fn is_running(config: &Config) -> bool {
 }
 
 fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
-    let Ok(id) = service_identity(host, config) else {
+    let Ok(id) = service_identity(config) else {
         return false;
     };
     match host.os {
@@ -1988,10 +1981,10 @@ pub fn install(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn install_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let dir = service_config_dir(host, config);
+    let dir = service_config_dir(config);
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create the config directory {}", dir.display()))?;
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     refuse_unless_ours_or_absent(own, &id, "replace")?;
     match host.os {
@@ -2007,7 +2000,7 @@ pub fn start(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn start_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     let own = refuse_unless_ours_or_absent(own, &id, "start")?;
     require_installed(&own, &id, "start")?;
@@ -2019,13 +2012,6 @@ fn start_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> R
 fn start_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     match host.os {
         HostOs::Macos => {
-            // Ensure the Homebrew var directory exists before launchd tries to use it.
-            // The plist may reference this path for WorkingDirectory and log files.
-            if let Some(exe_path) = host.exe.as_deref()
-                && let Some(var_dir) = homebrew_var_dir_from_exe(exe_path)
-            {
-                let _ = fs::create_dir_all(&var_dir);
-            }
             let plist = host.macos_service_file(&id.launchd_label())?;
             host.run_checked(
                 "launchctl",
@@ -2064,7 +2050,7 @@ pub fn stop(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     match refuse_unless_ours_or_absent(own, &id, "stop")? {
         Ownership::Absent => {
@@ -2106,7 +2092,7 @@ pub fn restart(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn restart_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     let own = refuse_unless_ours_or_absent(own, &id, "restart")?;
     require_installed(&own, &id, "restart")?;
@@ -2131,7 +2117,7 @@ pub fn status(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn status_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     match host.os {
         HostOs::Macos => {
             let out = host.run_capture("launchctl", ["list"])?;
@@ -2207,16 +2193,7 @@ fn logs_with(
 }
 
 fn logs_macos(host: &ServiceHost, config: &Config, lines: usize, follow: bool) -> Result<()> {
-    let homebrew_var_dir = host.exe.as_ref().and_then(|e| homebrew_var_dir_from_exe(e));
-    let logs_dir = if let Some(ref var_dir) = homebrew_var_dir {
-        var_dir.join("logs")
-    } else {
-        config
-            .config_path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("logs")
-    };
+    let logs_dir = service_config_dir(config).join("logs");
 
     let stderr_log = logs_dir.join("daemon.stderr.log");
     let stdout_log = logs_dir.join("daemon.stdout.log");
@@ -2245,7 +2222,7 @@ fn logs_linux(
 ) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            let id = service_identity(host, config)?;
+            let id = service_identity(config)?;
             let args = linux_journalctl_args(&id, lines, follow);
             let status = host
                 .run_status("journalctl", &args)
@@ -2489,7 +2466,7 @@ pub fn uninstall(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
-    let id = service_identity(host, config)?;
+    let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     if refuse_unless_ours_or_absent(own, &id, "uninstall")? == Ownership::Absent {
         println!(
@@ -2544,77 +2521,6 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     Ok(())
 }
 
-pub fn homebrew_var_dir_from_exe(exe: &Path) -> Option<PathBuf> {
-    let resolved = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    let exe = resolved.as_path();
-
-    if let Some(cellar) = exe
-        .ancestors()
-        .find(|path| path.file_name().is_some_and(|name| name == "Cellar"))
-    {
-        return cellar
-            .parent()
-            .map(|prefix| prefix.join("var").join("zeroclaw"));
-    }
-
-    let prefix = exe.parent()?.parent()?;
-    prefix
-        .join("Cellar")
-        .is_dir()
-        .then(|| prefix.join("var").join("zeroclaw"))
-}
-
-#[cfg(test)]
-mod homebrew_tests {
-    use super::*;
-
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_cellar_path() {
-        let exe = PathBuf::from("/opt/homebrew/Cellar/zeroclaw/1.2.3/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, Some(PathBuf::from("/opt/homebrew/var/zeroclaw")));
-    }
-
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_intel_cellar_path() {
-        let exe = PathBuf::from("/usr/local/Cellar/zeroclaw/1.0.0/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, Some(PathBuf::from("/usr/local/var/zeroclaw")));
-    }
-
-    #[test]
-    fn homebrew_var_dir_from_exe_ignores_non_homebrew_path() {
-        let exe = PathBuf::from("/home/user/.cargo/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_opt_symlink_layout() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let prefix = temp.path().join("homebrew");
-        let cellar_bin = prefix.join("Cellar/zeroclaw/1.2.3/bin");
-        std::fs::create_dir_all(&cellar_bin).expect("create Cellar binary dir");
-        let cellar_exe = cellar_bin.join("zeroclaw");
-        std::fs::write(&cellar_exe, "").expect("create fake executable");
-
-        let opt_parent = prefix.join("opt");
-        std::fs::create_dir_all(&opt_parent).expect("create opt dir");
-        std::os::unix::fs::symlink(
-            prefix.join("Cellar/zeroclaw/1.2.3"),
-            opt_parent.join("zeroclaw"),
-        )
-        .expect("create opt symlink");
-
-        let expected_prefix = prefix
-            .canonicalize()
-            .expect("canonicalize fake Homebrew prefix");
-        let var_dir = homebrew_var_dir_from_exe(&prefix.join("opt/zeroclaw/bin/zeroclaw"));
-        assert_eq!(var_dir, Some(expected_prefix.join("var/zeroclaw")));
-    }
-}
-
 fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     let label = id.launchd_label();
     let file = host.macos_service_file(&label)?;
@@ -2624,53 +2530,21 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
 
     let exe = host.exe_path()?;
 
-    // When installed via Homebrew, use the Homebrew var directory for runtime
-    // data so that `brew services start zeroclaw` works out of the box.
-    let homebrew_var_dir = homebrew_var_dir_from_exe(&exe);
-    if let Some(ref var_dir) = homebrew_var_dir {
-        fs::create_dir_all(var_dir).with_context(|| {
-            format!(
-                "Failed to create Homebrew var directory: {}",
-                var_dir.display()
-            )
-        })?;
-    }
-
     let config_dir = PathBuf::from(id.canonical_dir());
     let logs_dir = config_dir.join("logs");
     fs::create_dir_all(&logs_dir)?;
 
-    let plist =
-        render_macos_launch_agent_plist(&exe, &config_dir, homebrew_var_dir.as_deref(), &label);
+    let plist = render_macos_launch_agent_plist(&exe, &config_dir, &label);
 
     fs::write(&file, plist)?;
     println!("✅ Installed launchd service: {}", file.display());
-    if let Some(ref var_dir) = homebrew_var_dir {
-        println!("   Homebrew var: {}", var_dir.display());
-    }
     println!("   Start with: zeroclaw service start");
     Ok(())
 }
 
 /// Renders the macOS LaunchAgent plist; path arguments are XML-escaped before interpolation,
 /// and the caller is responsible for writing the returned XML to the plist path.
-fn render_macos_launch_agent_plist(
-    exe: &Path,
-    config_dir: &Path,
-    homebrew_var_dir: Option<&Path>,
-    label: &str,
-) -> String {
-    let working_dir_section = if let Some(var_dir) = homebrew_var_dir {
-        format!(
-            r#"  <key>WorkingDirectory</key>
-  <string>{working_dir}</string>
-"#,
-            working_dir = xml_escape(&var_dir.display().to_string()),
-        )
-    } else {
-        String::new()
-    };
-
+fn render_macos_launch_agent_plist(exe: &Path, config_dir: &Path, label: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2690,14 +2564,12 @@ fn render_macos_launch_agent_plist(
   <true/>
   <key>KeepAlive</key>
   <true/>
-{working_dir_section}
 </dict>
 </plist>
 "#,
         label = xml_escape(label),
         exe = xml_escape(&exe.display().to_string()),
         config_dir = xml_escape(&config_dir.display().to_string()),
-        working_dir_section = working_dir_section,
     )
 }
 
@@ -2926,7 +2798,6 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/opt/homebrew/bin/zeroclaw"),
             Path::new("/opt/homebrew/var/zeroclaw"),
-            Some(Path::new("/opt/homebrew/var/zeroclaw")),
             "com.horonomy.local-agent.test",
         );
 
@@ -2936,15 +2807,14 @@ mod macos_plist_tests {
             r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
         ));
         assert!(plist.contains(r#"<plist version="1.0">"#));
-        assert!(plist.contains("<key>WorkingDirectory</key>"));
+        assert!(!plist.contains("<key>WorkingDirectory</key>"));
     }
 
     #[test]
-    fn macos_plist_renderer_escapes_paths_and_omits_homebrew_section_when_absent() {
+    fn macos_plist_renderer_escapes_paths() {
         let plist = render_macos_launch_agent_plist(
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw"),
-            None,
             "com.horonomy.local-agent.test",
         );
 
@@ -2959,7 +2829,6 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/usr/local/bin/zeroclaw"),
             Path::new("/Users/test/.zeroclaw"),
-            None,
             "com.horonomy.local-agent.test",
         );
 
@@ -2978,7 +2847,6 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw"),
-            Some(Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw")),
             "com.horonomy.local-agent.test",
         );
 

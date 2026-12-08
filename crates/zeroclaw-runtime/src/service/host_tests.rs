@@ -108,7 +108,7 @@ fn fixture_with(os: HostOs, config_dir_name: &str) -> Fixture {
         config_path: home.join(config_dir_name).join("config.toml"),
         ..Config::default()
     };
-    let id = service_identity(&host, &config).expect("identity");
+    let id = service_identity(&config).expect("identity");
     Fixture {
         _temp: temp,
         home,
@@ -373,7 +373,6 @@ fn macos_stop_stops_then_unloads_and_ignores_failures() {
         super::render_macos_launch_agent_plist(
             Path::new("/opt/zc/bin/zeroclaw"),
             Path::new(f.id.canonical_dir()),
-            None,
             &f.id.launchd_label(),
         ),
     )
