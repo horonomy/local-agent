@@ -9740,7 +9740,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         bail!(
             "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
              has no daemon, gateway, relay, service, desktop companion or channel-listener \
-             surface. The standard Local Agent build provides it: \
+             surface. The Local Agent releases page lists the builds that include it: \
              https://github.com/horonomy/local-agent/releases"
         );
     }
@@ -12783,10 +12783,7 @@ Add pricing to the active provider profile or supply a catalog entry."
                 Some(bin) => {
                     println!(
                         "{}",
-                        t(
-                            "cli-desktop-launching",
-                            "Launching ZeroClaw companion app..."
-                        )
+                        t("cli-desktop-launching", "Launching the companion app...")
                     );
                     let _child = std::process::Command::new(&bin)
                         .spawn()
@@ -12798,7 +12795,7 @@ Add pricing to the active provider profile or supply a catalog entry."
                         "{}",
                         t(
                             "cli-desktop-not-installed",
-                            "ZeroClaw companion app is not installed."
+                            "The companion app is not installed."
                         )
                     );
                     println!();

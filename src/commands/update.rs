@@ -118,10 +118,10 @@ fn cli_only_needs_standard_message() -> String {
     #[cfg(not(feature = "agent-core"))]
     {
         format!(
-            "This is a CLI-only build, and releases publish only the standard build. The \
-             standard build adds the dashboard and web gateway, which start with the daemon, \
-             by default on {address} with pairing required.\n\
-             To switch to the standard build, download it from \
+            "This is a CLI-only build. A build that adds the dashboard and web gateway, which \
+             start with the daemon, by default on {address} with pairing required, is not always \
+             published.\n\
+             The Local Agent releases page lists the builds that are available: \
              https://github.com/horonomy/local-agent/releases\n\
              To stay CLI-only, keep using this build."
         )

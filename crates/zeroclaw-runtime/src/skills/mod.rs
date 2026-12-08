@@ -3377,7 +3377,8 @@ fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: 
         return false;
     };
     // A configured value that is also one of the checkout's remote names is a path to `git clone`
-    // but a remote to git commands run inside the checkout; never trust the cache for it.
+    // but a remote to git commands run inside the checkout. When it is not an existing local path
+    // it is ambiguous, so never trust the cache for it; an existing path is compared as a path.
     let names_a_remote = Command::new("git")
         .arg("-C")
         .arg(registry_dir)
@@ -3390,7 +3391,7 @@ fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: 
                 .lines()
                 .any(|name| name == repo_url)
         });
-    if names_a_remote {
+    if names_a_remote && canonical_local_source(repo_url, clone_cwd).is_none() {
         return false;
     }
     let existing = canonical_local_source(&fetch_url, clone_cwd).unwrap_or(fetch_url);
@@ -4253,6 +4254,29 @@ mod registry_tests {
             "./elsewhere",
             tmp.path()
         ));
+    }
+
+    #[test]
+    fn cached_registry_reuses_a_checkout_cloned_from_a_local_path_named_like_the_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let source = tmp.path().join("origin");
+        std::fs::create_dir_all(&source).unwrap();
+        git_in(&source, &["init", "-q"]);
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--origin", "origin", "origin", "cache"],
+        );
+
+        let cache = tmp.path().join("cache");
+        assert!(cached_registry_matches_from(&cache, "origin", tmp.path()));
     }
 
     #[cfg(unix)]

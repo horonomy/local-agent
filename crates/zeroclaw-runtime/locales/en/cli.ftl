@@ -1022,7 +1022,7 @@ cli-status-web-ui-found = 🌐 Web UI:        FOUND ({$path})
 cli-status-web-ui-missing = 🌐 Web UI:        MISSING
 cli-status-web-ui-not-in-build = 🌐 Web UI:        not included in this build (CLI-only)
 # A build without the gateway answers this for `zeroclaw gateway …` and `zeroclaw desktop`.
-cli-no-dashboard-in-build = This Local Agent build has no dashboard or web gateway (CLI-only build). They are part of the standard build; get it from https://github.com/horonomy/local-agent/releases
+cli-no-dashboard-in-build = This Local Agent build has no dashboard or web gateway (CLI-only build). The Local Agent releases page lists the builds that are available: https://github.com/horonomy/local-agent/releases
 cli-status-heartbeat = 💓 Heartbeat:      {$v}
 cli-status-heartbeat-every-minutes = every {$minutes}min
 cli-status-memory = 🧠 Memory:         {$backend} (auto-save: {$auto_save})
@@ -1281,8 +1281,8 @@ cli-update-forcing-reinstall = Forcing reinstall: v{$current} -> v{$latest}
 cli-update-not-writable = install directory {$dir} is not writable ({$error}); re-run `zeroclaw update` with elevated privileges (sudo on macOS/Linux, an Administrator console on Windows)
 # A CLI-only build (no gateway) answers `zeroclaw update` with this unless --standard is given.
 cli-update-cli-only-needs-standard =
-    This is a CLI-only build, and releases publish only the standard build. The standard build adds the dashboard and web gateway, which start with the daemon, by default on {$address} with pairing required.
-    To switch to the standard build, download it from https://github.com/horonomy/local-agent/releases
+    This is a CLI-only build. A build that adds the dashboard and web gateway, which start with the daemon, by default on {$address} with pairing required, is not always published.
+    The Local Agent releases page lists the builds that are available: https://github.com/horonomy/local-agent/releases
     To stay CLI-only, keep using this build.
 cli-update-switching-to-standard = Switching this CLI-only build to the standard build, which adds the dashboard and web gateway.
 
