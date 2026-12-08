@@ -117,28 +117,7 @@ systemctl --user restart zeroclaw
 
 ### macOS: launchd
 
-Edit `~/Library/LaunchAgents/com.zeroclaw.daemon.plist`:
-
-```xml
-<key>SoftResourceLimits</key>
-<dict>
-  <key>NumberOfFiles</key>
-  <integer>16384</integer>
-</dict>
-```
-
-Unload + load the plist to apply:
-
-<div class="os-tabs-src">
-
-#### sh
-
-```sh
-launchctl unload ~/Library/LaunchAgents/com.zeroclaw.daemon.plist
-launchctl load ~/Library/LaunchAgents/com.zeroclaw.daemon.plist
-```
-
-</div>
+Local Agent does not support editing its LaunchAgent by hand, and does not offer a supported way to change launchd resource limits for the service. The service commands load a definition only when it is exactly the one this build wrote, so an edited plist is refused; `zeroclaw service` never unloads or deletes it. Never run `launchctl unload` or `launchctl load` against `com.zeroclaw.daemon`: that is the shared upstream label, and it can belong to another product.
 
 ### Docker
 
