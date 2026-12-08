@@ -3335,15 +3335,33 @@ fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
     let Some(existing) = skills_registry_remote(registry_dir) else {
         return false;
     };
-    let configured = Command::new("git")
+    // A configured value that is also one of the checkout's remote names would be resolved by
+    // git as that remote and compare equal to itself, though `git clone` takes it as a path.
+    let names_a_remote = Command::new("git")
         .arg("-C")
         .arg(registry_dir)
-        .args(["ls-remote", "--get-url", repo_url])
+        .arg("remote")
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .unwrap_or_else(|| repo_url.to_string());
+        .is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|name| name == repo_url)
+        });
+    let configured = if names_a_remote {
+        repo_url.to_string()
+    } else {
+        Command::new("git")
+            .arg("-C")
+            .arg(registry_dir)
+            .args(["ls-remote", "--get-url", repo_url])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .unwrap_or_else(|| repo_url.to_string())
+    };
     existing.trim_end_matches('/') == configured.trim_end_matches('/')
 }
 
@@ -4101,6 +4119,33 @@ mod registry_tests {
             &registry,
             "https://other.invalid/skills.git"
         ));
+    }
+
+    #[test]
+    fn cached_registry_is_not_trusted_for_a_source_named_like_its_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://configured.invalid/skills.git",
+        ]);
+
+        // `git clone origin` clones the relative path `origin`; it must not be read as this
+        // checkout's own remote.
+        assert!(!cached_registry_matches(&registry, "origin"));
     }
 
     #[cfg(unix)]
