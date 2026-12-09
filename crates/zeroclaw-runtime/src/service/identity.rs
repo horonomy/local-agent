@@ -114,16 +114,16 @@ impl ServiceIdentity {
 /// The directory is written into a unit and compared byte for byte later, so text that a service
 /// manager or XML reader would interpret instead of carrying through is refused rather than escaped:
 /// control characters (a newline changes the unit's line structure), `$` and `%` (expanded when the
-/// unit runs), `"` (ends a quoted argument) and, outside Windows, a backslash.
+/// unit runs), `;` (systemd's `ExecStart` display separates commands with ` ; `), `"` (ends a quoted argument) and, outside Windows, a backslash.
 fn reject_unsafe_path_text(path: &str) -> Result<()> {
     let backslash_is_text = cfg!(windows);
     match path.chars().find(|c| {
-        c.is_control() || matches!(c, '$' | '%' | '"') || (!backslash_is_text && *c == '\\')
+        c.is_control() || matches!(c, '$' | '%' | '"' | ';') || (!backslash_is_text && *c == '\\')
     }) {
         None => Ok(()),
         Some(bad) => anyhow::bail!(
             "The config directory {path:?} contains {bad:?}, which a service definition cannot \
-             carry unambiguously. Use a config directory without control characters, `$`, `%`, double quotes or backslashes."
+             carry unambiguously. Use a config directory without control characters, `$`, `%`, `;`, double quotes or backslashes."
         ),
     }
 }
@@ -422,9 +422,22 @@ fn property<'a>(output: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn xml_element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let open = format!("<{name}>");
+    // The opening tag may carry attributes (`<Actions Context="Author">`); `<Actions/>` is empty.
+    let open = format!("<{name}");
     let close = format!("</{name}>");
-    let start = xml.find(&open)? + open.len();
+    let mut from = 0;
+    let tag_end = loop {
+        let at = xml[from..].find(&open)? + from;
+        let after = xml[at + open.len()..].chars().next()?;
+        if after == '>' || after.is_whitespace() {
+            break xml[at..].find('>')? + at;
+        }
+        from = at + open.len();
+    };
+    if xml[..tag_end].ends_with('/') {
+        return None;
+    }
+    let start = tag_end + 1;
     let end = xml[start..].find(&close)? + start;
     Some(&xml[start..end])
 }
@@ -487,6 +500,7 @@ mod tests {
             "/Users/a/.la\nExecStart=/bin/sh",
             "/Users/a/${HOME}/cfg",
             "/Users/a/%h/cfg",
+            "/Users/a/x ; y/cfg",
             "/Users/a/\"quoted\"",
             "/Users/a/tab\tdir",
             "/Users/a/nul\u{0}dir",
@@ -750,6 +764,12 @@ mod tests {
         let ours =
             xml("--config-dir &quot;/Users/a b/.local-agent&quot; service run-windows-daemon");
         assert_eq!(classify_schtasks_xml(true, &ours, &id), Ownership::Ours);
+        // schtasks may emit attributes on the collection element.
+        let with_context = ours.replace("<Actions>", "<Actions Context=\"Author\">");
+        assert_eq!(
+            classify_schtasks_xml(true, &with_context, &id),
+            Ownership::Ours
+        );
         let foreign = xml("--config-dir &quot;D:\\other&quot; service run-windows-daemon");
         assert!(matches!(
             classify_schtasks_xml(true, &foreign, &id),

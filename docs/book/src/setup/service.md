@@ -104,7 +104,7 @@ Not supported by Local Agent. OpenRC service names are shared system-wide, so a 
 
 ## macOS: LaunchAgent
 
-`zeroclaw service install` writes `~/Library/LaunchAgents/com.horonomy.local-agent.<hash>.plist` and loads it into your user domain (`gui/<uid>`). Control it with `zeroclaw service start|stop|restart|status|uninstall`; these refuse to run as root. To look at the loaded job directly, use the label from the plist file name:
+`zeroclaw service install` writes `~/Library/LaunchAgents/com.horonomy.local-agent.<hash>.plist`. Run `zeroclaw service start` to load it into your user domain (`gui/<uid>`). Control it with `zeroclaw service start|stop|restart|status|uninstall`; these refuse to run as root. To look at the loaded job directly, use the label from the plist file name:
 
 <div class="os-tabs-src">
 
