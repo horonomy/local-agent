@@ -576,6 +576,8 @@ fn macos_uninstall_verifies_stops_then_removes_the_plist() {
             f.launchd_print(),
             format!("launchctl disable {}", f.launchd_target()),
             format!("launchctl bootout {}", f.launchd_target()),
+            // The definition is removed only after the manager no longer reports it running.
+            "launchctl list".to_string(),
         ]
     );
 }
@@ -800,6 +802,7 @@ fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
         vec![
             f.systemd_show(),
             format!("systemctl --user stop {}", f.id.systemd_unit()),
+            format!("systemctl --user is-active {}", f.id.systemd_unit()),
             "systemctl --user daemon-reload".to_string(),
         ]
     );
@@ -979,9 +982,38 @@ fn windows_uninstall_verifies_ends_then_deletes_task_and_leaves_the_shared_wrapp
         vec![
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
+            format!("schtasks /Query /TN '{task}' /FO LIST"),
             format!("schtasks /Delete /TN '{task}' /F"),
         ]
     );
+}
+
+#[test]
+fn uninstall_keeps_the_definition_when_the_service_is_still_running_after_stop() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    // The stop was ignored: launchd still lists the job with a PID.
+    f.script(
+        "launchctl list",
+        vec![stdout(&format!("123\t0\t{}\n", f.id.launchd_label()))],
+    );
+
+    let error = uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap_err();
+
+    assert!(error.to_string().contains("still running"), "{error}");
+    assert!(f.plist().exists());
+}
+
+#[test]
+fn a_loaded_job_without_a_definition_on_disk_is_not_authority_to_act() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+
+    assert!(stop_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
 }
 
 // ---------------------------------------------------------------- legacy definitions

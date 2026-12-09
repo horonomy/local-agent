@@ -157,6 +157,17 @@ pub(crate) fn classify_launchd_print(
     let Some(args) = launchd_arguments(output) else {
         return Ownership::Unverifiable("launchctl print output has no arguments block".into());
     };
+    // launchd's `program` is what actually runs when it differs from argv[0].
+    let program = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("program = "));
+    if let Some(program) = program
+        && args.first().map(String::as_str) != Some(program)
+    {
+        return Ownership::Foreign(format!(
+            "job {label} runs program {program}, not the executable in its arguments"
+        ));
+    }
     if runs_exactly(&args, identity.canonical_dir(), "service", LAUNCHD_RUNNER) {
         Ownership::Ours
     } else {
@@ -297,8 +308,20 @@ pub(crate) fn classify_schtasks_xml(
         "--config-dir \"{}\" service {WINDOWS_RUNNER}",
         identity.canonical_dir()
     );
-    // One action only, and its arguments are exactly ours (not merely contain ours).
-    if output.matches("<Exec>").count() == 1 && arguments == expected {
+    // One action only (no ComHandler, SendEmail or ShowMessage beside it), and its arguments are
+    // exactly ours (not merely contain ours).
+    let only_one_exec = xml_element(output, "Actions").is_some_and(|actions| {
+        actions.matches("<Exec>").count() == 1 && {
+            let start = actions.find("<Exec>").unwrap_or(0);
+            let end = actions
+                .find("</Exec>")
+                .map_or(actions.len(), |end| end + "</Exec>".len());
+            format!("{}{}", &actions[..start], &actions[end..])
+                .trim()
+                .is_empty()
+        }
+    });
+    if only_one_exec && arguments == expected {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(

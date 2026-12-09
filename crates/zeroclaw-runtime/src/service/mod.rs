@@ -1862,7 +1862,14 @@ fn combine_ownership(loaded: Ownership, on_disk: Ownership) -> Ownership {
         (Ownership::Foreign(reason), _) | (_, Ownership::Foreign(reason)) => {
             Ownership::Foreign(reason)
         }
-        (Ownership::Ours, _) | (_, Ownership::Ours) => Ownership::Ours,
+        // Loaded but no verified definition on disk: the manager holds something this build cannot
+        // tie to a file it wrote, so it is not authority to act.
+        (Ownership::Ours, Ownership::Absent) => Ownership::Unverifiable(
+            "the service manager holds the unit but no definition of ours exists on disk".into(),
+        ),
+        (Ownership::Ours, Ownership::Ours) | (Ownership::Absent, Ownership::Ours) => {
+            Ownership::Ours
+        }
         (Ownership::Absent, Ownership::Absent) => Ownership::Absent,
     }
 }
@@ -2627,6 +2634,13 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
         return fail_if_only_a_legacy_definition_exists(host, "uninstall");
     }
     stop_verified(host, &id)?;
+    // A stop that failed is not a reason to delete the definition under a job that still runs.
+    if is_running_with(host, config) {
+        bail!(
+            "The Local Agent service for {} is still running after the stop request; its definition was left in place. Stop it, then run uninstall again.",
+            id.canonical_dir()
+        );
+    }
 
     match host.os {
         HostOs::Macos => {
@@ -2660,10 +2674,10 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
             println!("✅ Service uninstalled ({})", file.display());
         }
         HostOs::Windows => {
-            let _ = host.run_checked(
+            host.run_checked(
                 "schtasks",
                 ["/Delete", "/TN", id.windows_task().as_str(), "/F"],
-            );
+            )?;
             // The `zeroclaw-daemon.cmd` wrappers belong to the shared upstream task, not to this
             // identity's task, and another installation may still run them: they are left alone.
             println!("✅ Service uninstalled");
@@ -2687,6 +2701,9 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
 
     let plist = render_macos_launch_agent_plist(&exe, &config_dir, &label);
 
+    // The destination is checked again immediately before the write, narrowing the window in which a
+    // definition created after the first probe could be replaced.
+    refuse_unless_ours_or_absent(probe_plist_on_disk(host, id), id, "replace")?;
     write_definition(&file, &plist)?;
     println!("✅ Installed launchd service: {}", file.display());
     println!("   Start with: zeroclaw service start");
@@ -2765,9 +2782,10 @@ fn install_linux_systemd(host: &ServiceHost, id: &ServiceIdentity) -> Result<()>
     }
 
     let exe = host.exe_path()?;
+    refuse_unless_ours_or_absent(probe_unit_on_disk(host, id), id, "replace")?;
     write_definition(&file, &render_systemd_unit(&exe, id))?;
-    let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
-    let _ = host.run_checked("systemctl", ["--user", "enable", unit_name.as_str()]);
+    host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+    host.run_checked("systemctl", ["--user", "enable", unit_name.as_str()])?;
     println!("✅ Installed systemd user service: {}", file.display());
     println!("   Start with: zeroclaw service start");
     warn_if_systemd_user_linger_disabled(host);
