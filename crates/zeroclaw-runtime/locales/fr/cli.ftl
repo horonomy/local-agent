@@ -48,7 +48,7 @@ cli-config-about = Gérer la configuration de Local Agent
 cli-update-about = Vérifier et appliquer les mises à jour
 cli-self-test-about = Exécuter les tests d'autodiagnostic
 cli-completions-about = Générer des scripts d'achèvement de shell
-cli-desktop-about = Lancer l'application de bureau compagnon, ou ouvrir sa page de téléchargement
+cli-desktop-about = Lancer l'application de bureau compagnon si elle est installée
 cli-config-schema-about = Afficher le schéma JSON complet de la configuration sur stdout
 cli-config-list-about = Lister toutes les propriétés de configuration avec leurs valeurs actuelles
 cli-config-get-about = Obtenir la valeur d'une propriété de configuration
@@ -367,15 +367,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    Lance l'application de bureau compagnon.
+    Lance l'application de bureau compagnon si elle est installée.
 
     L'application compagnon est une application légère pour la barre de menu / zone de dénombrement du système qui se connecte au même pont que la CLI. Elle fournit un accès rapide au tableau de bord, à la supervision de l'état et à l'appairage des appareils.
 
-    Utilisez --install pour ouvrir la page de téléchargement pour votre plateforme. Cela n'installe rien en soi.
+    Les versions de Local Agent ne publient pas de paquet de l'application compagnon. Utilisez --install pour ouvrir la page des versions, qui ne liste que les builds disponibles. Cela n'installe rien en soi.
 
     Exemples :
     zeroclaw desktop              # lancer l'application compagnon
-    zeroclaw desktop --install    # ouvrir la page de téléchargement
+    zeroclaw desktop --install    # afficher la page des versions
 channel-needs-quickstart-reply = Cet agent n'est pas encore entièrement configuré. L'opérateur doit exécuter Quickstart avant que je puisse répondre.
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web est configuré mais la fonctionnalité 'whatsapp-web' n'est pas compilée.
 channel-whatsapp-web-feature-missing-build = Compilez/exécutez avec : cargo build --features whatsapp-web
@@ -854,9 +854,8 @@ cli-status-service-stopped = 🔴 Service :       arrêté
 cli-status-channels = Canaux :
 cli-status-cli-always = {"  "}CLI :      ✅ toujours
 cli-status-peripherals = Périphériques :
-cli-desktop-download = Ouverture de la page de téléchargement de l'application compagnon :
-cli-desktop-homebrew = Ou installez via Homebrew (bientôt disponible) :
-cli-desktop-linux-pkg = {"  "}La page propose des fichiers .deb et .AppImage selon l'architecture.
+cli-desktop-download = Ouverture de la page des versions de Local Agent (elle ne publie pas l'application compagnon) :
+cli-desktop-linux-pkg = {"  "}Les versions ne publient que des archives CLI (.tar.gz) par cible ; il n'existe ni installateur ni paquet de bureau.
 cli-desktop-launching = Lancement de l'application compagnon...
 cli-status-version = Version :     {$v}
 cli-status-workspace = Espace de travail :   {$v}
@@ -1044,7 +1043,7 @@ cli-warn-crypto-provider = Avertissement : Échec de l'installation du fournisse
 cli-error-label = {"   "}Erreur : {$err}
 cli-warn-cost-usage = {"  "}⚠ Impossible de charger l'utilisation des coûts : {$err}
 cli-warn-cost-tracker = {"  "}⚠ Impossible d'initialiser le suivi des coûts : {$err}
-cli-desktop-download-at = {"  "}Téléchargez-la sur : {$url}
+cli-desktop-download-at = {"  "}Les versions de Local Agent ne la publient pas. Builds disponibles : {$url}
 cli-config-legend = Légende : 💉 remplacé par env  🔒 secret
 cli-config-secret-set = {$path} est défini (secret chiffré — valeur non affichée)
 cli-config-secret-unset = {$path} n'est pas défini (secret chiffré)

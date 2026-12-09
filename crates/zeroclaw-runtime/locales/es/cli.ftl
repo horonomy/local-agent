@@ -48,7 +48,7 @@ cli-config-about = Gestiona la configuración de Local Agent
 cli-update-about = Comprueba y aplica las actualizaciones
 cli-self-test-about = Ejecuta autopruebas de diagnóstico
 cli-completions-about = Genera scripts de autocompletado del shell
-cli-desktop-about = Inicia la aplicación de escritorio complementaria, o abre su página de descarga
+cli-desktop-about = Inicia la aplicación de escritorio complementaria si está instalada
 cli-config-schema-about = Vuelca el esquema JSON de configuración completo en stdout
 cli-config-list-about = Lista todas las propiedades de configuración con los valores actuales
 cli-config-get-about = Obtiene el valor de una propiedad de configuración
@@ -364,15 +364,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    Lanza la aplicación de escritorio complementaria.
+    Lanza la aplicación de escritorio complementaria si está instalada.
 
     La aplicación complementaria es una aplicación ligera de barra de menú / bandeja del sistema que se conecta al mismo gateway que la CLI. Proporciona acceso rápido al panel, monitoreo de estado y emparejamiento de dispositivos.
 
-    Usa --install para abrir la página de descarga para tu plataforma. No instala nada por sí mismo.
+    Las versiones de Local Agent no publican un paquete de la aplicación complementaria. Usa --install para abrir la página de versiones, que lista solo las compilaciones disponibles. No instala nada por sí mismo.
 
     Ejemplos:
     zeroclaw desktop              # lanzar la aplicación complementaria
-    zeroclaw desktop --install    # abrir la página de descarga
+    zeroclaw desktop --install    # mostrar la página de versiones
 channel-needs-quickstart-reply = Este agente aún no está completamente configurado. El operador debe ejecutar Quickstart antes de que pueda responder.
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web está configurado pero la característica 'whatsapp-web' no está compilada.
 channel-whatsapp-web-feature-missing-build = Compila/ejecuta con: cargo build --features whatsapp-web
@@ -851,9 +851,8 @@ cli-status-service-stopped = 🔴 Servicio:       detenido
 cli-status-channels = Canales:
 cli-status-cli-always = {"  "}CLI:      ✅ siempre
 cli-status-peripherals = Periféricos:
-cli-desktop-download = Abriendo la página de descargas de la aplicación complementaria:
-cli-desktop-homebrew = O instálala con Homebrew (próximamente):
-cli-desktop-linux-pkg = {"  "}La página ofrece archivos .deb y .AppImage para tu arquitectura.
+cli-desktop-download = Abriendo la página de versiones de Local Agent (no publica la aplicación complementaria):
+cli-desktop-linux-pkg = {"  "}Las versiones solo publican archivos CLI (.tar.gz) por destino; no hay instalador ni paquete de escritorio.
 cli-desktop-launching = Iniciando la aplicación complementaria...
 cli-status-version = Versión:     {$v}
 cli-status-workspace = Espacio de trabajo:   {$v}
@@ -1041,7 +1040,7 @@ cli-warn-crypto-provider = Advertencia: No se pudo instalar el proveedor de cifr
 cli-error-label = {"   "}Error: {$err}
 cli-warn-cost-usage = {"  "}⚠ No se pudo cargar el uso de costos: {$err}
 cli-warn-cost-tracker = {"  "}⚠ No se pudo inicializar el rastreador de costos: {$err}
-cli-desktop-download-at = {"  "}Descárgala en: {$url}
+cli-desktop-download-at = {"  "}Las versiones de Local Agent no la publican. Compilaciones disponibles: {$url}
 cli-config-legend = Leyenda: 💉 anulado por entorno  🔒 secreto
 cli-config-secret-set = {$path} está establecido (secreto cifrado — valor no mostrado)
 cli-config-secret-unset = {$path} no está establecido (secreto cifrado)

@@ -48,7 +48,7 @@ cli-config-about = Local Agent設定を管理
 cli-update-about = 更新を確認・適用
 cli-self-test-about = 診断自己テストを実行
 cli-completions-about = シェル補完スクリプトを生成
-cli-desktop-about = コンパニオンデスクトップアプリを起動、またはダウンロードページを開く
+cli-desktop-about = コンパニオンデスクトップアプリがインストールされていれば起動
 cli-config-schema-about = 完全な設定JSONスキーマをstdoutにダンプ
 cli-config-list-about = すべての設定プロパティを現在の値とともにリスト表示
 cli-config-get-about = 設定プロパティ値を取得
@@ -362,15 +362,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    コンパニオンデスクトップアプリを起動します。
+    コンパニオンデスクトップアプリがインストールされていれば起動します。
 
     コンパニオンアプリは、CLI と同じゲートウェイに接続する軽量のメニューバー/システムトレイアプリケーションです。ダッシュボードへのクイックアクセス、ステータス監視、およびデバイスペアリングを提供します。
 
-    --install を使用すると、プラットフォーム用のダウンロードページが開きます。それ自体は何もインストールしません。
+    Local Agent のリリースにはコンパニオンアプリのパッケージは含まれません。--install を使用すると、利用可能なビルドのみを掲載したリリースページが開きます。それ自体は何もインストールしません。
 
     例:
     zeroclaw desktop              # コンパニオンアプリを起動
-    zeroclaw desktop --install    # ダウンロードページを開く
+    zeroclaw desktop --install    # リリースページを表示
 channel-needs-quickstart-reply = このエージェントはまだ完全にセットアップされていません。返信する前に、オペレーターがQuickstartを実行する必要があります。
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web は設定されていますが、'whatsapp-web' 機能がコンパイルされていません。
 channel-whatsapp-web-feature-missing-build = ビルド/実行: cargo build --features whatsapp-web
@@ -849,9 +849,8 @@ cli-status-service-stopped = 🔴 サービス:       停止
 cli-status-channels = チャンネル:
 cli-status-cli-always = {"  "}CLI:      ✅ 常時
 cli-status-peripherals = 周辺機器:
-cli-desktop-download = コンパニオンアプリのダウンロードページを開きます:
-cli-desktop-homebrew = または Homebrew でインストール(近日対応予定):
-cli-desktop-linux-pkg = {"  "}このページには、アーキテクチャ別の .deb と .AppImage があります。
+cli-desktop-download = Local Agent のリリースページを開きます(コンパニオンアプリは公開されていません):
+cli-desktop-linux-pkg = {"  "}リリースにはターゲット別の CLI アーカイブ(.tar.gz)のみが含まれ、デスクトップ用のインストーラーやパッケージはありません。
 cli-desktop-launching = コンパニオンアプリを起動中...
 cli-status-version = バージョン:     {$v}
 cli-status-workspace = ワークスペース:   {$v}
@@ -1039,7 +1038,7 @@ cli-warn-crypto-provider = 警告: デフォルトの暗号プロバイダーの
 cli-error-label = {"   "}エラー: {$err}
 cli-warn-cost-usage = {"  "}⚠ コスト使用状況を読み込めませんでした: {$err}
 cli-warn-cost-tracker = {"  "}⚠ コストトラッカーを初期化できませんでした: {$err}
-cli-desktop-download-at = {"  "}ダウンロード先: {$url}
+cli-desktop-download-at = {"  "}Local Agent のリリースでは提供されていません。利用可能なビルド: {$url}
 cli-config-legend = 凡例: 💉 env で上書き  🔒 シークレット
 cli-config-secret-set = {$path} は設定されています(暗号化されたシークレット — 値は表示されません)
 cli-config-secret-unset = {$path} は設定されていません(暗号化されたシークレット)

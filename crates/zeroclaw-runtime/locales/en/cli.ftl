@@ -49,7 +49,7 @@ cli-config-about = Manage Local Agent configuration
 cli-update-about = Check for and apply updates
 cli-self-test-about = Run diagnostic self-tests
 cli-completions-about = Generate shell completion scripts
-cli-desktop-about = Launch the companion desktop app, or open its download page
+cli-desktop-about = Launch the companion desktop app if it is installed
 
 cli-config-schema-about = Dump the full configuration JSON Schema to stdout
 cli-config-list-about = List all config properties with current values
@@ -404,16 +404,15 @@ cli-completions-long-about =
       zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 
 cli-desktop-long-about =
-    Launch the companion desktop app.
+    Launch the companion desktop app if it is installed.
 
     The companion app is a lightweight menu bar / system tray application that connects to the same gateway as the CLI. It provides quick access to the dashboard, status monitoring, and device pairing.
 
-    Use --install to open the download page for your platform. It does not install anything itself.
+    Local Agent releases do not publish a companion app package. Use --install to open the releases page, which lists only the builds that are available. It does not install anything itself.
 
     Examples:
       zeroclaw desktop              # launch the companion app
-      zeroclaw desktop --install    # open the download page
-
+      zeroclaw desktop --install    # show the releases page
 # Channel-side reply emitted when chat dispatch refuses because the
 # gateway has no model configured. Used by the gateway crate channel
 # webhook handlers (WhatsApp, Linq, Nextcloud Talk).
@@ -1000,9 +999,8 @@ cli-status-service-stopped = 🔴 Service:       stopped
 cli-status-channels = Channels:
 cli-status-cli-always = {"  "}CLI:      ✅ always
 cli-status-peripherals = Peripherals:
-cli-desktop-download = Opening the companion app download page:
-cli-desktop-homebrew = Or install via Homebrew (coming soon):
-cli-desktop-linux-pkg = {"  "}The page provides .deb and .AppImage downloads by architecture.
+cli-desktop-download = Opening the Local Agent releases page (it does not publish the companion app):
+cli-desktop-linux-pkg = {"  "}Releases publish only CLI archives (.tar.gz) per target; there is no desktop installer or package.
 cli-desktop-launching = Launching the companion app...
 
 # ── status fields ──
@@ -1209,7 +1207,7 @@ cli-warn-crypto-provider = Warning: Failed to install default crypto provider: {
 cli-error-label = {"   "}Error: {$err}
 cli-warn-cost-usage = {"  "}⚠ Could not load cost usage: {$err}
 cli-warn-cost-tracker = {"  "}⚠ Could not init cost tracker: {$err}
-cli-desktop-download-at = {"  "}Download it at: {$url}
+cli-desktop-download-at = {"  "}Local Agent releases do not publish it. Available builds: {$url}
 cli-config-legend = Legend: 💉 env-overridden  🔒 secret
 cli-config-secret-set = {$path} is set (encrypted secret — value not displayed)
 cli-config-secret-unset = {$path} is not set (encrypted secret)
