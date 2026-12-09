@@ -63,7 +63,10 @@ IDENTITY_MESSAGES = {
         "cli-update-about",
         "cli-update-long-about",
         "cli-desktop-long-about",
+        "cli-desktop-about",
         "cli-desktop-download",
+        "cli-desktop-linux-pkg",
+        "cli-desktop-download-at",
         "cli-desktop-launching",
         "cli-desktop-not-installed",
         "cli-standalone-daemon-owned",
@@ -73,6 +76,19 @@ IDENTITY_MESSAGES = {
     "crates/zeroclaw-runtime/locales/{locale}/tools.ftl": ("tool-proxy-config",),
 }
 IDENTITY_MESSAGE_BANNED = re.compile(r"ZeroClaw|zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b")
+# Local Agent releases publish only local-agent-minimal-*.tar.gz archives, so the desktop
+# messages must not promise a companion-app installer or package they do not have.
+DESKTOP_MESSAGE_KEYS = frozenset(
+    {
+        "cli-desktop-about",
+        "cli-desktop-long-about",
+        "cli-desktop-download",
+        "cli-desktop-linux-pkg",
+        "cli-desktop-not-installed",
+        "cli-desktop-download-at",
+    }
+)
+UNPUBLISHED_ARTIFACT_BANNED = re.compile(r"\.deb\b|\.AppImage\b|\.dmg\b|Homebrew|brew install|download page", re.IGNORECASE)
 # Source files whose string literals reach users or third-party servers in the minimal
 # build. Provenance (NOTICE, UPSTREAM.md, README attribution, LICENSE) and internal
 # identifiers (binary/crate names, ZEROCLAW_* variables) are deliberately not scanned.
@@ -88,6 +104,14 @@ IDENTITY_SOURCES = {
         r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
         r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
         r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b"
+        r"|provides \.deb|brew install --cask|companion app download page|Download it at"
+    ),
+    # Rust fallback literals for `zeroclaw update`; the upstream releases API constant used to
+    # look up versions is a separate, deliberate dependency and is not matched here.
+    "src/commands/update.rs": re.compile(
+        r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL"
+        r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
+        r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b|\"[^\"]*\bZeroClaw\b|\.deb\b|AppImage"
     ),
 }
 
@@ -130,6 +154,8 @@ def identity_findings(root: Path) -> list[str]:
                         findings.append(f"{name}: guarded message {key} is missing")
                 elif IDENTITY_MESSAGE_BANNED.search(messages[key]):
                     findings.append(f"{name}: {key} names the upstream product")
+                elif key in DESKTOP_MESSAGE_KEYS and UNPUBLISHED_ARTIFACT_BANNED.search(messages[key]):
+                    findings.append(f"{name}: {key} advertises an artifact Local Agent releases do not publish")
     for name, banned in IDENTITY_SOURCES.items():
         path = root / name
         if not path.is_file():

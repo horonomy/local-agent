@@ -247,6 +247,51 @@ class Identity(Fixture):
         self.assertTrue(any("cli-update-long-about" in f for f in findings))
         self.assertTrue(any("cli-desktop-download" in f for f in findings))
 
+    def test_unpublished_desktop_artifacts_in_the_desktop_messages_are_caught(self) -> None:
+        self.make_repo()
+        for locale, text in (
+            ("en", "cli-desktop-linux-pkg = The page provides .deb and .AppImage downloads.\n"),
+            ("es", "cli-desktop-download-at = Descárgala en: {$url} o con Homebrew\n"),
+            ("en", "cli-desktop-download = Opening the companion app download page:\n"),
+        ):
+            write(self.root, f"crates/zeroclaw-runtime/locales/{locale}/cli.ftl", text)
+            key = text.split(" =")[0]
+            findings = gate.identity_findings(self.root)
+            self.assertTrue(
+                any(key in f and "do not publish" in f for f in findings), (key, findings)
+            )
+
+    def test_the_stated_desktop_wording_is_allowed(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/locales/en/cli.ftl",
+            "cli-desktop-linux-pkg = Releases publish only CLI archives (.tar.gz) per target.\n",
+        )
+        self.assertFalse(any("cli-desktop-linux-pkg" in f for f in gate.identity_findings(self.root)))
+
+    def test_upstream_text_in_the_update_fallback_literals_is_caught(self) -> None:
+        self.make_repo()
+        for line in (
+            'format!("Get ZeroClaw at https://zeroclaw.ai/download")\n',
+            'const NOTE: &str = "Run: curl -fsSL https://example.invalid/install.sh | sh";\n',
+            'println!("Pick the .deb from the releases page");\n',
+        ):
+            write(self.root, "src/commands/update.rs", line)
+            self.assertTrue(
+                any("src/commands/update.rs:1" in f for f in gate.identity_findings(self.root)), line
+            )
+
+    def test_the_update_release_lookup_and_local_installer_note_are_allowed(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "src/commands/update.rs",
+            'const URL: &str = "https://api.github.com/repos/zeroclaw-labs/zeroclaw/releases";\n'
+            'const NOTE: &str = "Build from source with `./install.sh --source`.";\n',
+        )
+        self.assertEqual(gate.identity_findings(self.root), [])
+
     def test_upstream_text_in_the_no_dashboard_message_is_caught(self) -> None:
         self.make_repo()
         write(
