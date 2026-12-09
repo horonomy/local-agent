@@ -178,6 +178,11 @@ pub(crate) fn classify_launchd_print(
     }
 }
 
+/// argv[0] of the loaded job.
+pub(crate) fn launchd_loaded_executable(output: &str) -> Option<String> {
+    launchd_arguments(output)?.into_iter().next()
+}
+
 fn launchd_arguments(output: &str) -> Option<Vec<String>> {
     let mut lines = output.lines();
     for line in lines.by_ref() {
@@ -355,7 +360,7 @@ pub(crate) fn classify_plist_text(text: &str, identity: &ServiceIdentity) -> Own
 }
 
 /// The one value of a plist that varies between installs of the same identity: the executable.
-fn plist_executable(text: &str) -> Option<String> {
+pub(crate) fn plist_executable(text: &str) -> Option<String> {
     const OPEN: &str = "<key>ProgramArguments</key>\n  <array>\n    <string>";
     let (_, rest) = text.split_once(OPEN)?;
     let (raw, _) = rest.split_once("</string>")?;

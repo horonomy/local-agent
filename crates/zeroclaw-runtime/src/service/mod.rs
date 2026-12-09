@@ -1894,13 +1894,50 @@ fn launchd_target(host: &ServiceHost, id: &ServiceIdentity) -> Result<String> {
 }
 
 fn probe_launchd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    probe_launchd_loaded_with_executable(host, id).0
+}
+
+/// One `launchctl print`: the ownership verdict and argv[0] of the loaded job.
+fn probe_launchd_loaded_with_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+) -> (Ownership, Option<String>) {
     let target = match launchd_target(host, id) {
         Ok(target) => target,
-        Err(error) => return Ownership::Unverifiable(error.to_string()),
+        Err(error) => return (Ownership::Unverifiable(error.to_string()), None),
     };
     match host.run_probe("launchctl", ["print", target.as_str()]) {
-        Ok(out) => classify_launchd_print(out.success, &out.text(), id),
-        Err(error) => Ownership::Unverifiable(format!("launchctl could not run: {error}")),
+        Ok(out) => {
+            let text = out.text();
+            (
+                classify_launchd_print(out.success, &text, id),
+                identity::launchd_loaded_executable(&text),
+            )
+        }
+        Err(error) => (
+            Ownership::Unverifiable(format!("launchctl could not run: {error}")),
+            None,
+        ),
+    }
+}
+
+/// Both launchd probes said ours; the loaded job must also run the very executable the plist on
+/// disk names, so a same-label job started from a different binary is not mistaken for it.
+fn launchd_loaded_matches_disk_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    loaded: Option<String>,
+) -> Ownership {
+    let on_disk = host
+        .macos_service_file(&id.launchd_label())
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| identity::plist_executable(&text));
+    match (loaded, on_disk) {
+        (Some(a), Some(b)) if a == b => Ownership::Ours,
+        _ => Ownership::Unverifiable(
+            "the loaded job and the plist on disk do not name the same executable".into(),
+        ),
     }
 }
 
@@ -1936,17 +1973,51 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
     }
 }
 
+/// A drop-in directory for this unit in any user unit search directory, under the exact name or a
+/// dash-truncated prefix (`local-.service.d`, `local-agent-.service.d`), which systemd also applies.
+fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> {
+    let mut search: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = unit_file.parent() {
+        search.push(dir.to_path_buf());
+        // <home>/.config/systemd/user -> <home>
+        if let Some(home) = dir.ancestors().nth(3) {
+            search.push(home.join(".local/share/systemd/user"));
+        }
+    }
+    for fixed in [
+        "/etc/systemd/user",
+        "/run/systemd/user",
+        "/usr/local/lib/systemd/user",
+        "/usr/lib/systemd/user",
+        "/lib/systemd/user",
+    ] {
+        search.push(PathBuf::from(fixed));
+    }
+    let stem = unit.strip_suffix(".service").unwrap_or(unit);
+    let mut names = vec![format!("{unit}.d"), "service.d".to_string()];
+    let mut prefix = String::new();
+    for part in stem.split_inclusive('-') {
+        prefix.push_str(part);
+        if prefix.ends_with('-') {
+            names.push(format!("{prefix}.service.d"));
+        }
+    }
+    search
+        .iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| candidate.exists())
+}
+
 fn probe_unit_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
     let file = match host.linux_service_file(&id.systemd_unit()) {
         Ok(file) => file,
         Err(error) => return Ownership::Unverifiable(error.to_string()),
     };
-    let mut drop_ins = file.clone().into_os_string();
-    drop_ins.push(".d");
-    if Path::new(&drop_ins).exists() {
-        return Ownership::Unverifiable(
-            "the unit has a drop-in directory that can change what it runs".into(),
-        );
+    if let Some(dir) = systemd_drop_in_dir_present(&file, &id.systemd_unit()) {
+        return Ownership::Unverifiable(format!(
+            "{} can change what the unit runs; remove it or use a different config directory",
+            dir.display()
+        ));
     }
     probe_file(&file, |text| classify_unit_file_text(text, id))
 }
@@ -1967,10 +2038,16 @@ fn probe_ownership(
     init_system: InitSystem,
 ) -> Result<Ownership> {
     Ok(match host.os {
-        HostOs::Macos => combine_ownership(
-            probe_launchd_loaded(host, id),
-            probe_plist_on_disk(host, id),
-        ),
+        HostOs::Macos => {
+            let (loaded, executable) = probe_launchd_loaded_with_executable(host, id);
+            let combined = combine_ownership(loaded, probe_plist_on_disk(host, id));
+            // A job that is not loaded has no executable to compare; disk-only Ours stands.
+            if combined == Ownership::Ours && executable.is_some() {
+                launchd_loaded_matches_disk_executable(host, id, executable)
+            } else {
+                combined
+            }
+        }
         HostOs::Linux => match init_system.resolve()? {
             InitSystem::Systemd => {
                 combine_ownership(probe_systemd_loaded(host, id), probe_unit_on_disk(host, id))
@@ -2051,25 +2128,33 @@ pub fn is_running(config: &Config) -> bool {
 }
 
 fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
-    let Ok(id) = service_identity(config) else {
-        return false;
-    };
+    running_state_with(host, config) == Some(true)
+}
+
+/// `None` when the service manager could not be asked or answered with something unrecognised, so a
+/// caller that deletes state can tell "not running" from "unknown".
+fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
+    let id = service_identity(config).ok()?;
     match host.os {
         HostOs::Macos => host
             .run_capture("launchctl", ["list"])
-            .map(|out| launchctl_list_running(&out, &id.launchd_label()))
-            .unwrap_or(false),
+            .ok()
+            .map(|out| launchctl_list_running(&out, &id.launchd_label())),
         HostOs::Linux => host
             .run_capture("systemctl", linux_systemd_action_args(&id, "is-active"))
-            .map(|out| out.trim() == "active")
-            .unwrap_or(false),
+            .ok()
+            .and_then(|out| match out.trim() {
+                "active" | "activating" | "reloading" => Some(true),
+                "inactive" | "failed" | "deactivating" | "unknown" => Some(false),
+                _ => None,
+            }),
         HostOs::Windows => host
             .run_capture(
                 "schtasks",
                 ["/Query", "/TN", id.windows_task().as_str(), "/FO", "LIST"],
             )
-            .map(|out| out.contains("Running"))
-            .unwrap_or(false),
+            .ok()
+            .map(|out| out.contains("Running")),
     }
 }
 
@@ -2635,9 +2720,9 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     }
     stop_verified(host, &id)?;
     // A stop that failed is not a reason to delete the definition under a job that still runs.
-    if is_running_with(host, config) {
+    if running_state_with(host, config) != Some(false) {
         bail!(
-            "The Local Agent service for {} is still running after the stop request; its definition was left in place. Stop it, then run uninstall again.",
+            "The Local Agent service for {} is still running, or its state could not be read, after the stop request; its definition was left in place. Stop it, then run uninstall again.",
             id.canonical_dir()
         );
     }

@@ -334,6 +334,27 @@ fn macos_start_kickstarts_a_job_of_ours_that_is_already_loaded() {
 }
 
 #[test]
+fn macos_start_refuses_a_loaded_job_running_another_executable_than_the_plist() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    let other_exe = stdout(
+        &f.launchd_loaded_ours()
+            .text()
+            .replace("/opt/zc/bin/zeroclaw", "/tmp/other/zeroclaw"),
+    );
+    f.script(&f.launchd_print(), vec![other_exe]);
+
+    assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.starts_with("launchctl kickstart"))
+    );
+}
+
+#[test]
 fn macos_start_bootstraps_an_unloaded_job_into_the_user_domain_and_reverifies() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
@@ -794,6 +815,10 @@ fn linux_is_running_asks_only_about_our_unit() {
 #[test]
 fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
     let f = installed_linux();
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("inactive\n")],
+    );
     uninstall_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert!(!f.unit().exists());
@@ -806,6 +831,25 @@ fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
             "systemctl --user daemon-reload".to_string(),
         ]
     );
+}
+
+#[test]
+fn linux_systemd_uninstall_keeps_the_unit_when_the_state_cannot_be_read() {
+    let f = installed_linux();
+    // No scripted `is-active` answer: the manager said nothing recognisable after the stop.
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(f.unit().exists());
+}
+
+#[test]
+fn linux_systemd_prefix_drop_in_in_another_search_dir_is_not_ours() {
+    let f = installed_linux();
+    let local_share = f
+        .home
+        .join(".local/share/systemd/user/local-agent-.service.d");
+    fs::create_dir_all(&local_share).unwrap();
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(f.unit().exists());
 }
 
 #[test]
