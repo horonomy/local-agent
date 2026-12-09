@@ -159,7 +159,7 @@ pub(crate) fn classify_launchd_print(
     let Some(args) = launchd_arguments(output) else {
         return Ownership::Unverifiable("launchctl print output has no arguments block".into());
     };
-    if runs_ours(&args, identity.canonical_dir(), "service", LAUNCHD_RUNNER) {
+    if runs_exactly(&args, identity.canonical_dir(), "service", LAUNCHD_RUNNER) {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(
@@ -187,17 +187,26 @@ fn launchd_arguments(output: &str) -> Option<Vec<String>> {
     None
 }
 
-/// `argv` carries `--config-dir <dir>` followed by `<command> <runner>`.
-fn runs_ours(argv: &[String], dir: &str, command: &str, runner: &str) -> bool {
-    argv.windows(4)
-        .any(|w| w[0] == "--config-dir" && w[1] == dir && w[2] == command && w[3] == runner)
+/// `argv` is exactly `<absolute executable> --config-dir <dir> <command> <runner>`: nothing before,
+/// after or between, so a foreign program that merely carries the four tail words is not ours.
+fn runs_exactly(argv: &[String], dir: &str, command: &str, runner: &str) -> bool {
+    matches!(
+        argv,
+        [exe, flag, d, cmd, run]
+            if exe.starts_with('/') && flag == "--config-dir" && d == dir && cmd == command && run == runner
+    )
 }
 
 /// `systemctl --user show <unit> -p LoadState -p FragmentPath -p DropInPaths -p ExecStart`.
+///
+/// Loaded and ours only when systemd loaded exactly `unit_file` (the definition verified on disk),
+/// reports an empty `DropInPaths`, and its single command is `<exe> --config-dir <dir> daemon`
+/// with an executable that matches `path=`.
 pub(crate) fn classify_systemd_show(
     success: bool,
     output: &str,
     identity: &ServiceIdentity,
+    unit_file: &Path,
 ) -> Ownership {
     if !success {
         return Ownership::Unverifiable(format!("systemctl show failed: {}", first_line(output)));
@@ -213,13 +222,39 @@ pub(crate) fn classify_systemd_show(
             ));
         }
     }
-    if property(output, "DropInPaths").is_some_and(|paths| !paths.is_empty()) {
-        return Ownership::Unverifiable(
-            "the unit has drop-in overrides that can change what it runs".into(),
-        );
+    match property(output, "FragmentPath") {
+        Some(fragment) if Path::new(fragment) == unit_file => {}
+        Some(fragment) => {
+            return Ownership::Foreign(format!(
+                "systemd loaded {} from {fragment}, not from {}",
+                identity.systemd_unit(),
+                unit_file.display()
+            ));
+        }
+        None => return Ownership::Unverifiable("systemctl show has no FragmentPath".into()),
+    }
+    match property(output, "DropInPaths") {
+        Some("") => {}
+        Some(_) => {
+            return Ownership::Unverifiable(
+                "the unit has drop-in overrides that can change what it runs".into(),
+            );
+        }
+        None => return Ownership::Unverifiable("systemctl show has no DropInPaths".into()),
     }
     let Some(exec) = property(output, "ExecStart") else {
         return Ownership::Unverifiable("systemctl show has no ExecStart".into());
+    };
+    // One command only: a second `argv[]=` is a second ExecStart entry.
+    if exec.matches("argv[]=").count() != 1 {
+        return Ownership::Foreign("the unit does not run exactly one command".into());
+    }
+    let Some(exe) = exec
+        .split_once("path=")
+        .and_then(|(_, rest)| rest.split_once(" ; "))
+        .map(|(exe, _)| exe)
+    else {
+        return Ownership::Unverifiable("ExecStart has no readable path".into());
     };
     let Some(argv) = exec
         .split_once("argv[]=")
@@ -228,9 +263,9 @@ pub(crate) fn classify_systemd_show(
     else {
         return Ownership::Unverifiable("ExecStart has no readable argv".into());
     };
-    // argv is space-joined, so compare the tail as one string to keep spaces in the directory.
-    let tail = format!(" --config-dir {} daemon", identity.canonical_dir());
-    if argv.ends_with(&tail) {
+    // argv is space-joined, so compare it as one string to keep spaces in the directory.
+    let expected = format!("{exe} --config-dir {} daemon", identity.canonical_dir());
+    if argv == expected {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(
@@ -501,6 +536,46 @@ mod tests {
     }
 
     #[test]
+    fn launchd_print_with_extra_or_reordered_arguments_is_not_ours() {
+        for args in [
+            vec![
+                "/bin/evil",
+                "-c",
+                "run",
+                "/bin/zeroclaw",
+                "--config-dir",
+                "/Users/a b/.local-agent",
+                "service",
+                "run-launchd-daemon",
+            ],
+            vec![
+                "/bin/zeroclaw",
+                "--config-dir",
+                "/Users/a b/.local-agent",
+                "service",
+                "run-launchd-daemon",
+                "--extra",
+            ],
+            vec![
+                "bin/zeroclaw",
+                "--config-dir",
+                "/Users/a b/.local-agent",
+                "service",
+                "run-launchd-daemon",
+            ],
+        ] {
+            let out = launchd_print(&args);
+            assert!(
+                matches!(
+                    classify_launchd_print(true, &out, &identity()),
+                    Ownership::Foreign(_)
+                ),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn launchd_print_of_another_config_dir_is_foreign() {
         let out = launchd_print(&[
             "/bin/zeroclaw",
@@ -548,49 +623,97 @@ mod tests {
         ));
     }
 
+    const UNIT_FILE: &str = "/h/.config/systemd/user/u.service";
+
     fn systemd_show(load: &str, drop_ins: &str, argv: &str) -> String {
         format!(
-            "LoadState={load}\nFragmentPath=/h/.config/systemd/user/u.service\nDropInPaths={drop_ins}\nExecStart={{ path=/bin/zeroclaw ; argv[]={argv} ; ignore_errors=no ; start_time=[n/a] }}\n"
+            "LoadState={load}\nFragmentPath={UNIT_FILE}\nDropInPaths={drop_ins}\nExecStart={{ path=/bin/zeroclaw ; argv[]={argv} ; ignore_errors=no ; start_time=[n/a] }}\n"
         )
     }
 
     #[test]
     fn systemd_show_classification() {
         let id = identity();
-        let ours = systemd_show(
-            "loaded",
-            "",
-            "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon",
+        let unit = Path::new(UNIT_FILE);
+        let ours_argv = "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon";
+        let ours = systemd_show("loaded", "", ours_argv);
+        assert_eq!(
+            classify_systemd_show(true, &ours, &id, unit),
+            Ownership::Ours
         );
-        assert_eq!(classify_systemd_show(true, &ours, &id), Ownership::Ours);
 
         let foreign = systemd_show("loaded", "", "/bin/zeroclaw daemon");
         assert!(matches!(
-            classify_systemd_show(true, &foreign, &id),
+            classify_systemd_show(true, &foreign, &id, unit),
             Ownership::Foreign(_)
         ));
 
         let drop_in = systemd_show(
             "loaded",
             "/h/.config/systemd/user/u.service.d/o.conf",
-            "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon",
+            ours_argv,
         );
         assert!(matches!(
-            classify_systemd_show(true, &drop_in, &id),
+            classify_systemd_show(true, &drop_in, &id, unit),
             Ownership::Unverifiable(_)
         ));
 
         assert_eq!(
-            classify_systemd_show(true, "LoadState=not-found\n", &id),
+            classify_systemd_show(true, "LoadState=not-found\n", &id, unit),
             Ownership::Absent
         );
         assert!(matches!(
-            classify_systemd_show(false, "Failed to connect to bus\n", &id),
+            classify_systemd_show(false, "Failed to connect to bus\n", &id, unit),
             Ownership::Unverifiable(_)
         ));
         assert!(matches!(
-            classify_systemd_show(true, "LoadState=masked\n", &id),
+            classify_systemd_show(true, "LoadState=masked\n", &id, unit),
             Ownership::Unverifiable(_)
+        ));
+    }
+
+    #[test]
+    fn systemd_show_must_come_from_the_verified_file_with_exactly_one_command() {
+        let id = identity();
+        let unit = Path::new(UNIT_FILE);
+        let argv = "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon";
+        // Loaded from another file than the one verified on disk.
+        let other_file =
+            systemd_show("loaded", "", argv).replace(UNIT_FILE, "/etc/systemd/user/u.service");
+        assert!(matches!(
+            classify_systemd_show(true, &other_file, &id, unit),
+            Ownership::Foreign(_)
+        ));
+        // A property that is missing is never read as empty.
+        let no_drop_ins = systemd_show("loaded", "", argv).replace("DropInPaths=\n", "");
+        assert!(matches!(
+            classify_systemd_show(true, &no_drop_ins, &id, unit),
+            Ownership::Unverifiable(_)
+        ));
+        let no_fragment =
+            systemd_show("loaded", "", argv).replace(&format!("FragmentPath={UNIT_FILE}\n"), "");
+        assert!(matches!(
+            classify_systemd_show(true, &no_fragment, &id, unit),
+            Ownership::Unverifiable(_)
+        ));
+        // A second command in the same ExecStart property.
+        let two = systemd_show("loaded", "", argv).replace(
+            "ignore_errors=no ; start_time=[n/a] }",
+            "ignore_errors=no ; start_time=[n/a] }{ path=/bin/evil ; argv[]=/bin/evil ; ignore_errors=no }",
+        );
+        assert!(matches!(
+            classify_systemd_show(true, &two, &id, unit),
+            Ownership::Foreign(_)
+        ));
+        // A different executable that merely ends with our arguments.
+        let swapped = systemd_show(
+            "loaded",
+            "",
+            &format!("/bin/evil --config-dir /Users/a b/.local-agent daemon"),
+        );
+        assert!(matches!(
+            classify_systemd_show(true, &swapped, &id, unit),
+            Ownership::Foreign(_)
         ));
     }
 

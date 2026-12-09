@@ -816,6 +816,12 @@ fn drain_bounded_service_log<R: Read>(mut input: R, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The CLI entry for `service run-openrc-log-writer`: OpenRC is refused (see `OPENRC_REFUSAL`), so
+/// this never opens the system-wide log files under `/var/log/zeroclaw`.
+pub fn refuse_openrc_log_writer() -> Result<()> {
+    bail!(OPENRC_REFUSAL)
+}
+
 pub fn run_openrc_log_writer(stderr: bool) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
@@ -1874,6 +1880,10 @@ fn probe_plist_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
 
 fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
     let unit = id.systemd_unit();
+    let file = match host.linux_service_file(&unit) {
+        Ok(file) => file,
+        Err(error) => return Ownership::Unverifiable(error.to_string()),
+    };
     let args = [
         "--user",
         "show",
@@ -1888,7 +1898,7 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
         "ExecStart",
     ];
     match host.run_probe("systemctl", args) {
-        Ok(out) => classify_systemd_show(out.success, &out.text(), id),
+        Ok(out) => classify_systemd_show(out.success, &out.text(), id, &file),
         Err(error) => Ownership::Unverifiable(format!("systemctl could not run: {error}")),
     }
 }
@@ -2008,6 +2018,10 @@ pub fn install(config: &Config, init_system: InitSystem) -> Result<()> {
 }
 
 fn install_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    // OpenRC has no verification path, so it is refused before anything on disk is created.
+    if host.os == HostOs::Linux && !matches!(init_system.resolve()?, InitSystem::Systemd) {
+        bail!(OPENRC_REFUSAL);
+    }
     let dir = service_config_dir(config);
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create the config directory {}", dir.display()))?;
@@ -2060,10 +2074,9 @@ fn start_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
                             plist.as_os_str(),
                         ],
                     )?;
-                    if let Err(error) = require_loaded_ours(probe_launchd_loaded(host, id), id) {
-                        let _ = host.run_checked("launchctl", ["bootout", target.as_str()]);
-                        return Err(error);
-                    }
+                    // A job that does not match after loading is left as launchd holds it: this
+                    // build only unloads a job it has verified, and a mismatch is not a verification.
+                    require_loaded_ours(probe_launchd_loaded(host, id), id)?;
                 }
                 other => bail!(
                     "The job {} is loaded but is not the verified definition for {} ({other:?}); not starting it.",
