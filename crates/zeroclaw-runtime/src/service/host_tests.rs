@@ -364,7 +364,7 @@ fn macos_start_bootstraps_an_unloaded_job_into_the_user_domain_and_reverifies() 
 }
 
 #[test]
-fn macos_start_boots_out_and_does_not_start_when_launchd_holds_a_different_definition() {
+fn macos_start_leaves_the_job_alone_and_does_not_start_when_launchd_holds_a_different_definition() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
@@ -381,12 +381,11 @@ fn macos_start_boots_out_and_does_not_start_when_launchd_holds_a_different_defin
 
     assert!(start_with(&f.host, &f.config, InitSystem::Auto).is_err());
 
+    // The mismatch is not a verification, so nothing is unloaded and nothing is started: the job is
+    // left exactly as launchd holds it for the owner to inspect.
     let calls = f.calls();
     assert!(!calls.iter().any(|c| c.starts_with("launchctl kickstart")));
-    assert_eq!(
-        calls.last().unwrap(),
-        &format!("launchctl bootout {}", f.launchd_target())
-    );
+    assert!(!calls.iter().any(|c| c.starts_with("launchctl bootout")));
 }
 
 #[test]
