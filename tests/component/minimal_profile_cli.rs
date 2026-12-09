@@ -475,3 +475,78 @@ fn status_exit_code_never_probes_a_gateway() {
         "minimal status must not connect to the gateway port"
     );
 }
+
+#[test]
+fn doctor_ignores_a_malformed_daemon_only_section() {
+    let output = run_with_config("[relay]\nenabled = \"not-a-bool\"\n", &["doctor"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !text.contains("relay"),
+        "minimal doctor must not report the daemon-only relay section; got: {text}"
+    );
+    assert!(
+        text.contains("[workspace]"),
+        "minimal doctor must still run its other checks; got: {text}"
+    );
+}
+
+#[test]
+fn generated_markdown_help_omits_commands_the_profile_refuses() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["markdown-help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "markdown-help must work");
+    assert!(
+        text.contains("`zeroclaw status`"),
+        "available commands stay documented; got: {text}"
+    );
+    for refused in [
+        "service",
+        "daemon",
+        "gateway",
+        "desktop",
+        "acp",
+        "relay",
+        "update",
+        "locales",
+        "channel start",
+        "channel bind-telegram",
+    ] {
+        assert!(
+            !text.contains(&format!("`zeroclaw {refused}")),
+            "markdown-help must not document refused `{refused}`"
+        );
+    }
+}
+
+#[test]
+fn shell_completions_omit_commands_the_profile_refuses() {
+    let config_dir = tempfile::tempdir().unwrap();
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let output = run_zeroclaw(config_dir.path(), &["completions", shell]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "completions {shell} must work");
+        assert!(
+            text.contains("status"),
+            "{shell}: available commands stay completable"
+        );
+        for refused in [
+            "bind-telegram",
+            "zeroclaw__service",
+            "zeroclaw__daemon",
+            "zeroclaw__relay",
+            "'service'",
+            "\"service\"",
+            "'daemon'",
+            "\"daemon\"",
+            "'relay'",
+            "\"relay\"",
+        ] {
+            assert!(
+                !text.contains(refused),
+                "{shell}: completions must not offer refused `{refused}`"
+            );
+        }
+    }
+}
