@@ -31,6 +31,7 @@
   - [Tool receipts](./security/tool-receipts.md)
 - [Architecture](./local-agent/architecture.md)
   - [Local Agent ADR-0001: Upstream foundation (proposal)](./architecture/decisions/ADR-0001-upstream-foundation.md)
+  - [Local Agent ADR-0002: Service identity and ownership](./architecture/decisions/ADR-0002-service-identity-and-ownership.md)
   - [Request lifecycle](./architecture/request-lifecycle.md)
   - [Tool execution lifecycle](./architecture/tool-execution-lifecycle.md)
   - [Provider routing lifecycle](./architecture/provider-routing-lifecycle.md)
