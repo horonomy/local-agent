@@ -133,7 +133,14 @@ impl DoctorScope {
         // The A2A agent card is served by the gateway, so its skill advertising is a gateway concern.
         let mut segments = path.split('.');
         let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
-        (!self.channels && under("channels")) || (!self.gateway && (under("gateway") || under_a2a))
+        // The relay, WSS, enrollment and tunnel sections and the A2A server only serve a
+        // running daemon; a build without one has nothing of theirs to repair.
+        let daemon_only = ["relay", "wss", "enroll", "tunnel", "a2a.server"]
+            .iter()
+            .any(|root| under(root));
+        (!self.channels && under("channels"))
+            || (!self.gateway && (under("gateway") || under_a2a))
+            || (!self.daemon && daemon_only)
     }
 }
 
@@ -2777,6 +2784,22 @@ mod tests {
             !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
         );
         assert!(!minimal.lacks_surface_of("channels_extra"));
+        for daemon_only in [
+            "relay",
+            "relay.control_url",
+            "wss",
+            "enroll",
+            "tunnel",
+            "a2a.server",
+        ] {
+            assert!(minimal.lacks_surface_of(daemon_only), "{daemon_only}");
+            assert!(
+                !DoctorScope::FULL.lacks_surface_of(daemon_only),
+                "{daemon_only}"
+            );
+        }
+        assert!(!minimal.lacks_surface_of("relay_extra"));
+        assert!(!minimal.lacks_surface_of("a2a.client"));
         assert!(!DoctorScope::FULL.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(!minimal.lacks_surface_of("memory"));
         assert!(!DoctorScope::FULL.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
