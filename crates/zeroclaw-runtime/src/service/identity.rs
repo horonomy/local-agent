@@ -24,9 +24,7 @@ pub(crate) const WINDOWS_RUNNER: &str = "run-windows-daemon";
 
 /// Names that earlier builds and other ZeroClaw-derived products use. They may be read to print a
 /// notice but are never stopped, unloaded, overwritten or deleted.
-#[cfg(test)]
 pub(crate) const LEGACY_LAUNCHD_LABEL: &str = "com.zeroclaw.daemon";
-#[cfg(test)]
 pub(crate) const LEGACY_SYSTEMD_UNIT: &str = "zeroclaw.service";
 #[cfg(test)]
 pub(crate) const LEGACY_WINDOWS_TASK: &str = "ZeroClaw Daemon";
@@ -299,7 +297,8 @@ pub(crate) fn classify_schtasks_xml(
         "--config-dir \"{}\" service {WINDOWS_RUNNER}",
         identity.canonical_dir()
     );
-    if arguments.contains(&expected) {
+    // One action only, and its arguments are exactly ours (not merely contain ours).
+    if output.matches("<Exec>").count() == 1 && arguments == expected {
         Ownership::Ours
     } else {
         Ownership::Foreign(format!(

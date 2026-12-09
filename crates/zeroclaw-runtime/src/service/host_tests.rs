@@ -960,7 +960,7 @@ fn windows_is_running_queries_schtasks_list() {
 }
 
 #[test]
-fn windows_uninstall_verifies_ends_then_deletes_task_and_removes_wrappers() {
+fn windows_uninstall_verifies_ends_then_deletes_task_and_leaves_the_shared_wrappers() {
     let f = fixture(HostOs::Windows);
     f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
     let dir = f.config_dir();
@@ -970,8 +970,9 @@ fn windows_uninstall_verifies_ends_then_deletes_task_and_removes_wrappers() {
 
     uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
-    assert!(!dir.join("zeroclaw-daemon.cmd").exists());
-    assert!(!dir.join("logs").join("zeroclaw-daemon.cmd").exists());
+    // The wrappers belong to the shared upstream task; another installation may still run them.
+    assert!(dir.join("zeroclaw-daemon.cmd").exists());
+    assert!(dir.join("logs").join("zeroclaw-daemon.cmd").exists());
     let task = f.id.windows_task();
     assert_eq!(
         f.calls(),
@@ -981,4 +982,81 @@ fn windows_uninstall_verifies_ends_then_deletes_task_and_removes_wrappers() {
             format!("schtasks /Delete /TN '{task}' /F"),
         ]
     );
+}
+
+// ---------------------------------------------------------------- legacy definitions
+
+#[test]
+fn macos_stop_and_uninstall_fail_with_a_notice_when_only_the_shared_legacy_plist_exists() {
+    let f = fixture(HostOs::Macos);
+    let legacy = f
+        .home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{LEGACY_LAUNCHD_LABEL}.plist"));
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "<plist/>").unwrap();
+    f.script(
+        &f.launchd_print(),
+        vec![f.launchd_absent(), f.launchd_absent()],
+    );
+
+    let stop = stop_with(&f.host, &f.config, InitSystem::Auto).unwrap_err();
+    assert!(stop.to_string().contains("earlier build"), "{stop}");
+    let uninstall = uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap_err();
+    assert!(
+        uninstall.to_string().contains("earlier build"),
+        "{uninstall}"
+    );
+
+    // Only the read-only probe ran; the shared definition is untouched.
+    assert!(f.calls().iter().all(|c| c == &f.launchd_print()));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), "<plist/>");
+}
+
+#[test]
+fn linux_uninstall_fails_with_a_notice_when_only_the_shared_legacy_unit_exists() {
+    let f = fixture(HostOs::Linux);
+    let legacy = f
+        .home
+        .join(".config")
+        .join("systemd")
+        .join("user")
+        .join(LEGACY_SYSTEMD_UNIT);
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "[Unit]\n").unwrap();
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
+
+    let error = uninstall_with(&f.host, &f.config, InitSystem::Systemd).unwrap_err();
+    assert!(error.to_string().contains("earlier build"), "{error}");
+    assert_eq!(f.calls(), vec![f.systemd_show()]);
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), "[Unit]\n");
+}
+
+#[test]
+fn a_symbolic_link_at_the_definition_path_is_never_followed_or_trusted() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    let target = f.home.join("elsewhere.plist");
+    fs::write(&target, "kept").unwrap();
+    fs::create_dir_all(f.plist().parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, f.plist()).unwrap();
+
+    #[cfg(unix)]
+    {
+        assert!(install_with(&f.host, &f.config, InitSystem::Auto).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    }
+}
+
+#[test]
+fn macos_running_check_needs_a_pid_not_just_a_loaded_label() {
+    let label = "com.horonomy.local-agent.0123456789abcdef";
+    assert!(launchctl_list_running(
+        &format!("4242\t0\t{label}\n"),
+        label
+    ));
+    assert!(!launchctl_list_running(&format!("-\t0\t{label}\n"), label));
+    assert!(!launchctl_list_running("4242\t0\tcom.other\n", label));
 }

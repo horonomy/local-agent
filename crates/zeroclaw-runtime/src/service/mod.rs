@@ -1816,9 +1816,35 @@ fn linux_journalctl_args(id: &ServiceIdentity, lines: usize, follow: bool) -> Ve
     args
 }
 
+/// Writes a definition next to its final path and renames it into place, so an existing symbolic
+/// link at that path is replaced rather than written through, and a reader never sees a partial file.
+fn write_definition(path: &Path, text: &str) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("The service definition path has no file name")?;
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .with_context(|| format!("Failed to create {}", temp.display()))?;
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("Failed to write {}", temp.display()))?;
+    drop(file);
+    fs::rename(&temp, path).with_context(|| {
+        let _ = fs::remove_file(&temp);
+        format!("Failed to move the definition into {}", path.display())
+    })
+}
+
 /// Reads one definition file and classifies its text; a missing file is `Absent`, an unreadable
 /// one `Unverifiable`.
 fn probe_file(path: &Path, classify: impl Fn(&str) -> Ownership) -> Ownership {
+    // A symlink at the definition path is never followed: what it points to is not what was written.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Ownership::Unverifiable(format!("{} is a symbolic link", path.display()));
+    }
     match fs::read_to_string(path) {
         Ok(text) => classify(&text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ownership::Absent,
@@ -1948,6 +1974,44 @@ fn probe_ownership(
     })
 }
 
+/// The shared upstream definition an earlier build or another ZeroClaw-derived product may have
+/// installed. Only its existence is read; it is never stopped, unloaded, overwritten or deleted.
+fn legacy_definition(host: &ServiceHost) -> Option<PathBuf> {
+    let path = match host.os {
+        HostOs::Macos => host
+            .macos_service_file(identity::LEGACY_LAUNCHD_LABEL)
+            .ok()?,
+        HostOs::Linux => host
+            .linux_service_file(identity::LEGACY_SYSTEMD_UNIT)
+            .ok()?,
+        // The shared Windows task is a scheduler entry, not a file this build can see without
+        // running schtasks against a name it does not own.
+        HostOs::Windows => return None,
+    };
+    fs::symlink_metadata(&path).ok().map(|_| path)
+}
+
+fn legacy_definition_notice(path: &Path) -> String {
+    format!(
+        "A service definition from an earlier build or another ZeroClaw-derived product exists at {}. \
+         This build does not stop, unload, replace or delete it; manage it with the product that installed it.",
+        path.display()
+    )
+}
+
+/// `stop` and `uninstall` found nothing of ours. When a shared legacy definition exists the command
+/// fails after printing a notice, so the owner is not told that "nothing is installed" while an old
+/// service is still there.
+fn fail_if_only_a_legacy_definition_exists(host: &ServiceHost, action: &str) -> Result<()> {
+    match legacy_definition(host) {
+        Some(path) => bail!(
+            "Cannot {action}: no Local Agent service of this build is installed. {}",
+            legacy_definition_notice(&path)
+        ),
+        None => Ok(()),
+    }
+}
+
 /// Refuses an action on a definition that is not provably ours; never treats it as absent.
 fn refuse_unless_ours_or_absent(
     own: Ownership,
@@ -1986,7 +2050,7 @@ fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
     match host.os {
         HostOs::Macos => host
             .run_capture("launchctl", ["list"])
-            .map(|out| launchctl_list_has(&out, &id.launchd_label()))
+            .map(|out| launchctl_list_running(&out, &id.launchd_label()))
             .unwrap_or(false),
         HostOs::Linux => host
             .run_capture("systemctl", linux_systemd_action_args(&id, "is-active"))
@@ -2000,6 +2064,15 @@ fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
             .map(|out| out.contains("Running"))
             .unwrap_or(false),
     }
+}
+
+/// A loaded job that is actually running: its PID column is a number, not `-`.
+fn launchctl_list_running(output: &str, label: &str) -> bool {
+    output.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next();
+        fields.last() == Some(label) && pid.is_some_and(|pid| pid.parse::<u32>().is_ok())
+    })
 }
 
 /// `launchctl list` prints `<pid>\t<status>\t<label>`; match the label field exactly, never a
@@ -2028,6 +2101,9 @@ fn install_with(host: &ServiceHost, config: &Config, init_system: InitSystem) ->
     let id = service_identity(config)?;
     let own = probe_ownership(host, &id, init_system)?;
     refuse_unless_ours_or_absent(own, &id, "replace")?;
+    if let Some(path) = legacy_definition(host) {
+        eprintln!("ℹ️  {}", legacy_definition_notice(&path));
+    }
     match host.os {
         HostOs::Macos => install_macos(host, &id),
         HostOs::Linux => install_linux_systemd(host, &id),
@@ -2134,7 +2210,7 @@ fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Re
                 "ℹ️  No Local Agent service is installed for {}",
                 id.canonical_dir()
             );
-            Ok(())
+            fail_if_only_a_legacy_definition_exists(host, "stop")
         }
         _ => stop_verified(host, &id),
     }
@@ -2548,7 +2624,7 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
             "ℹ️  No Local Agent service is installed for {}",
             id.canonical_dir()
         );
-        return Ok(());
+        return fail_if_only_a_legacy_definition_exists(host, "uninstall");
     }
     stop_verified(host, &id)?;
 
@@ -2570,9 +2646,15 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
         }
         HostOs::Linux => {
             let file = host.linux_service_file(&id.systemd_unit())?;
-            if file.exists() {
-                fs::remove_file(&file)
-                    .with_context(|| format!("Failed to remove {}", file.display()))?;
+            // As on macOS, the file is removed only if it is still exactly what this build wrote.
+            match probe_unit_on_disk(host, &id) {
+                Ownership::Ours => fs::remove_file(&file)
+                    .with_context(|| format!("Failed to remove {}", file.display()))?,
+                Ownership::Absent => {}
+                other => bail!(
+                    "Left {} in place: it is no longer the verified definition ({other:?}).",
+                    file.display()
+                ),
             }
             let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
             println!("✅ Service uninstalled ({})", file.display());
@@ -2582,21 +2664,8 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
                 "schtasks",
                 ["/Delete", "/TN", id.windows_task().as_str(), "/F"],
             );
-            // Remove the wrapper script. It now lives in the config dir root, but
-            // older installs left it under logs/ — clean up both so an upgrade
-            // doesn't strand the legacy copy.
-            let base_dir = config
-                .config_path
-                .parent()
-                .map_or_else(|| PathBuf::from("."), PathBuf::from);
-            for wrapper in [
-                base_dir.join("zeroclaw-daemon.cmd"),
-                base_dir.join("logs").join("zeroclaw-daemon.cmd"),
-            ] {
-                if wrapper.exists() {
-                    fs::remove_file(&wrapper).ok();
-                }
-            }
+            // The `zeroclaw-daemon.cmd` wrappers belong to the shared upstream task, not to this
+            // identity's task, and another installation may still run them: they are left alone.
             println!("✅ Service uninstalled");
         }
     }
@@ -2618,7 +2687,7 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
 
     let plist = render_macos_launch_agent_plist(&exe, &config_dir, &label);
 
-    fs::write(&file, plist)?;
+    write_definition(&file, &plist)?;
     println!("✅ Installed launchd service: {}", file.display());
     println!("   Start with: zeroclaw service start");
     Ok(())
@@ -2696,7 +2765,7 @@ fn install_linux_systemd(host: &ServiceHost, id: &ServiceIdentity) -> Result<()>
     }
 
     let exe = host.exe_path()?;
-    fs::write(&file, render_systemd_unit(&exe, id))?;
+    write_definition(&file, &render_systemd_unit(&exe, id))?;
     let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
     let _ = host.run_checked("systemctl", ["--user", "enable", unit_name.as_str()]);
     println!("✅ Installed systemd user service: {}", file.display());
