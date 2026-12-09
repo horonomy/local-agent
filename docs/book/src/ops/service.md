@@ -27,16 +27,16 @@ Without lingering, a user-scope systemd service stops when the last session clos
 
 ## Restart behaviour
 
-The installed systemd user unit (`~/.config/systemd/user/zeroclaw.service`) uses:
+The installed systemd user unit (`~/.config/systemd/user/local-agent-<hash>.service`; `zeroclaw service status` prints the exact path) uses:
 
 ```ini
 Restart=always
 RestartSec=3
 ```
 
-systemd restarts the daemon on any exit with a 3-second backoff. There is no exit-code allowlist, so a daemon that fails fast on a bad config will flap; fix the config and `systemctl --user restart zeroclaw` rather than relying on the service to give up.
+systemd restarts the daemon on any exit with a 3-second backoff. There is no exit-code allowlist, so a daemon that fails fast on a bad config will flap; fix the config and run `zeroclaw service restart` rather than relying on the service to give up.
 
-On macOS, the LaunchAgent (`~/Library/LaunchAgents/com.zeroclaw.daemon.plist`) sets `RunAtLoad` and `KeepAlive` to `true`, so launchd keeps the daemon running and relaunches it whenever it exits.
+On macOS, the LaunchAgent (`~/Library/LaunchAgents/com.horonomy.local-agent.<hash>.plist`) sets `RunAtLoad` and `KeepAlive` to `true`, so launchd keeps the daemon running and relaunches it whenever it exits.
 
 On Windows, `zeroclaw service install` registers a Task Scheduler task triggered `ONLOGON` at the `LIMITED` run level. It starts the daemon at logon; it does not add an automatic restart-on-failure policy.
 
@@ -83,41 +83,11 @@ Terminate with Ctrl-C, same graceful shutdown semantics as SIGTERM.
 
 ### Linux: systemd
 
-Add to a drop-in:
-
-<div class="os-tabs-src">
-
-#### sh
-
-```sh
-systemctl --user edit zeroclaw.service
-```
-
-</div>
-
-```ini
-[Service]
-MemoryMax=2G
-CPUQuota=200%            # two cores
-LimitNOFILE=16384        # if opening many channel sockets
-```
-
-Reload and restart:
-
-<div class="os-tabs-src">
-
-#### sh
-
-```sh
-systemctl --user daemon-reload
-systemctl --user restart zeroclaw
-```
-
-</div>
+Local Agent does not support drop-in overrides on its systemd unit, so it offers no supported way to set `MemoryMax`, `CPUQuota` or `LimitNOFILE` for the service. The service commands refuse a unit that has a drop-in. To run the daemon under resource limits, run `zeroclaw daemon` under a unit of your own that `zeroclaw service` does not manage, or under `systemd-run --user -p MemoryMax=2G zeroclaw daemon`.
 
 ### macOS: launchd
 
-Local Agent does not support editing its LaunchAgent by hand, and does not offer a supported way to change launchd resource limits for the service. The service commands load a definition only when it is exactly the one this build wrote, so an edited plist is refused; `zeroclaw service` never unloads or deletes it. Never run `launchctl unload` or `launchctl load` against `com.zeroclaw.daemon`: that is the shared upstream label, and it can belong to another product.
+Local Agent does not support editing its LaunchAgent by hand, and does not offer a supported way to change launchd resource limits for the service. The service commands load a definition only when it is exactly the one this build wrote, so an edited plist is refused; `zeroclaw service` never unloads or deletes it. Never run `launchctl` against the shared upstream label `com.zeroclaw.daemon`: it can belong to another product.
 
 ### Docker
 
@@ -150,7 +120,7 @@ zeroclaw --config-dir ~/.zeroclaw-work daemon
 
 Each instance reads its own config, its own `data/` (memory, sessions), its own gateway port (set per config), and its own channel bindings. Memory stays separate; a Telegram bot in one config dir doesn't know about the other.
 
-`zeroclaw service install` always installs a single unit pointed at the default config directory; it has no flag to name or parameterize instances. To run more than one as a persistent service, hand-author a second unit file (copy `~/.config/systemd/user/zeroclaw.service` to a new name) whose `ExecStart` passes `--config-dir <dir>`, then enable it separately.
+`zeroclaw service install` installs one unit per config directory, named after a hash of that directory (`local-agent-<hash>.service`), so each `--config-dir` gets its own service and two config directories never share one. Run the install command once for each config directory you want to keep running.
 
 Don't point two daemons at the same config directory. SQLite is single-writer; the second will fail on startup.
 

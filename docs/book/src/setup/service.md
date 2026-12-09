@@ -14,13 +14,7 @@ A Local Agent build never uses the shared upstream names `com.zeroclaw.daemon` (
 
 ### Upgrading from a build that used the shared names
 
-An earlier build may have installed a definition under a shared upstream name. This build never touches it, because it cannot tell whether it belongs to Local Agent or to another product. `zeroclaw service install` prints a notice when it finds one. To clean it up yourself:
-
-1. Inspect it: `plutil -p ~/Library/LaunchAgents/com.zeroclaw.daemon.plist` (macOS) or `systemctl --user cat zeroclaw.service` (Linux).
-2. Only if `ProgramArguments` or `ExecStart` runs the Local Agent binary you installed, remove it with the label addressed explicitly:
-   - macOS: `launchctl bootout gui/$(id -u)/com.zeroclaw.daemon && rm ~/Library/LaunchAgents/com.zeroclaw.daemon.plist`
-   - Linux: `systemctl --user disable --now zeroclaw.service && rm ~/.config/systemd/user/zeroclaw.service`
-3. If it runs anything else, leave it alone: it belongs to another product.
+An earlier build may have installed a definition under a shared upstream name. This build never stops, unloads, replaces or deletes it, because it cannot tell whether it belongs to Local Agent or to another product. `zeroclaw service install` prints a notice when it finds one, and `zeroclaw service stop` and `zeroclaw service uninstall` fail with the same notice when it is the only definition present, so you are never told that nothing is installed while an old service is still running. Remove it with the product that installed it. This page gives no command that unloads or deletes a shared upstream name.
 
 ZeroClaw ships with first-class service integration for systemd (Linux), launchctl (macOS), and Task Scheduler (Windows). All three are driven by one CLI surface:
 
@@ -83,40 +77,9 @@ journalctl --user -u local-agent-<hash> --since "1h ago"
 
 ### Environment overrides (systemd)
 
-Use a user-service override when the daemon needs environment variables that are not present in your interactive shell:
+Local Agent's systemd unit does not support drop-in overrides. `zeroclaw service` loads and replaces a unit only when it is exactly the definition this build wrote, so a unit with a `*.service.d` directory or an edited file is refused by every service command, including `stop` and `uninstall`. Remove the override (and run `systemctl --user daemon-reload`) before using the service commands again.
 
-<div class="os-tabs-src">
-
-#### sh
-
-```sh
-systemctl --user edit local-agent-<hash>.service
-```
-
-</div>
-
-For example, a Bedrock profile that uses `credential_process` needs `AWS_PROFILE` in the service environment:
-
-```ini
-[Service]
-Environment=AWS_PROFILE=zeroclaw-bedrock
-```
-
-After saving the override, reload and restart the user service:
-
-<div class="os-tabs-src">
-
-#### sh
-
-```sh
-systemctl --user daemon-reload
-systemctl --user restart local-agent-<hash>
-journalctl --user -u local-agent-<hash> -f
-```
-
-</div>
-
-The generated user service sets `HOME=%h`, so provider code that reads files under the service user's home directory can resolve paths such as `~/.aws/config`. If an override references an executable, use an absolute path; systemd services often run with a smaller `PATH` than an interactive shell.
+If the daemon needs environment variables that your interactive shell has but the service does not, run it yourself with `zeroclaw daemon` in an environment you control, or under a unit file of your own that is not managed by `zeroclaw service`. The generated user service sets `HOME=%h`, so provider code that reads files under the service user's home directory can resolve paths such as `~/.aws/config`.
 
 ### Starting before user login
 
