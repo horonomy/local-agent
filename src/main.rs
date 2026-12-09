@@ -9170,6 +9170,51 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
     cmd
 }
 
+/// `cmd` without the named subcommands. clap has no removal API and its completion
+/// generators do not skip hidden subcommands, so the command is rebuilt from the kept parts.
+#[cfg(feature = "local-agent-minimal")]
+fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
+    let mut out = clap::Command::new(cmd.get_name().to_string())
+        .args(cmd.get_arguments().cloned())
+        .groups(cmd.get_groups().cloned())
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|sub| !drop.contains(&sub.get_name()))
+                .cloned(),
+        );
+    if let Some(about) = cmd.get_about() {
+        out = out.about(about.clone());
+    }
+    if let Some(long_about) = cmd.get_long_about() {
+        out = out.long_about(long_about.clone());
+    }
+    if let Some(version) = cmd.get_version() {
+        out = out.version(version.to_string());
+    }
+    if cmd.is_hide_set() {
+        out = out.hide(true);
+    }
+    out
+}
+
+/// The command tree that completions and generated help describe: the minimal profile omits
+/// every command it refuses, so a script or document never offers one that cannot run.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_documented_command(cmd: &clap::Command) -> clap::Command {
+    let channel_pruned = cmd.clone().mut_subcommand("channel", |channel| {
+        without_subcommands(&channel, &["bind-telegram", "start"])
+    });
+    without_subcommands(&channel_pruned, &MINIMAL_UNAVAILABLE_COMMANDS)
+}
+
+/// The command tree that completions and generated help describe for this build.
+fn documented_command() -> clap::Command {
+    let cmd = Cli::command();
+    #[cfg(feature = "local-agent-minimal")]
+    let cmd = minimal_documented_command(&cmd);
+    cmd
+}
+
 /// Whether `token` is an option of `cmd` that consumes the next argument as its value.
 #[cfg(feature = "local-agent-minimal")]
 fn option_takes_value(cmd: &clap::Command, token: &str) -> bool {
@@ -9904,7 +9949,10 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // Docs-pipeline subcommands: stdout-only, no config load, no logging init.
     match &cli.command {
         Commands::MarkdownHelp => {
-            clap_markdown::print_help_markdown::<Cli>();
+            println!(
+                "{}",
+                clap_markdown::help_markdown_command(&documented_command())
+            );
             return Ok(());
         }
         Commands::MarkdownSchema => {
@@ -14694,7 +14742,7 @@ fn write_shell_completion<W: Write>(shell: CompletionShell, writer: &mut W) -> R
     use clap_complete::generate;
     use clap_complete::shells;
 
-    let mut cmd = Cli::command();
+    let mut cmd = documented_command();
     let bin_name = cmd.get_name().to_string();
 
     match shell {
