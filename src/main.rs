@@ -9170,11 +9170,18 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
     cmd
 }
 
+/// clap here is built without its `string` feature, so names and versions must be `'static`.
+/// The command tree is built once per process for a one-shot output, so leaking is bounded.
+#[cfg(feature = "local-agent-minimal")]
+fn leak_static(text: &str) -> &'static str {
+    Box::leak(text.to_owned().into_boxed_str())
+}
+
 /// `cmd` without the named subcommands. clap has no removal API and its completion
 /// generators do not skip hidden subcommands, so the command is rebuilt from the kept parts.
 #[cfg(feature = "local-agent-minimal")]
 fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
-    let mut out = clap::Command::new(cmd.get_name().to_string())
+    let mut out = clap::Command::new(leak_static(cmd.get_name()))
         .args(cmd.get_arguments().cloned())
         .groups(cmd.get_groups().cloned())
         .subcommands(
@@ -9189,7 +9196,7 @@ fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
         out = out.long_about(long_about.clone());
     }
     if let Some(version) = cmd.get_version() {
-        out = out.version(version.to_string());
+        out = out.version(leak_static(version));
     }
     if cmd.is_hide_set() {
         out = out.hide(true);
