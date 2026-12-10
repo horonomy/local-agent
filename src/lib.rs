@@ -314,6 +314,108 @@ pub enum ServiceCommands {
     },
 }
 
+/// A command path the local-agent-minimal profile refuses, with the reason shown to the operator.
+#[cfg(feature = "local-agent-minimal")]
+#[derive(Debug, Clone, Copy)]
+pub struct RefusedCommand {
+    /// Subcommand names from the binary root, e.g. `["channel", "start"]`.
+    pub path: &'static [&'static str],
+    /// Completes "`zeroclaw <path>` is not available in the local-agent-minimal profile, which ...".
+    pub reason: &'static str,
+}
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_LISTENER_SURFACE: &str = "has no daemon, gateway, relay, service, desktop companion or \
+     channel-listener surface. Build the standard profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_DAEMON_TO_ASK: &str = "has no running daemon, gateway or relay for this command to \
+     talk to. Build the standard profile (`cargo build --release`) to use it.";
+
+/// The one list of commands the minimal profile refuses. The raw argument guard, the parsed
+/// guard, the `--help` marking, the completion and markdown pruning and every test derive from
+/// it, so a command is refused, hidden and tested as a unit rather than per surface.
+///
+/// Verbs kept out on purpose because they work on local state alone: `security status`,
+/// `security issue-client-cert`, `security revoke-client-cert`, `security list-client-certs`
+/// (certificate ledger files under the data dir), and `sop list|validate|show|graph|delete|rename`.
+#[cfg(feature = "local-agent-minimal")]
+pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
+    RefusedCommand {
+        path: &["daemon"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["gateway"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // The desktop companion needs the gateway.
+    RefusedCommand {
+        path: &["desktop"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["acp"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // Service-manager unit names are host-global, so even `stop` or `uninstall` can act on a
+    // unit that belongs to another ZeroClaw-derived product.
+    RefusedCommand {
+        path: &["service"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["relay"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["update"],
+        reason: "makes no network request to check or download releases. Install a newer \
+                 Local Agent release archive to update it.",
+    },
+    // `locales fetch` downloads translation files from the upstream project.
+    RefusedCommand {
+        path: &["locales"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // `channel start` runs the channel runtime.
+    RefusedCommand {
+        path: &["channel", "start"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // Saving a Telegram binding restarts the managed daemon service by its host-wide unit name.
+    RefusedCommand {
+        path: &["channel", "bind-telegram"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // These two write request files for a running daemon or relay to pick up.
+    RefusedCommand {
+        path: &["security", "enroll-paircode"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["security", "relay-rotate-node-id"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    // The out-of-band approval verbs post to the configured gateway.
+    RefusedCommand {
+        path: &["sop", "pending"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "logs"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "approve"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "deny"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+];
+
 /// Channel management subcommands
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChannelCommands {

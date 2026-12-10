@@ -9128,49 +9128,103 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
     violations
 }
 
-/// Top-level commands the minimal profile always refuses, by clap name.
+/// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
 #[cfg(feature = "local-agent-minimal")]
-const MINIMAL_UNAVAILABLE_COMMANDS: [&str; 8] = [
-    "daemon", "gateway", "desktop", "acp", "service", "relay", "update", "locales",
-];
+fn refused_surface(path: &[&str]) -> Option<&'static zeroclaw::RefusedCommand> {
+    zeroclaw::MINIMAL_REFUSED_COMMANDS
+        .iter()
+        .find(|entry| path.len() >= entry.path.len() && path[..entry.path.len()] == *entry.path)
+}
 
-/// The `channel` help text without its runnable `channel bind-telegram` example.
+/// The surface name an entry is refused as, e.g. `channel start`.
 #[cfg(feature = "local-agent-minimal")]
-fn without_bind_telegram_example(text: &str) -> String {
+fn surface_name(entry: &zeroclaw::RefusedCommand) -> String {
+    entry.path.join(" ")
+}
+
+/// Applies `edit` to the command at `path` below `cmd` (a path that does not exist is ignored).
+#[cfg(feature = "local-agent-minimal")]
+fn edit_at_path(
+    cmd: clap::Command,
+    path: &[&str],
+    edit: &dyn Fn(clap::Command) -> clap::Command,
+) -> clap::Command {
+    match path.split_first() {
+        None => edit(cmd),
+        Some((head, rest)) => cmd.mut_subcommand(*head, |sub| edit_at_path(sub, rest, edit)),
+    }
+}
+
+/// Whether `line` shows an invocation of a refused command (`zeroclaw channel start ...`).
+#[cfg(feature = "local-agent-minimal")]
+fn line_shows_refused_command(line: &str) -> bool {
+    zeroclaw::MINIMAL_REFUSED_COMMANDS.iter().any(|entry| {
+        let needle = format!("zeroclaw {}", surface_name(entry));
+        line.match_indices(&needle).any(|(at, _)| {
+            line[at + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|next| !(next.is_alphanumeric() || next == '-'))
+        })
+    })
+}
+
+/// `text` without the example lines that invoke a refused command.
+#[cfg(feature = "local-agent-minimal")]
+fn without_refused_examples(text: &str) -> String {
     text.lines()
-        .filter(|line| !line.contains("channel bind-telegram"))
+        .filter(|line| !line_shows_refused_command(line))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `cmd` and every command below it with the refused-command examples removed from its help text.
+#[cfg(feature = "local-agent-minimal")]
+fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
+    let long_about = cmd
+        .get_long_about()
+        .map(|text| without_refused_examples(&text.to_string()));
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    let mut cmd = cmd;
+    for name in names {
+        cmd = cmd.mut_subcommand(name, scrub_refused_examples);
+    }
+    match long_about {
+        Some(text) => cmd.long_about(text),
+        None => cmd,
+    }
 }
 
 /// Marks the commands the minimal profile refuses so `--help` shows what is
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
 fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
-    // `channel bind-telegram` restarts the host's managed daemon service, so it is neither
-    // listed nor shown as an example in the `channel` help text.
-    cmd = cmd.mut_subcommand("channel", |channel| {
-        let long_about = channel
-            .get_long_about()
-            .map(|text| without_bind_telegram_example(&text.to_string()));
-        // `channel start` runs the channel runtime, which this profile refuses.
-        let channel = channel
-            .mut_subcommand("bind-telegram", |sub| sub.hide(true))
-            .mut_subcommand("start", |sub| sub.hide(true));
-        match long_about {
-            Some(text) => channel.long_about(text),
-            None => channel,
-        }
-    });
-    for name in MINIMAL_UNAVAILABLE_COMMANDS {
-        cmd = cmd.mut_subcommand(name, |sub| {
-            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
-            sub.about(format!(
-                "[unavailable in the local-agent-minimal profile] {about}"
-            ))
+    for entry in zeroclaw::MINIMAL_REFUSED_COMMANDS {
+        cmd = edit_at_path(cmd, entry.path, &|sub| {
+            if entry.path.len() == 1 {
+                let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+                sub.about(format!(
+                    "[unavailable in the local-agent-minimal profile] {about}"
+                ))
+            } else {
+                // A refused subcommand is not listed under its parent at all.
+                sub.hide(true)
+            }
         });
     }
-    cmd
+    // The minimal handler refuses this format, so the help must not advertise it.
+    cmd = edit_at_path(cmd, &["status"], &|status| {
+        status.mut_arg("format", |arg| {
+            arg.help(
+                "Output format. `exit-code` is unavailable in the local-agent-minimal profile, \
+                 which has no gateway to probe",
+            )
+        })
+    });
+    scrub_refused_examples(cmd)
 }
 
 /// clap here is built without its `string` feature, so names and versions must be `'static`.
@@ -9207,19 +9261,47 @@ fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
     out
 }
 
+/// `cmd` (found at `prefix` from the root) with every refused command below it removed.
+#[cfg(feature = "local-agent-minimal")]
+fn prune_refused(cmd: &clap::Command, prefix: &[&str]) -> clap::Command {
+    let is_prefix_of_refused = |path: &[&str]| {
+        zeroclaw::MINIMAL_REFUSED_COMMANDS
+            .iter()
+            .any(|entry| entry.path.len() > path.len() && entry.path[..path.len()] == *path)
+    };
+    let refused_here: Vec<&str> = cmd
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .filter(|name| {
+            let mut path = prefix.to_vec();
+            path.push(*name);
+            refused_surface(&path).is_some_and(|entry| entry.path.len() == path.len())
+        })
+        .collect();
+    let mut out = without_subcommands(cmd, &refused_here);
+    let parents: Vec<&str> = out
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .filter(|name| {
+            let mut path = prefix.to_vec();
+            path.push(*name);
+            is_prefix_of_refused(&path)
+        })
+        .map(leak_static)
+        .collect();
+    for name in parents {
+        let mut path = prefix.to_vec();
+        path.push(name);
+        out = out.mut_subcommand(name, |sub| prune_refused(&sub, &path));
+    }
+    out
+}
+
 /// The command tree that completions and generated help describe: the minimal profile omits
 /// every command it refuses, so a script or document never offers one that cannot run.
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_documented_command(cmd: &clap::Command) -> clap::Command {
-    let channel_pruned = cmd.clone().mut_subcommand("channel", |channel| {
-        let pruned = without_subcommands(&channel, &["bind-telegram", "start"]);
-        // The rebuilt command copies the parent long_about, whose examples still show them.
-        match channel.get_long_about() {
-            Some(text) => pruned.long_about(without_bind_telegram_example(&text.to_string())),
-            None => pruned,
-        }
-    });
-    without_subcommands(&channel_pruned, &MINIMAL_UNAVAILABLE_COMMANDS)
+    prune_refused(&mark_minimal_unavailable(cmd.clone()), &[])
 }
 
 /// The command tree that completions and generated help describe for this build.
@@ -9246,16 +9328,17 @@ fn option_takes_value(cmd: &clap::Command, token: &str) -> bool {
     }
 }
 
-/// The unavailable command an invocation names, judged from the raw arguments before clap
-/// parses them: the first positional (after global options that take a value), `help <cmd>`,
-/// and `channel bind-telegram`. Any use of such a command is refused whatever follows it
-/// (`--help`, `-vh`, no subcommand, bad arguments), so no clap usage text or parse error for
-/// a command that cannot run is shown, and nothing is read or contacted first.
+/// The refused command an invocation names, judged from the raw arguments before clap parses
+/// them. The positionals (after global options that take a value) are matched against the
+/// table with `help` allowed first (`help x y`) and between the segments (`x help y`). Any use
+/// of a refused command is refused whatever follows it (`--help`, `-vh`, no subcommand, bad
+/// arguments), so no clap usage text or parse error for a command that cannot run is shown, and
+/// nothing is read or contacted first.
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_unavailable_request(
     cmd: &clap::Command,
     args: &[std::ffi::OsString],
-) -> Option<&'static str> {
+) -> Option<&'static zeroclaw::RefusedCommand> {
     let tokens: Vec<String> = args
         .iter()
         .skip(1)
@@ -9274,77 +9357,37 @@ fn minimal_unavailable_request(
         }
         i += 1;
     }
-    let find = |name: &str| {
-        MINIMAL_UNAVAILABLE_COMMANDS
-            .iter()
-            .copied()
-            .find(|c| *c == name)
-    };
-    let channel_bind = |rest: &[&str]| {
-        if rest.first() != Some(&"channel") {
-            return None;
-        }
-        match rest.get(1) {
-            Some(&"bind-telegram") => Some("channel bind-telegram"),
-            Some(&"start") => Some("channel start"),
-            _ => None,
-        }
-    };
-    match positionals.as_slice() {
-        ["help", rest @ ..] => rest
-            .first()
-            .and_then(|n| find(n))
-            .or_else(|| channel_bind(rest)),
-        [name, ..] => find(name).or_else(|| channel_bind(&positionals)),
-        [] => None,
-    }
+    // `help` is clap's own subcommand, so it is never a command name here.
+    let path: Vec<&str> = positionals
+        .into_iter()
+        .filter(|positional| *positional != "help")
+        .collect();
+    refused_surface(&path)
 }
 
-/// The refusal text for a surface the minimal profile does not provide.
+/// The refused command the parsed arguments selected, from the matched subcommand chain.
 #[cfg(feature = "local-agent-minimal")]
-fn minimal_refusal_text(surface: &str) -> String {
+fn matched_refused_command(
+    matches: &clap::ArgMatches,
+) -> Option<&'static zeroclaw::RefusedCommand> {
+    let mut path: Vec<&str> = Vec::new();
+    let mut current = matches;
+    while let Some((name, sub)) = current.subcommand() {
+        path.push(name);
+        current = sub;
+    }
+    refused_surface(&path)
+}
+
+/// The refusal text for a refused command.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_refusal_text(entry: &zeroclaw::RefusedCommand) -> String {
     // i18n-exempt: profile refusal must not depend on the runtime catalogue.
-    if surface == "update" {
-        "`zeroclaw update` is not available in the local-agent-minimal profile, which makes \
-         no network request to check or download releases. Install a newer Local Agent \
-         release archive to update it."
-            .to_string()
-    } else {
-        format!(
-            "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
-             has no daemon, gateway, relay, service, desktop companion or channel-listener \
-             surface. Build the standard profile (`cargo build --release`) to use it."
-        )
-    }
-}
-
-/// Commands that start a listener, background service or channel receive loop.
-#[cfg(feature = "local-agent-minimal")]
-fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
-    match command {
-        Commands::Daemon { .. } => Some("daemon"),
-        // Every service subcommand is refused, teardown and inspection included: the
-        // service-manager unit names are host-global, so even `stop` or `uninstall` can
-        // act on a unit that belongs to another ZeroClaw-derived product.
-        Commands::Service { .. } => Some("service"),
-        Commands::Relay { .. } => Some("relay"),
-        Commands::Gateway { .. } => Some("gateway"),
-        // The desktop companion needs the gateway; without this arm the standard-build
-        // install hint (an upstream `curl | sh` line) would be the refusal.
-        Commands::Desktop { .. } => Some("desktop"),
-        Commands::Acp { .. } => Some("acp"),
-        // `locales fetch` downloads translation files from the upstream project.
-        Commands::Locales { .. } => Some("locales"),
-        Commands::Channel {
-            channel_command: zeroclaw::ChannelCommands::Start,
-        } => Some("channel start"),
-        // Saving a Telegram binding restarts the managed daemon service by its host-wide
-        // unit name, so it must not run from this profile either.
-        Commands::Channel {
-            channel_command: zeroclaw::ChannelCommands::BindTelegram { .. },
-        } => Some("channel bind-telegram"),
-        _ => None,
-    }
+    format!(
+        "`zeroclaw {}` is not available in the local-agent-minimal profile, which {}",
+        surface_name(entry),
+        entry.reason
+    )
 }
 
 fn main() -> Result<()> {
@@ -9910,10 +9953,10 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // Refuse an unavailable command from the raw arguments, before locale detection (which
     // reads the config file), clap parsing or any other setup.
     #[cfg(feature = "local-agent-minimal")]
-    if let Some(surface) =
+    if let Some(entry) =
         minimal_unavailable_request(&command, &std::env::args_os().collect::<Vec<_>>())
     {
-        bail!("{}", minimal_refusal_text(surface));
+        bail!("{}", minimal_refusal_text(entry));
     }
 
     let cmd = apply_i18n_to_command(command);
@@ -9924,7 +9967,8 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         return print_no_command_help(cmd);
     }
 
-    let cli = Cli::from_arg_matches(&cmd.get_matches()).map_err(|e| e.exit())?;
+    let matches = cmd.get_matches();
+    let cli = Cli::from_arg_matches(&matches).map_err(|e| e.exit())?;
 
     if let Some(config_dir) = &cli.config_dir
         && config_dir.trim().is_empty()
@@ -9935,8 +9979,8 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // Refuse before any config load or runtime setup so the minimal profile can
     // never open an inbound surface, even for a config that enables one.
     #[cfg(feature = "local-agent-minimal")]
-    if let Some(surface) = minimal_profile_refused_surface(&cli.command) {
-        bail!("{}", minimal_refusal_text(surface));
+    if let Some(entry) = matched_refused_command(&matches) {
+        bail!("{}", minimal_refusal_text(entry));
     }
 
     // `update` would call the upstream project's release API and could offer its builds.
