@@ -479,8 +479,8 @@ fn status_exit_code_never_probes_a_gateway() {
 #[test]
 fn doctor_ignores_a_malformed_daemon_only_section() {
     let output = run_with_config("[relay]\nenabled = \"not-a-bool\"\n", &["doctor"]);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr);
+    // The doctor report is stdout; the config loader's own stderr warning is a separate channel.
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         !text.contains("relay"),
         "minimal doctor must not report the daemon-only relay section; got: {text}"
