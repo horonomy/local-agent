@@ -120,6 +120,21 @@ impl DoctorScope {
     };
 }
 
+/// The config root keys of the channel section: the canonical name and its serde alias.
+const CHANNEL_ROOTS: [&str; 2] = ["channels", "channels_config"];
+
+/// Gateway fields a command available without a gateway still reads (`config docs` builds
+/// the documentation URL from them).
+const GATEWAY_READ_LOCALLY: [&str; 2] = ["gateway.host", "gateway.port"];
+
+/// Whether `path` is `root` or lies below it.
+fn under_path(root: &str, path: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
 impl DoctorScope {
     /// Whether `path` (a config section or a dotted property path) belongs to a surface
     /// this build does not have, so reporting it would only describe something it lacks.
@@ -135,16 +150,28 @@ impl DoctorScope {
         let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
         // The sections only a daemon, gateway, relay or listener reads
         // (`zeroclaw_config::daemon_sections`, the list the minimal profile's config refusal
-        // also uses): a build without a daemon has nothing of theirs to repair.
+        // also uses): a build without a daemon has nothing of theirs to repair. A path that is,
+        // contains or lies below a field an available command still reads is kept (`wss` and
+        // `relay` for the `security *-client-cert` commands), because a malformed field resets
+        // its whole section.
         // The loader drops a malformed `[a2a.server]` as the whole top-level `a2a` key, which
         // also holds `[a2a.client]` (an outbound surface a minimal build may use), so a dropped
         // `a2a` cannot be told apart from a client problem and is deliberately still reported.
         // Only the dotted validation-warning paths under `a2a.server` are scoped out.
         let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
             .iter()
-            .any(|section| under(section.path));
-        (!self.channels && under("channels"))
-            || (!self.gateway && (under("gateway") || under_a2a))
+            .any(|section| section.covers(path));
+        // `channels_config` is the serde alias of `channels`, and the loader drops a malformed
+        // section under whichever root key the file used.
+        let channels = CHANNEL_ROOTS.iter().any(|root| under(root));
+        // `config docs` still reads the gateway address, so its fields and the root that
+        // resets them stay reported; the rest of `[gateway]` is listener-only.
+        let gateway = under("gateway")
+            && !GATEWAY_READ_LOCALLY
+                .iter()
+                .any(|read| under(read) || under_path(path, read));
+        (!self.channels && channels)
+            || (!self.gateway && (gateway || under_a2a))
             || (!self.daemon && daemon_only)
     }
 }
@@ -2820,6 +2847,14 @@ mod tests {
                     1,
                     "a dropped `a2a` may hide a client problem"
                 );
+            } else if !section.read_locally.is_empty() {
+                // An available command reads a field, and the drop resets the whole section.
+                assert_eq!(
+                    minimal.len(),
+                    1,
+                    "`{}` is read locally, so its drop stays reported",
+                    section.path
+                );
             } else {
                 assert!(
                     minimal.is_empty(),
@@ -2830,23 +2865,77 @@ mod tests {
         }
     }
 
+    /// Config root keys the loader can report as dropped that are serde aliases of a canonical
+    /// section: (canonical root, alias, a config that makes the section malformed).
+    const ROOT_ALIASES: &[(&str, &str, &str)] = &[
+        (
+            "channels",
+            "channels_config",
+            "schema_version = 3\n[channels_config]\ntelegram = 5\n",
+        ),
+        (
+            "channels",
+            "channels",
+            "schema_version = 3\n[channels]\ntelegram = 5\n",
+        ),
+    ];
+
+    #[test]
+    fn a_root_alias_is_scoped_together_with_its_canonical_name() {
+        for (canonical, alias, toml) in ROOT_ALIASES {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
+            assert_eq!(
+                load.dropped,
+                vec![alias.to_string()],
+                "the loader drops this config as `{alias}` (canonical `{canonical}`)"
+            );
+            let config = Config {
+                degraded_sections: load.dropped,
+                ..Default::default()
+            };
+            let mut full = Vec::new();
+            check_degraded_sections(&config, &mut full, DoctorScope::FULL);
+            assert_eq!(full.len(), 1, "a full build reports `{alias}`");
+            let mut minimal = Vec::new();
+            check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+            assert!(
+                minimal.is_empty(),
+                "a build without channels hides `{alias}`"
+            );
+        }
+    }
+
     #[test]
     fn scope_knows_which_paths_belong_to_an_absent_surface() {
         let minimal = DoctorScope::MINIMAL;
         assert!(minimal.lacks_surface_of("channels"));
         assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
-        assert!(minimal.lacks_surface_of("gateway"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        // `config docs` reads the gateway address, and a malformed field resets the root.
+        for read in ["gateway", "gateway.host", "gateway.port"] {
+            assert!(!minimal.lacks_surface_of(read), "{read}");
+        }
+        assert!(minimal.lacks_surface_of("channels_config"));
+        assert!(minimal.lacks_surface_of("channels_config.telegram.main"));
         // A prefix match on the name alone would wrongly swallow unrelated sections.
         assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(
             !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
         );
         assert!(!minimal.lacks_surface_of("channels_extra"));
-        for daemon_only in [
+        // `security *-client-cert` read these, so they and their roots stay reported.
+        for read in [
             "relay",
-            "relay.control_url",
+            "relay.url",
             "wss",
+            "wss.client_auth",
+            "wss.client_auth.crl_path",
+        ] {
+            assert!(!minimal.lacks_surface_of(read), "{read}");
+        }
+        for daemon_only in [
+            "relay.control_url",
+            "wss.bind_port",
             "enroll",
             "tunnel",
             "a2a.server",
