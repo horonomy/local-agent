@@ -160,10 +160,21 @@ fn load_cli_strings_from_sources(
             map.extend(format_ftl_messages(locale_ftl, locale));
         }
         if let Some(locale_ftl) = disk {
-            map.extend(format_ftl_messages(locale_ftl, locale));
+            map.extend(
+                format_ftl_messages(locale_ftl, locale)
+                    .into_iter()
+                    .filter(|(key, _)| disk_override_allowed(key)),
+            );
         }
     }
     map
+}
+
+/// Language packs fetched from the upstream project can still carry the old desktop download
+/// claims (installers and packages Local Agent does not publish). Those messages describe what
+/// this product ships, so they always come from the bundled catalogue, never from a disk pack.
+fn disk_override_allowed(key: &str) -> bool {
+    !key.starts_with("cli-desktop")
 }
 
 fn load_cli_ftl_sources(locale: &str) -> CliFtlSources {
@@ -193,7 +204,8 @@ fn format_cli_string_with_args(
     key: &str,
     args: &[(&str, &str)],
 ) -> Option<String> {
-    if let Some(locale_ftl) = sources.disk.as_deref()
+    if disk_override_allowed(key)
+        && let Some(locale_ftl) = sources.disk.as_deref()
         && let Some(value) = format_ftl_message(locale_ftl, &sources.locale, key, args)
     {
         return Some(value);
@@ -847,6 +859,25 @@ mod tests {
             .expect("missing French command description should fall back to English");
 
         assert_eq!(rendered, "Start a new conversation session");
+    }
+
+    #[test]
+    fn a_stale_disk_language_pack_cannot_restore_desktop_download_claims() {
+        let stale = "cli-desktop-linux-pkg = Download the .deb or .AppImage package";
+        let sources = CliFtlSources {
+            locale: "fr".to_string(),
+            disk: Some(stale.to_string()),
+            builtin: builtin_cli_ftl_source("fr"),
+        };
+        let rendered = format_cli_string_with_args(&sources, "cli-desktop-linux-pkg", &[])
+            .expect("the bundled catalogue defines the desktop message");
+        assert!(!rendered.contains(".AppImage"), "{rendered}");
+
+        let map = load_cli_strings_from_sources("fr", builtin_cli_ftl_source("fr"), Some(stale));
+        assert!(
+            !map.get("cli-desktop-linux-pkg")
+                .is_some_and(|value| value.contains(".AppImage"))
+        );
     }
 
     #[test]
