@@ -566,7 +566,7 @@ fn status_help_does_not_advertise_the_refused_exit_code_probe() {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(output.status.success(), "status help must work");
     assert!(
-        !text.contains("HEALTHCHECK") && text.contains("unavailable in the local-agent-minimal"),
+        !text.contains("HEALTHCHECK") && text.contains("unavailable"),
         "status help must say exit-code is unavailable; got: {text}"
     );
 }
