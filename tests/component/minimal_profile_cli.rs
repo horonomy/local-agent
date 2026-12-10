@@ -3,6 +3,27 @@
 #![cfg(feature = "local-agent-minimal")]
 
 use std::process::Command;
+use zeroclaw::{MINIMAL_REFUSED_COMMANDS, RefusedCommand};
+
+fn refused() -> impl Iterator<Item = &'static RefusedCommand> {
+    MINIMAL_REFUSED_COMMANDS.iter()
+}
+
+fn surface(entry: &RefusedCommand) -> String {
+    entry.path.join(" ")
+}
+
+/// Whether `text` shows `zeroclaw <surface>` as a whole command (not a longer name like
+/// `zeroclaw service-x`).
+fn shows_command(text: &str, surface: &str) -> bool {
+    let needle = format!("zeroclaw {surface}");
+    text.match_indices(&needle).any(|(at, _)| {
+        text[at + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || next == '-'))
+    })
+}
 
 fn run_zeroclaw(config_dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
@@ -268,7 +289,7 @@ fn help_marks_unavailable_commands_and_refuses_their_own_help() {
     let help = run_zeroclaw(config_dir.path(), &["--help"]);
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(help.status.success(), "top-level help must work");
-    for name in ["daemon", "gateway", "service", "relay", "desktop"] {
+    for name in refused().filter(|e| e.path.len() == 1).map(|e| e.path[0]) {
         let line = stdout
             .lines()
             .find(|l| l.trim_start().starts_with(name))
@@ -397,35 +418,6 @@ fn refused_service_commands_never_invoke_a_service_manager() {
     );
 }
 
-/// Any use of an unavailable command is refused before clap parses it, so no usage text or
-/// parse error for a command that cannot run is shown, whatever follows the command name.
-#[test]
-fn unavailable_commands_are_refused_in_every_form() {
-    for args in [
-        vec!["service"],
-        vec!["service", "-vh"],
-        vec!["service", "install", "-h"],
-        vec!["service", "no-such-subcommand"],
-        vec!["channel", "bind-telegram", "--help"],
-        vec!["help", "channel", "bind-telegram"],
-        vec!["channel", "start", "--help"],
-        vec!["channel", "start", "-h"],
-        vec!["help", "channel", "start"],
-        vec!["daemon", "--no-such-flag"],
-    ] {
-        let config_dir = tempfile::tempdir().unwrap();
-        let output = run_zeroclaw(config_dir.path(), &args);
-        let text = String::from_utf8_lossy(&output.stdout).into_owned()
-            + &String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{args:?} must be refused");
-        assert!(
-            text.contains("is not available in the local-agent-minimal profile")
-                && !text.contains("Usage:"),
-            "{args:?} must be refused without clap usage; got: {text}"
-        );
-    }
-}
-
 #[test]
 fn channel_help_does_not_offer_bind_telegram() {
     let config_dir = tempfile::tempdir().unwrap();
@@ -494,65 +486,160 @@ fn doctor_ignores_a_malformed_daemon_only_section() {
     );
 }
 
+/// Every refused command, in every way of asking for it, is refused before any setup: the
+/// command itself, its help in each form, and clap's `help` subcommand before or between segments.
 #[test]
-fn generated_markdown_help_omits_commands_the_profile_refuses() {
-    let config_dir = tempfile::tempdir().unwrap();
-    let output = run_zeroclaw(config_dir.path(), &["markdown-help"]);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(output.status.success(), "markdown-help must work");
-    assert!(
-        text.contains("`zeroclaw status`"),
-        "available commands stay documented; got: {text}"
-    );
-    assert!(
-        !text.contains("bind-telegram"),
-        "markdown-help must not show the runnable bind-telegram example; got: {text}"
-    );
-    for refused in [
-        "service",
-        "daemon",
-        "gateway",
-        "desktop",
-        "acp",
-        "relay",
-        "update",
-        "locales",
-        "channel start",
-        "channel bind-telegram",
-    ] {
-        assert!(
-            !text.contains(&format!("`zeroclaw {refused}")),
-            "markdown-help must not document refused `{refused}`"
-        );
+fn every_refused_command_is_refused_in_every_form() {
+    for entry in refused() {
+        let path: Vec<&str> = entry.path.to_vec();
+        let mut forms: Vec<Vec<&str>> = vec![path.clone()];
+        let mut with = |extra: &[&str]| {
+            let mut form = path.clone();
+            form.extend_from_slice(extra);
+            forms.push(form);
+        };
+        with(&["--help"]);
+        with(&["-h"]);
+        let mut help_first = vec!["help"];
+        help_first.extend(path.iter().copied());
+        forms.push(help_first);
+        if path.len() > 1 {
+            let mut help_between = vec![path[0], "help"];
+            help_between.extend(path[1..].iter().copied());
+            forms.push(help_between);
+        }
+        for args in forms {
+            let config_dir = tempfile::tempdir().unwrap();
+            let output = run_zeroclaw(config_dir.path(), &args);
+            let text = String::from_utf8_lossy(&output.stdout).into_owned()
+                + &String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?} must be refused");
+            assert!(
+                text.contains(&format!(
+                    "`zeroclaw {}` is not available in the local-agent-minimal profile",
+                    surface(entry)
+                )) && !text.contains("Usage:"),
+                "{args:?} must be refused naming `{}` without clap usage; got: {text}",
+                surface(entry)
+            );
+            assert!(
+                std::fs::read_dir(config_dir.path())
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "{args:?}: a refused command must not create config or state"
+            );
+        }
     }
 }
 
 #[test]
-fn shell_completions_omit_commands_the_profile_refuses() {
+fn generated_markdown_help_omits_every_refused_command() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["markdown-help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "markdown-help must work");
+    // Positive controls: kept siblings of the refused commands stay documented.
+    for kept in ["status", "channel list", "security status", "sop list"] {
+        assert!(
+            shows_command(&text, kept),
+            "`{kept}` must stay documented; got a document without it"
+        );
+    }
+    for entry in refused() {
+        assert!(
+            !shows_command(&text, &surface(entry)),
+            "markdown-help must not document refused `{}`",
+            surface(entry)
+        );
+    }
+    assert!(
+        !text.contains("bind-telegram") && !text.contains("HEALTHCHECK"),
+        "markdown-help must not carry refused-command examples or the health-check hint"
+    );
+}
+
+#[test]
+fn status_help_does_not_advertise_the_refused_exit_code_probe() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["status", "--help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "status help must work");
+    assert!(
+        !text.contains("HEALTHCHECK") && text.contains("unavailable in the local-agent-minimal"),
+        "status help must say exit-code is unavailable; got: {text}"
+    );
+}
+
+/// The text of fish `not __fish_seen_subcommand_from a b c` lists that belong to `parent`.
+fn fish_sibling_lists(text: &str, parent: &str) -> Vec<String> {
+    let marker = if parent.is_empty() {
+        "__fish_zeroclaw_needs_command".to_string()
+    } else {
+        format!("__fish_zeroclaw_using_subcommand {parent}; and not __fish_seen_subcommand_from ")
+    };
+    text.lines()
+        .filter(|line| line.contains(&marker))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn shell_completions_omit_every_refused_command() {
     let config_dir = tempfile::tempdir().unwrap();
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
         let output = run_zeroclaw(config_dir.path(), &["completions", shell]);
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(output.status.success(), "completions {shell} must work");
+        // Positive controls, written the way each shell names a kept nested command.
+        let kept = match shell {
+            "bash" | "zsh" => "__subcmd__sop__subcmd__list",
+            "fish" => "using_subcommand sop",
+            _ => "zeroclaw;sop;list",
+        };
         assert!(
-            text.contains("status"),
-            "{shell}: available commands stay completable"
+            text.contains(kept),
+            "{shell}: kept commands stay completable"
         );
-        for refused in [
-            "bind-telegram",
-            "zeroclaw__service",
-            "zeroclaw__daemon",
-            "zeroclaw__relay",
-            "'service'",
-            "\"service\"",
-            "'daemon'",
-            "\"daemon\"",
-            "'relay'",
-            "\"relay\"",
-        ] {
+        for entry in refused() {
+            let hit = |needle: &str| -> bool {
+                text.match_indices(needle).any(|(at, _)| {
+                    text[at + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| !(next.is_alphanumeric() || next == '-'))
+                })
+            };
+            let leaf = entry.path[entry.path.len() - 1];
+            let parent = entry.path[..entry.path.len() - 1].join(" ");
+            let found = match shell {
+                "bash" | "zsh" => hit(&format!("__subcmd__{}", entry.path.join("__subcmd__"))),
+                "fish" => {
+                    let lists = fish_sibling_lists(&text, &parent);
+                    lists.iter().any(|line| {
+                        line.contains(&format!("-a \"{leaf}\""))
+                            || line
+                                .split("__fish_seen_subcommand_from ")
+                                .nth(1)
+                                .is_some_and(|rest| {
+                                    rest.split('"')
+                                        .next()
+                                        .is_some_and(|names| names.split(' ').any(|n| n == leaf))
+                                })
+                    }) || (entry.path.len() > 1
+                        && text.contains(&format!(
+                            "__fish_zeroclaw_using_subcommand {}",
+                            entry.path.join(" ")
+                        )))
+                        || (entry.path.len() == 1
+                            && text.contains(&format!("__fish_zeroclaw_using_subcommand {leaf}")))
+                }
+                _ => hit(&format!("zeroclaw;{}", entry.path.join(";"))),
+            };
             assert!(
-                !text.contains(refused),
-                "{shell}: completions must not offer refused `{refused}`"
+                !found,
+                "{shell}: completions must not offer refused `{}`",
+                surface(entry)
             );
         }
     }
