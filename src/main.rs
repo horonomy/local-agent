@@ -9134,6 +9134,15 @@ const MINIMAL_UNAVAILABLE_COMMANDS: [&str; 8] = [
     "daemon", "gateway", "desktop", "acp", "service", "relay", "update", "locales",
 ];
 
+/// The `channel` help text without its runnable `channel bind-telegram` example.
+#[cfg(feature = "local-agent-minimal")]
+fn without_bind_telegram_example(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.contains("channel bind-telegram"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Marks the commands the minimal profile refuses so `--help` shows what is
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
@@ -9143,13 +9152,7 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
     cmd = cmd.mut_subcommand("channel", |channel| {
         let long_about = channel
             .get_long_about()
-            .map(ToString::to_string)
-            .map(|text| {
-                text.lines()
-                    .filter(|line| !line.contains("channel bind-telegram"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            });
+            .map(|text| without_bind_telegram_example(&text.to_string()));
         // `channel start` runs the channel runtime, which this profile refuses.
         let channel = channel
             .mut_subcommand("bind-telegram", |sub| sub.hide(true))
@@ -9209,7 +9212,12 @@ fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_documented_command(cmd: &clap::Command) -> clap::Command {
     let channel_pruned = cmd.clone().mut_subcommand("channel", |channel| {
-        without_subcommands(&channel, &["bind-telegram", "start"])
+        let pruned = without_subcommands(&channel, &["bind-telegram", "start"]);
+        // The rebuilt command copies the parent long_about, whose examples still show them.
+        match channel.get_long_about() {
+            Some(text) => pruned.long_about(without_bind_telegram_example(&text.to_string())),
+            None => pruned,
+        }
     });
     without_subcommands(&channel_pruned, &MINIMAL_UNAVAILABLE_COMMANDS)
 }
@@ -9273,8 +9281,14 @@ fn minimal_unavailable_request(
             .find(|c| *c == name)
     };
     let channel_bind = |rest: &[&str]| {
-        (rest.first() == Some(&"channel") && rest.get(1) == Some(&"bind-telegram"))
-            .then_some("channel bind-telegram")
+        if rest.first() != Some(&"channel") {
+            return None;
+        }
+        match rest.get(1) {
+            Some(&"bind-telegram") => Some("channel bind-telegram"),
+            Some(&"start") => Some("channel start"),
+            _ => None,
+        }
     };
     match positionals.as_slice() {
         ["help", rest @ ..] => rest
