@@ -473,17 +473,28 @@ fn status_exit_code_never_probes_a_gateway() {
 
 #[test]
 fn doctor_ignores_a_malformed_daemon_only_section() {
-    let output = run_with_config("[relay]\nenabled = \"not-a-bool\"\n", &["doctor"]);
-    // The doctor report is stdout; the config loader's own stderr warning is a separate channel.
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        !text.contains("relay"),
-        "minimal doctor must not report the daemon-only relay section; got: {text}"
-    );
-    assert!(
-        text.contains("[workspace]"),
-        "minimal doctor must still run its other checks; got: {text}"
-    );
+    for (section, toml) in [
+        ("relay", "[relay]\nenabled = \"not-a-bool\"\n"),
+        ("rpc", "[rpc]\nmax_local_connections = \"x\"\n"),
+        ("nodes", "[nodes]\nenabled = \"x\"\n"),
+    ] {
+        let output = run_with_config(toml, &["doctor"]);
+        // The doctor report is stdout; the config loader's own stderr warning is a separate channel.
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let config_block = text
+            .split("[config]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  [").next())
+            .unwrap_or_default();
+        assert!(
+            !config_block.contains(section),
+            "minimal doctor must not report the daemon-only `{section}` section; got: {text}"
+        );
+        assert!(
+            text.contains("[workspace]"),
+            "minimal doctor must still run its other checks; got: {text}"
+        );
+    }
 }
 
 /// Every refused command, in every way of asking for it, is refused before any setup: the
