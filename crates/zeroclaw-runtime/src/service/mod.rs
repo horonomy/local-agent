@@ -1966,6 +1966,16 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
         "DropInPaths",
         "-p",
         "ExecStart",
+        "-p",
+        "ExecStartPre",
+        "-p",
+        "ExecStartPost",
+        "-p",
+        "ExecStop",
+        "-p",
+        "ExecStopPost",
+        "-p",
+        "ExecReload",
     ];
     match host.run_probe("systemctl", args) {
         Ok(out) => classify_systemd_show(out.success, &out.text(), id, &file),
@@ -1973,7 +1983,7 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
     }
 }
 
-/// A drop-in directory for this unit in any user unit search directory, under the exact name or a
+/// A drop-in or dependency directory for this unit in any user unit search directory, under the exact name or a
 /// dash-truncated prefix (`local-.service.d`, `local-agent-.service.d`), which systemd also applies.
 fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> {
     let mut search: Vec<PathBuf> = Vec::new();
@@ -1984,7 +1994,16 @@ fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> 
             search.push(home.join(".local/share/systemd/user"));
         }
     }
+    for var in ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+        if let Some(base) = std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            search.push(base.join("systemd/user"));
+        }
+    }
     for fixed in [
+        "/etc/xdg/systemd/user",
         "/etc/systemd/user",
         "/run/systemd/user",
         "/usr/local/lib/systemd/user",
@@ -1994,7 +2013,14 @@ fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> 
         search.push(PathBuf::from(fixed));
     }
     let stem = unit.strip_suffix(".service").unwrap_or(unit);
-    let mut names = vec![format!("{unit}.d"), "service.d".to_string()];
+    // Drop-ins change what the unit runs; `.wants/.requires/.upholds` directories pull other units in.
+    let mut names = vec![
+        format!("{unit}.d"),
+        "service.d".to_string(),
+        format!("{unit}.wants"),
+        format!("{unit}.requires"),
+        format!("{unit}.upholds"),
+    ];
     let mut prefix = String::new();
     for part in stem.split_inclusive('-') {
         prefix.push_str(part);
@@ -2131,21 +2157,27 @@ fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
     running_state_with(host, config) == Some(true)
 }
 
+fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
+    running_state_for(host, &service_identity(config).ok()?)
+}
+
 /// `None` when the service manager could not be asked or answered with something unrecognised, so a
 /// caller that deletes state can tell "not running" from "unknown".
-fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
-    let id = service_identity(config).ok()?;
+fn running_state_for(host: &ServiceHost, id: &ServiceIdentity) -> Option<bool> {
     match host.os {
         HostOs::Macos => host
             .run_capture("launchctl", ["list"])
             .ok()
+            // `launchctl list` starts with a `PID  Status  Label` header; anything else is not an answer.
+            .filter(|out| out.lines().next().is_some_and(|l| l.contains("Label")))
             .map(|out| launchctl_list_running(&out, &id.launchd_label())),
         HostOs::Linux => host
-            .run_capture("systemctl", linux_systemd_action_args(&id, "is-active"))
+            .run_capture("systemctl", linux_systemd_action_args(id, "is-active"))
             .ok()
             .and_then(|out| match out.trim() {
-                "active" | "activating" | "reloading" => Some(true),
-                "inactive" | "failed" | "deactivating" | "unknown" => Some(false),
+                // `deactivating` is still stopping: not yet a stopped service.
+                "active" | "activating" | "reloading" | "deactivating" => Some(true),
+                "inactive" | "failed" | "unknown" => Some(false),
                 _ => None,
             }),
         HostOs::Windows => host
@@ -2154,6 +2186,7 @@ fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
                 ["/Query", "/TN", id.windows_task().as_str(), "/FO", "LIST"],
             )
             .ok()
+            .filter(|out| !out.trim().is_empty())
             .map(|out| out.contains("Running")),
     }
 }
@@ -2304,11 +2337,28 @@ fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Re
             );
             fail_if_only_a_legacy_definition_exists(host, "stop")
         }
-        _ => stop_verified(host, &id),
+        _ => {
+            stop_verified(host, &id)?;
+            confirm_stopped(host, &id, "stop")?;
+            println!("✅ Service stopped");
+            Ok(())
+        }
     }
 }
 
-/// Stops a unit whose definition was verified as ours; failures are ignored (it may not be running).
+/// A stop request that the manager rejected, or an answer that cannot be read, is not a stop.
+fn confirm_stopped(host: &ServiceHost, id: &ServiceIdentity, action: &str) -> Result<()> {
+    if running_state_for(host, id) == Some(false) {
+        return Ok(());
+    }
+    bail!(
+        "The Local Agent service for {} is still running, or its state could not be read, after the stop request; {action} did not complete. Stop it, then try again.",
+        id.canonical_dir()
+    )
+}
+
+/// Asks the manager to stop a unit whose definition was verified as ours. Rejections are ignored here
+/// (it may not be running); callers confirm the result with `confirm_stopped`.
 fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     match host.os {
         HostOs::Macos => {
@@ -2325,7 +2375,6 @@ fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
             let _ = host.run_checked("schtasks", ["/End", "/TN", id.windows_task().as_str()]);
         }
     }
-    println!("✅ Service stopped");
     Ok(())
 }
 
@@ -2720,12 +2769,7 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     }
     stop_verified(host, &id)?;
     // A stop that failed is not a reason to delete the definition under a job that still runs.
-    if running_state_with(host, config) != Some(false) {
-        bail!(
-            "The Local Agent service for {} is still running, or its state could not be read, after the stop request; its definition was left in place. Stop it, then run uninstall again.",
-            id.canonical_dir()
-        );
-    }
+    confirm_stopped(host, &id, "uninstall")?;
 
     match host.os {
         HostOs::Macos => {
@@ -2745,6 +2789,9 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
         }
         HostOs::Linux => {
             let file = host.linux_service_file(&id.systemd_unit())?;
+            // Drop the enablement symlink while the unit still exists; a failure leaves a dangling
+            // link that systemd ignores, so it is not fatal.
+            let _ = host.run_checked("systemctl", linux_systemd_action_args(&id, "disable"));
             // As on macOS, the file is removed only if it is still exactly what this build wrote.
             match probe_unit_on_disk(host, &id) {
                 Ownership::Ours => fs::remove_file(&file)
@@ -2755,7 +2802,7 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
                     file.display()
                 ),
             }
-            let _ = host.run_checked("systemctl", ["--user", "daemon-reload"]);
+            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
             println!("✅ Service uninstalled ({})", file.display());
         }
         HostOs::Windows => {
@@ -2789,6 +2836,17 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     // The destination is checked again immediately before the write, narrowing the window in which a
     // definition created after the first probe could be replaced.
     refuse_unless_ours_or_absent(probe_plist_on_disk(host, id), id, "replace")?;
+    // A verified job of ours that was installed from another executable path would stay loaded under
+    // the old path and then fail the executable check on every later stop, restart or uninstall, so
+    // it is stopped before its definition is replaced.
+    let previous = fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| identity::plist_executable(&text));
+    if previous.is_some_and(|old| old != exe.to_string_lossy()) {
+        stop_verified(host, id)?;
+        confirm_stopped(host, id, "replace")?;
+        println!("ℹ️  Stopped the job installed from the previous executable path");
+    }
     write_definition(&file, &plist)?;
     println!("✅ Installed launchd service: {}", file.display());
     println!("   Start with: zeroclaw service start");
@@ -2867,6 +2925,9 @@ fn install_linux_systemd(host: &ServiceHost, id: &ServiceIdentity) -> Result<()>
     }
 
     let exe = host.exe_path()?;
+    // systemd shows ExecStart as ` ; `-separated text, so an executable path that carries a `;` could
+    // not be read back and the owner would be locked out of stop and uninstall.
+    identity::reject_unsafe_path_text(&exe.to_string_lossy())?;
     refuse_unless_ours_or_absent(probe_unit_on_disk(host, id), id, "replace")?;
     write_definition(&file, &render_systemd_unit(&exe, id))?;
     host.run_checked("systemctl", ["--user", "daemon-reload"])?;

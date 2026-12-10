@@ -169,7 +169,7 @@ impl Fixture {
 
     fn systemd_show(&self) -> String {
         format!(
-            "systemctl --user show {} -p LoadState -p FragmentPath -p DropInPaths -p ExecStart",
+            "systemctl --user show {} -p LoadState -p FragmentPath -p DropInPaths -p ExecStart -p ExecStartPre -p ExecStartPost -p ExecStop -p ExecStopPost -p ExecReload",
             self.id.systemd_unit()
         )
     }
@@ -201,7 +201,7 @@ impl Fixture {
 
     fn systemd_loaded_ours(&self) -> CommandOutput {
         stdout(&format!(
-            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/opt/zc/bin/zeroclaw ; argv[]=/opt/zc/bin/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\n",
+            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/opt/zc/bin/zeroclaw ; argv[]=/opt/zc/bin/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n",
             unit = self.unit().display(),
             dir = self.id.canonical_dir(),
         ))
@@ -209,7 +209,7 @@ impl Fixture {
 
     fn systemd_loaded_foreign(&self) -> CommandOutput {
         stdout(&format!(
-            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/bin/other ; argv[]=/bin/other daemon ; ignore_errors=no }}\n",
+            "LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/bin/other ; argv[]=/bin/other daemon ; ignore_errors=no }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n",
             unit = self.unit().display(),
         ))
     }
@@ -229,6 +229,9 @@ impl Fixture {
         failing("ERROR: The system cannot find the file specified.")
     }
 }
+
+/// `launchctl list` with a header and no job of ours: a positive answer that nothing runs.
+const LAUNCHCTL_LIST_IDLE: &str = "PID\tStatus\tLabel\n";
 
 fn stdout(text: &str) -> CommandOutput {
     CommandOutput {
@@ -480,6 +483,7 @@ fn macos_stop_disables_then_boots_out_the_verified_label_and_ignores_failures() 
         &format!("launchctl disable {}", f.launchd_target()),
         vec![failing("not loaded")],
     );
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
     fs::create_dir_all(f.plist().parent().unwrap()).unwrap();
     fs::write(
         f.plist(),
@@ -499,6 +503,8 @@ fn macos_stop_disables_then_boots_out_the_verified_label_and_ignores_failures() 
             f.launchd_print(),
             format!("launchctl disable {}", f.launchd_target()),
             format!("launchctl bootout {}", f.launchd_target()),
+            // The stop is reported only after the manager confirms the job is gone.
+            "launchctl list".to_string(),
         ]
     );
 }
@@ -564,7 +570,10 @@ fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
     let f = fixture(HostOs::Macos);
     f.script(
         "launchctl list",
-        vec![stdout(&format!("123\t0\t{}\n", f.id.launchd_label()))],
+        vec![stdout(&format!(
+            "PID\tStatus\tLabel\n123\t0\t{}\n",
+            f.id.launchd_label()
+        ))],
     );
     status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     assert!(is_running_with(&f.host, &f.config));
@@ -574,7 +583,9 @@ fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
     let other = fixture(HostOs::Macos);
     other.script(
         "launchctl list",
-        vec![stdout(&format!("123\t0\t{LEGACY_LAUNCHD_LABEL}\n"))],
+        vec![stdout(&format!(
+            "PID\tStatus\tLabel\n123\t0\t{LEGACY_LAUNCHD_LABEL}\n"
+        ))],
     );
     assert!(!is_running_with(&other.host, &other.config));
 }
@@ -587,6 +598,7 @@ fn macos_uninstall_verifies_stops_then_removes_the_plist() {
     assert!(f.plist().exists());
     f.clear_calls();
     f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
 
     uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
@@ -740,6 +752,10 @@ fn linux_systemd_stop_verifies_then_stops_and_ignores_failure() {
         &format!("systemctl --user stop {}", f.id.systemd_unit()),
         vec![failing("x")],
     );
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("inactive\n")],
+    );
     stop_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert_eq!(
@@ -747,6 +763,7 @@ fn linux_systemd_stop_verifies_then_stops_and_ignores_failure() {
         vec![
             f.systemd_show(),
             format!("systemctl --user stop {}", f.id.systemd_unit()),
+            format!("systemctl --user is-active {}", f.id.systemd_unit()),
         ]
     );
 }
@@ -828,6 +845,7 @@ fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
             f.systemd_show(),
             format!("systemctl --user stop {}", f.id.systemd_unit()),
             format!("systemctl --user is-active {}", f.id.systemd_unit()),
+            format!("systemctl --user disable {}", f.id.systemd_unit()),
             "systemctl --user daemon-reload".to_string(),
         ]
     );
@@ -837,6 +855,83 @@ fn linux_systemd_uninstall_verifies_stops_removes_unit_and_reloads() {
 fn linux_systemd_uninstall_keeps_the_unit_when_the_state_cannot_be_read() {
     let f = installed_linux();
     // No scripted `is-active` answer: the manager said nothing recognisable after the stop.
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(f.unit().exists());
+}
+
+#[test]
+fn macos_stop_fails_when_the_manager_still_lists_the_job_or_answers_nothing_readable() {
+    for kind in ["listed", "empty", "garbage"] {
+        let f = fixture(HostOs::Macos);
+        let answer = match kind {
+            "listed" => format!("PID\tStatus\tLabel\n123\t0\t{}\n", f.id.launchd_label()),
+            "empty" => String::new(),
+            _ => "launchctl: oops\n".to_string(),
+        };
+        f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+        install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+        f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+        f.script("launchctl list", vec![stdout(&answer)]);
+        assert!(
+            stop_with(&f.host, &f.config, InitSystem::Auto).is_err(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn linux_systemd_stop_fails_while_the_unit_is_deactivating() {
+    let f = installed_linux();
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("deactivating\n")],
+    );
+    assert!(stop_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+}
+
+#[test]
+fn macos_reinstall_from_another_executable_stops_the_old_job_first() {
+    let mut f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
+    f.host.exe = Some(PathBuf::from("/opt/zc2/bin/zeroclaw"));
+
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+
+    let calls = f.calls();
+    assert!(
+        calls.contains(&format!("launchctl bootout {}", f.launchd_target())),
+        "{calls:?}"
+    );
+    assert!(
+        fs::read_to_string(f.plist())
+            .unwrap()
+            .contains("/opt/zc2/bin/zeroclaw")
+    );
+}
+
+#[test]
+fn linux_systemd_install_refuses_an_executable_path_it_could_not_read_back() {
+    let mut f = fixture(HostOs::Linux);
+    f.script(&f.systemd_show(), vec![f.systemd_absent()]);
+    f.host.exe = Some(PathBuf::from("/opt/a ; b/zeroclaw"));
+    assert!(install_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(!f.unit().exists());
+}
+
+#[test]
+fn linux_systemd_wants_dir_next_to_the_unit_is_not_ours() {
+    let f = installed_linux();
+    fs::create_dir_all(
+        f.unit()
+            .parent()
+            .unwrap()
+            .join(format!("{}.wants", f.id.systemd_unit())),
+    )
+    .unwrap();
     assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
     assert!(f.unit().exists());
 }
@@ -953,6 +1048,10 @@ fn windows_install_refuses_when_task_is_not_replaceable() {
 fn windows_start_stop_restart_verify_the_task_first() {
     let f = fixture(HostOs::Windows);
     f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
+    f.script(
+        &format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task()),
+        vec![stdout("Status: Ready\n")],
+    );
     start_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     stop_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     restart_with(&f.host, &f.config, InitSystem::Auto).unwrap();
@@ -965,6 +1064,7 @@ fn windows_start_stop_restart_verify_the_task_first() {
             format!("schtasks /Run /TN '{task}'"),
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
+            format!("schtasks /Query /TN '{task}' /FO LIST"),
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
             format!("schtasks /Run /TN '{task}'"),
@@ -1010,6 +1110,10 @@ fn windows_is_running_queries_schtasks_list() {
 fn windows_uninstall_verifies_ends_then_deletes_task_and_leaves_the_shared_wrappers() {
     let f = fixture(HostOs::Windows);
     f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
+    f.script(
+        &format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task()),
+        vec![stdout("Status: Ready\n")],
+    );
     let dir = f.config_dir();
     fs::create_dir_all(dir.join("logs")).unwrap();
     fs::write(dir.join("zeroclaw-daemon.cmd"), "").unwrap();
@@ -1042,7 +1146,10 @@ fn uninstall_keeps_the_definition_when_the_service_is_still_running_after_stop()
     // The stop was ignored: launchd still lists the job with a PID.
     f.script(
         "launchctl list",
-        vec![stdout(&format!("123\t0\t{}\n", f.id.launchd_label()))],
+        vec![stdout(&format!(
+            "PID\tStatus\tLabel\n123\t0\t{}\n",
+            f.id.launchd_label()
+        ))],
     );
 
     let error = uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap_err();
