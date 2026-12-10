@@ -135,6 +135,10 @@ impl DoctorScope {
         let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
         // The relay, WSS, enrollment and tunnel sections and the A2A server only serve a
         // running daemon; a build without one has nothing of theirs to repair.
+        // The loader drops a malformed `[a2a.server]` as the whole top-level `a2a` key, which
+        // also holds `[a2a.client]` (an outbound surface a minimal build may use), so a dropped
+        // `a2a` cannot be told apart from a client problem and is deliberately still reported.
+        // Only the dotted validation-warning paths under `a2a.server` are scoped out.
         let daemon_only = ["relay", "wss", "enroll", "tunnel", "a2a.server"]
             .iter()
             .any(|root| under(root));
@@ -2772,6 +2776,33 @@ mod tests {
     }
 
     #[test]
+    fn real_loader_output_for_malformed_daemon_sections_is_scoped_as_documented() {
+        let load =
+            zeroclaw_config::migration::migrate_to_current_salvaged("[relay]\nenabled = \"x\"\n");
+        assert_eq!(load.dropped, vec!["relay".to_string()]);
+        let mut items = Vec::new();
+        let config = Config {
+            degraded_sections: load.dropped,
+            ..Default::default()
+        };
+        check_degraded_sections(&config, &mut items, DoctorScope::MINIMAL);
+        assert!(items.is_empty(), "relay is daemon-only");
+
+        // A malformed `[a2a.server]` is dropped as the whole `a2a` key, client included.
+        let load = zeroclaw_config::migration::migrate_to_current_salvaged(
+            "[a2a.server]\nenabled = \"x\"\n",
+        );
+        assert_eq!(load.dropped, vec!["a2a".to_string()]);
+        let config = Config {
+            degraded_sections: load.dropped,
+            ..Default::default()
+        };
+        let mut items = Vec::new();
+        check_degraded_sections(&config, &mut items, DoctorScope::MINIMAL);
+        assert_eq!(items.len(), 1, "a dropped `a2a` may hide a client problem");
+    }
+
+    #[test]
     fn scope_knows_which_paths_belong_to_an_absent_surface() {
         let minimal = DoctorScope::MINIMAL;
         assert!(minimal.lacks_surface_of("channels"));
@@ -2800,6 +2831,7 @@ mod tests {
         }
         assert!(!minimal.lacks_surface_of("relay_extra"));
         assert!(!minimal.lacks_surface_of("a2a.client"));
+        assert!(!minimal.lacks_surface_of("a2a"));
         assert!(!DoctorScope::FULL.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(!minimal.lacks_surface_of("memory"));
         assert!(!DoctorScope::FULL.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
