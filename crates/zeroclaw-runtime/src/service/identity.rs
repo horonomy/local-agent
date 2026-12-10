@@ -115,7 +115,7 @@ impl ServiceIdentity {
 /// manager or XML reader would interpret instead of carrying through is refused rather than escaped:
 /// control characters (a newline changes the unit's line structure), `$` and `%` (expanded when the
 /// unit runs), `;` (systemd's `ExecStart` display separates commands with ` ; `), `"` (ends a quoted argument) and, outside Windows, a backslash.
-fn reject_unsafe_path_text(path: &str) -> Result<()> {
+pub(crate) fn reject_unsafe_path_text(path: &str) -> Result<()> {
     let backslash_is_text = cfg!(windows);
     match path.chars().find(|c| {
         c.is_control() || matches!(c, '$' | '%' | '"' | ';') || (!backslash_is_text && *c == '\\')
@@ -211,7 +211,7 @@ fn runs_exactly(argv: &[String], dir: &str, command: &str, runner: &str) -> bool
     )
 }
 
-/// `systemctl --user show <unit> -p LoadState -p FragmentPath -p DropInPaths -p ExecStart`.
+/// `systemctl --user show <unit> -p LoadState -p FragmentPath -p DropInPaths -p ExecStart` plus the Exec hook properties.
 ///
 /// Loaded and ours only when systemd loaded exactly `unit_file` (the definition verified on disk),
 /// reports an empty `DropInPaths`, and its single command is `<exe> --config-dir <dir> daemon`
@@ -255,6 +255,26 @@ pub(crate) fn classify_systemd_show(
             );
         }
         None => return Ownership::Unverifiable("systemctl show has no DropInPaths".into()),
+    }
+    // Hooks the unit file on disk does not carry would run from a cached definition on stop/reload.
+    for hook in [
+        "ExecStartPre",
+        "ExecStartPost",
+        "ExecStop",
+        "ExecStopPost",
+        "ExecReload",
+    ] {
+        match property(output, hook) {
+            Some("") => {}
+            Some(_) => {
+                return Ownership::Foreign(format!(
+                    "the loaded unit carries {hook} commands this build does not write"
+                ));
+            }
+            None => {
+                return Ownership::Unverifiable(format!("systemctl show has no {hook}"));
+            }
+        }
     }
     let Some(exec) = property(output, "ExecStart") else {
         return Ownership::Unverifiable("systemctl show has no ExecStart".into());
@@ -668,7 +688,7 @@ mod tests {
 
     fn systemd_show(load: &str, drop_ins: &str, argv: &str) -> String {
         format!(
-            "LoadState={load}\nFragmentPath={UNIT_FILE}\nDropInPaths={drop_ins}\nExecStart={{ path=/bin/zeroclaw ; argv[]={argv} ; ignore_errors=no ; start_time=[n/a] }}\n"
+            "LoadState={load}\nFragmentPath={UNIT_FILE}\nDropInPaths={drop_ins}\nExecStart={{ path=/bin/zeroclaw ; argv[]={argv} ; ignore_errors=no ; start_time=[n/a] }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n"
         )
     }
 
@@ -756,6 +776,40 @@ mod tests {
             classify_systemd_show(true, &swapped, &id, unit),
             Ownership::Foreign(_)
         ));
+    }
+
+    #[test]
+    fn a_loaded_unit_with_cached_exec_hooks_is_not_ours() {
+        let id = identity();
+        let unit = Path::new(UNIT_FILE);
+        let argv = "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon";
+        for hook in [
+            "ExecStartPre",
+            "ExecStartPost",
+            "ExecStop",
+            "ExecStopPost",
+            "ExecReload",
+        ] {
+            let with_hook = systemd_show("loaded", "", argv).replace(
+                &format!("{hook}=\n"),
+                &format!("{hook}={{ path=/bin/x ; argv[]=/bin/x }}\n"),
+            );
+            assert!(
+                matches!(
+                    classify_systemd_show(true, &with_hook, &id, unit),
+                    Ownership::Foreign(_)
+                ),
+                "{hook}"
+            );
+            let missing = systemd_show("loaded", "", argv).replace(&format!("{hook}=\n"), "");
+            assert!(
+                matches!(
+                    classify_systemd_show(true, &missing, &id, unit),
+                    Ownership::Unverifiable(_)
+                ),
+                "{hook}"
+            );
+        }
     }
 
     #[test]
