@@ -408,6 +408,9 @@ fn unavailable_commands_are_refused_in_every_form() {
         vec!["service", "no-such-subcommand"],
         vec!["channel", "bind-telegram", "--help"],
         vec!["help", "channel", "bind-telegram"],
+        vec!["channel", "start", "--help"],
+        vec!["channel", "start", "-h"],
+        vec!["help", "channel", "start"],
         vec!["daemon", "--no-such-flag"],
     ] {
         let config_dir = tempfile::tempdir().unwrap();
@@ -500,6 +503,10 @@ fn generated_markdown_help_omits_commands_the_profile_refuses() {
     assert!(
         text.contains("`zeroclaw status`"),
         "available commands stay documented; got: {text}"
+    );
+    assert!(
+        !text.contains("bind-telegram"),
+        "markdown-help must not show the runnable bind-telegram example; got: {text}"
     );
     for refused in [
         "service",
