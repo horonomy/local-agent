@@ -20,6 +20,9 @@ pub struct DaemonOnlySection {
     pub enabled_violation: fn(&Config) -> Option<String>,
     /// Dotted paths below the section that a command available without a daemon still reads.
     pub read_locally: &'static [&'static str],
+    /// The commands (as `zeroclaw <command>`) that read `read_locally`; empty exactly when
+    /// `read_locally` is. A test checks each is still available in the minimal profile.
+    pub local_readers: &'static [&'static str],
 }
 
 /// Whether `path` is `root` or lies below it.
@@ -55,23 +58,40 @@ fn never(_: &Config) -> Option<String> {
 // Locally read fields, by the available command that reads them:
 // - `wss.client_auth` (`crl_path`): `security issue-client-cert`, `revoke-client-cert`,
 //   `list-client-certs` locate the revoked-certificate list through it.
-// - `relay.enabled`, `relay.url`, `relay.node_id`: `security issue-client-cert` prints relay
-//   guidance from them.
+// - `relay.enabled`, `relay.url`, `relay.node_id`, `relay.relay_host`, `relay.relay_insecure`,
+//   `relay.relay_ca_path`: `security issue-client-cert` prints relay guidance and the
+//   `--relay-host/--relay-insecure/--relay-ca` flags from them.
+// `acp` is not listed: it is dual-use (`agents rename|delete` read `acp.default_agent`
+// offline), so a malformed `[acp]` is reported in every build.
 pub const DAEMON_ONLY_SECTIONS: &[DaemonOnlySection] = &[
     DaemonOnlySection {
         path: "wss",
         enabled_violation: |c| c.wss.enabled.then(|| "[wss] enabled".to_string()),
         read_locally: &["wss.client_auth"],
+        local_readers: &[
+            "security issue-client-cert",
+            "security revoke-client-cert",
+            "security list-client-certs",
+        ],
     },
     DaemonOnlySection {
         path: "relay",
         enabled_violation: |c| c.relay.enabled.then(|| "[relay] enabled".to_string()),
-        read_locally: &["relay.enabled", "relay.url", "relay.node_id"],
+        read_locally: &[
+            "relay.enabled",
+            "relay.url",
+            "relay.node_id",
+            "relay.relay_host",
+            "relay.relay_insecure",
+            "relay.relay_ca_path",
+        ],
+        local_readers: &["security issue-client-cert"],
     },
     DaemonOnlySection {
         path: "enroll",
         enabled_violation: |c| c.enroll.enabled.then(|| "[enroll] enabled".to_string()),
         read_locally: &[],
+        local_readers: &[],
     },
     DaemonOnlySection {
         path: "a2a.server",
@@ -82,6 +102,7 @@ pub const DAEMON_ONLY_SECTIONS: &[DaemonOnlySection] = &[
                 .then(|| "[a2a.server] enabled".to_string())
         },
         read_locally: &[],
+        local_readers: &[],
     },
     DaemonOnlySection {
         path: "tunnel",
@@ -90,24 +111,21 @@ pub const DAEMON_ONLY_SECTIONS: &[DaemonOnlySection] = &[
                 .then(|| format!("[tunnel] provider {}", c.tunnel.tunnel_provider))
         },
         read_locally: &[],
+        local_readers: &[],
     },
     // The local IPC listener's connection ceiling.
     DaemonOnlySection {
         path: "rpc",
         enabled_violation: never,
         read_locally: &[],
+        local_readers: &[],
     },
     // Dynamic node discovery is a gateway endpoint (`/ws/nodes`).
     DaemonOnlySection {
         path: "nodes",
         enabled_violation: never,
         read_locally: &[],
-    },
-    // The ACP server only runs behind `zeroclaw acp` or the gateway.
-    DaemonOnlySection {
-        path: "acp",
-        enabled_violation: never,
-        read_locally: &[],
+        local_readers: &[],
     },
 ];
 
@@ -120,6 +138,26 @@ mod tests {
             .iter()
             .find(|section| section.path == path)
             .unwrap()
+    }
+
+    #[test]
+    fn local_readers_are_declared_exactly_when_fields_are_read_locally() {
+        for section in DAEMON_ONLY_SECTIONS {
+            assert_eq!(
+                section.read_locally.is_empty(),
+                section.local_readers.is_empty(),
+                "`{}`: declare the available command that reads each locally read field",
+                section.path
+            );
+            for read in section.read_locally {
+                assert!(
+                    is_under(read, section.path),
+                    "`{read}` must lie below `{}`",
+                    section.path
+                );
+            }
+        }
+        assert!(DAEMON_ONLY_SECTIONS.iter().all(|s| s.path != "acp"));
     }
 
     #[test]
