@@ -493,13 +493,11 @@ fn every_refused_command_is_refused_in_every_form() {
     for entry in refused() {
         let path: Vec<&str> = entry.path.to_vec();
         let mut forms: Vec<Vec<&str>> = vec![path.clone()];
-        let mut with = |extra: &[&str]| {
+        for flag in ["--help", "-h"] {
             let mut form = path.clone();
-            form.extend_from_slice(extra);
+            form.push(flag);
             forms.push(form);
-        };
-        with(&["--help"]);
-        with(&["-h"]);
+        }
         let mut help_first = vec!["help"];
         help_first.extend(path.iter().copied());
         forms.push(help_first);
