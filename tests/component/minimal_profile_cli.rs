@@ -71,6 +71,10 @@ fn ingress_commands_are_refused_before_any_setup() {
             stderr.contains("https://github.com/horonomy/local-agent/releases"),
             "refusal for `{surface}` must point at the Local Agent releases; got: {stderr}"
         );
+        assert!(
+            !stderr.contains("lists the builds that include it"),
+            "refusal for `{surface}` must not claim releases publish a build with it; got: {stderr}"
+        );
     }
 }
 

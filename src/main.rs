@@ -9741,8 +9741,8 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         bail!(
             "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
              has no daemon, gateway, relay, service, desktop companion or channel-listener \
-             surface. The Local Agent releases page lists the builds that include it: \
-             https://github.com/horonomy/local-agent/releases"
+             surface. Local Agent releases do not currently publish a build that includes it \
+             (releases: https://github.com/horonomy/local-agent/releases)"
         );
     }
 
