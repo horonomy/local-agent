@@ -9090,24 +9090,11 @@ fn minimal_profile_provider_override_approved(config: &Config, requested: &str) 
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
     let mut violations = Vec::new();
-    if config.wss.enabled {
-        violations.push("[wss] enabled".to_string());
-    }
-    if config.relay.enabled {
-        violations.push("[relay] enabled".to_string());
-    }
-    if config.enroll.enabled {
-        violations.push("[enroll] enabled".to_string());
-    }
-    if config.a2a.server.enabled {
-        violations.push("[a2a.server] enabled".to_string());
-    }
-    if config.tunnel.tunnel_provider != "none" {
-        violations.push(format!(
-            "[tunnel] provider {}",
-            config.tunnel.tunnel_provider
-        ));
-    }
+    violations.extend(
+        zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
+            .iter()
+            .filter_map(|section| (section.enabled_violation)(config)),
+    );
     for channel in zeroclaw_channels::listing::configured_uncompiled_channels(&config.channels) {
         violations.push(format!("[channels.{}] configured", channel.config_key));
     }

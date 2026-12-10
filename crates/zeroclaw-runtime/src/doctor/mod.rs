@@ -133,15 +133,16 @@ impl DoctorScope {
         // The A2A agent card is served by the gateway, so its skill advertising is a gateway concern.
         let mut segments = path.split('.');
         let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
-        // The relay, WSS, enrollment and tunnel sections and the A2A server only serve a
-        // running daemon; a build without one has nothing of theirs to repair.
+        // The sections only a daemon, gateway, relay or listener reads
+        // (`zeroclaw_config::daemon_sections`, the list the minimal profile's config refusal
+        // also uses): a build without a daemon has nothing of theirs to repair.
         // The loader drops a malformed `[a2a.server]` as the whole top-level `a2a` key, which
         // also holds `[a2a.client]` (an outbound surface a minimal build may use), so a dropped
         // `a2a` cannot be told apart from a client problem and is deliberately still reported.
         // Only the dotted validation-warning paths under `a2a.server` are scoped out.
-        let daemon_only = ["relay", "wss", "enroll", "tunnel", "a2a.server"]
+        let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
             .iter()
-            .any(|root| under(root));
+            .any(|section| under(section.path));
         (!self.channels && under("channels"))
             || (!self.gateway && (under("gateway") || under_a2a))
             || (!self.daemon && daemon_only)
@@ -2775,31 +2776,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn real_loader_output_for_malformed_daemon_sections_is_scoped_as_documented() {
-        let load =
-            zeroclaw_config::migration::migrate_to_current_salvaged("[relay]\nenabled = \"x\"\n");
-        assert_eq!(load.dropped, vec!["relay".to_string()]);
-        let mut items = Vec::new();
-        let config = Config {
-            degraded_sections: load.dropped,
-            ..Default::default()
-        };
-        check_degraded_sections(&config, &mut items, DoctorScope::MINIMAL);
-        assert!(items.is_empty(), "relay is daemon-only");
+    /// A config that makes exactly this daemon-only section malformed, by its real TOML shape.
+    fn malformed_daemon_section(path: &str) -> &'static str {
+        match path {
+            "wss" => "[wss]\nenabled = \"x\"\n",
+            "relay" => "[relay]\nenabled = \"x\"\n",
+            "enroll" => "[enroll]\nenabled = \"x\"\n",
+            "a2a.server" => "[a2a.server]\nenabled = \"x\"\n",
+            "tunnel" => "[tunnel]\ntunnel_provider = 1\n",
+            "rpc" => "[rpc]\nmax_local_connections = \"x\"\n",
+            "nodes" => "[nodes]\nenabled = \"x\"\n",
+            "acp" => "[acp]\nmax_sessions = \"x\"\n",
+            other => panic!("add a malformed fixture for the daemon-only section `{other}`"),
+        }
+    }
 
-        // A malformed `[a2a.server]` is dropped as the whole `a2a` key, client included.
-        let load = zeroclaw_config::migration::migrate_to_current_salvaged(
-            "[a2a.server]\nenabled = \"x\"\n",
-        );
-        assert_eq!(load.dropped, vec!["a2a".to_string()]);
-        let config = Config {
-            degraded_sections: load.dropped,
-            ..Default::default()
-        };
-        let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items, DoctorScope::MINIMAL);
-        assert_eq!(items.len(), 1, "a dropped `a2a` may hide a client problem");
+    #[test]
+    fn every_daemon_only_section_is_scoped_from_real_loader_output() {
+        for section in zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(
+                malformed_daemon_section(section.path),
+            );
+            let root = section.path.split('.').next().unwrap();
+            assert_eq!(
+                load.dropped,
+                vec![root.to_string()],
+                "the loader drops `{}` as `{root}`",
+                section.path
+            );
+            let config = Config {
+                degraded_sections: load.dropped,
+                ..Default::default()
+            };
+            let mut full = Vec::new();
+            check_degraded_sections(&config, &mut full, DoctorScope::FULL);
+            assert_eq!(full.len(), 1, "a full build reports `{}`", section.path);
+            let mut minimal = Vec::new();
+            check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+            if section.path == "a2a.server" {
+                // The dropped key is the whole `a2a` section, which also holds `[a2a.client]`.
+                assert_eq!(
+                    minimal.len(),
+                    1,
+                    "a dropped `a2a` may hide a client problem"
+                );
+            } else {
+                assert!(
+                    minimal.is_empty(),
+                    "a build without a daemon must not report daemon-only `{}`",
+                    section.path
+                );
+            }
+        }
     }
 
     #[test]
@@ -2822,6 +2850,9 @@ mod tests {
             "enroll",
             "tunnel",
             "a2a.server",
+            "rpc",
+            "nodes",
+            "acp",
         ] {
             assert!(minimal.lacks_surface_of(daemon_only), "{daemon_only}");
             assert!(
