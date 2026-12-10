@@ -611,7 +611,12 @@ fn shell_completions_omit_every_refused_command() {
             let leaf = entry.path[entry.path.len() - 1];
             let parent = entry.path[..entry.path.len() - 1].join(" ");
             let found = match shell {
-                "bash" | "zsh" => hit(&format!("__subcmd__{}", entry.path.join("__subcmd__"))),
+                "bash" | "zsh" => {
+                    // Anchored at the root: `plugin update` also ends in `__subcmd__update`.
+                    let joined = entry.path.join("__subcmd__");
+                    hit(&format!("zeroclaw__subcmd__{joined}"))
+                        || hit(&format!("zeroclaw__subcmd__help__subcmd__{joined}"))
+                }
                 "fish" => {
                     let lists = fish_sibling_lists(&text, &parent);
                     lists.iter().any(|line| {
