@@ -332,13 +332,22 @@ const NO_LISTENER_SURFACE: &str = "has no daemon, gateway, relay, service, deskt
 const NO_DAEMON_TO_ASK: &str = "has no running daemon, gateway or relay for this command to \
      talk to. Build the standard profile (`cargo build --release`) to use it.";
 
+#[cfg(feature = "local-agent-minimal")]
+const NO_CLIENT_LISTENER: &str = "has no relay or WSS listener for clients to connect to, so it \
+     does not provision or manage their certificates. Build the standard profile \
+     (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_GATEWAY_FOR_DOCS: &str = "has no gateway to serve the API explorer. Build the standard \
+     profile (`cargo build --release`) to use it.";
+
 /// The one list of commands the minimal profile refuses. The raw argument guard, the parsed
 /// guard, the `--help` marking, the completion and markdown pruning and every test derive from
 /// it, so a command is refused, hidden and tested as a unit rather than per surface.
 ///
-/// Verbs kept out on purpose because they work on local state alone: `security status`,
-/// `security issue-client-cert`, `security revoke-client-cert`, `security list-client-certs`
-/// (certificate ledger files under the data dir), and `sop list|validate|show|graph|delete|rename`.
+/// Verbs kept out on purpose because they work on local state alone: `security status` and
+/// `sop list|validate|show|graph|delete|rename`. The client-certificate commands exist only to
+/// enrol clients to the relay/WSS listeners this profile lacks, so they are refused.
 #[cfg(feature = "local-agent-minimal")]
 pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
     RefusedCommand {
@@ -398,6 +407,23 @@ pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
         reason: NO_DAEMON_TO_ASK,
     },
     // The out-of-band approval verbs post to the configured gateway.
+    RefusedCommand {
+        path: &["security", "issue-client-cert"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    RefusedCommand {
+        path: &["security", "revoke-client-cert"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    RefusedCommand {
+        path: &["security", "list-client-certs"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    // `config docs` opens the gateway's API explorer.
+    RefusedCommand {
+        path: &["config", "docs"],
+        reason: NO_GATEWAY_FOR_DOCS,
+    },
     RefusedCommand {
         path: &["sop", "pending"],
         reason: NO_DAEMON_TO_ASK,

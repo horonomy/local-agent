@@ -55,37 +55,24 @@ fn never(_: &Config) -> Option<String> {
 /// `a2a.server` is `[a2a.server]` inside the top-level `a2a` section, which also holds the
 /// outbound `[a2a.client]`. The loader drops a malformed `[a2a.server]` as the whole `a2a` key,
 /// so a doctor cannot tell that drop from a client problem (see `DoctorScope`).
-// Locally read fields, by the available command that reads them:
-// - `wss.client_auth` (`crl_path`): `security issue-client-cert`, `revoke-client-cert`,
-//   `list-client-certs` locate the revoked-certificate list through it.
-// - `relay.enabled`, `relay.url`, `relay.node_id`, `relay.relay_host`, `relay.relay_insecure`,
-//   `relay.relay_ca_path`: `security issue-client-cert` prints relay guidance and the
-//   `--relay-host/--relay-insecure/--relay-ca` flags from them.
+// No section currently has a locally read field: the `security *-client-cert` commands that
+// read `wss.client_auth` and the relay fields exist only to enrol clients to the listeners a
+// daemon-less build lacks, so they are refused there. A command that reads a field again
+// would list it in `read_locally`/`local_readers`.
 // `acp` is not listed: it is dual-use (`agents rename|delete` read `acp.default_agent`
 // offline), so a malformed `[acp]` is reported in every build.
 pub const DAEMON_ONLY_SECTIONS: &[DaemonOnlySection] = &[
     DaemonOnlySection {
         path: "wss",
         enabled_violation: |c| c.wss.enabled.then(|| "[wss] enabled".to_string()),
-        read_locally: &["wss.client_auth"],
-        local_readers: &[
-            "security issue-client-cert",
-            "security revoke-client-cert",
-            "security list-client-certs",
-        ],
+        read_locally: &[],
+        local_readers: &[],
     },
     DaemonOnlySection {
         path: "relay",
         enabled_violation: |c| c.relay.enabled.then(|| "[relay] enabled".to_string()),
-        read_locally: &[
-            "relay.enabled",
-            "relay.url",
-            "relay.node_id",
-            "relay.relay_host",
-            "relay.relay_insecure",
-            "relay.relay_ca_path",
-        ],
-        local_readers: &["security issue-client-cert"],
+        read_locally: &[],
+        local_readers: &[],
     },
     DaemonOnlySection {
         path: "enroll",
@@ -162,17 +149,28 @@ mod tests {
 
     #[test]
     fn locally_read_fields_and_their_section_roots_are_not_covered() {
-        let wss = section("wss");
+        let reads_a_field = DaemonOnlySection {
+            path: "wss",
+            enabled_violation: never,
+            read_locally: &["wss.client_auth"],
+            local_readers: &["security x"],
+        };
         assert!(
-            !wss.covers("wss"),
+            !reads_a_field.covers("wss"),
             "a malformed field resets the whole root"
         );
-        assert!(!wss.covers("wss.client_auth"));
-        assert!(!wss.covers("wss.client_auth.crl_path"));
-        assert!(wss.covers("wss.bind_port"));
-        assert!(!wss.covers("channels"));
-        assert!(section("relay").covers("relay.control_url"));
-        assert!(!section("relay").covers("relay"));
+        assert!(!reads_a_field.covers("wss.client_auth"));
+        assert!(!reads_a_field.covers("wss.client_auth.crl_path"));
+        assert!(reads_a_field.covers("wss.bind"));
+        assert!(!reads_a_field.covers("channels"));
+        for section in DAEMON_ONLY_SECTIONS {
+            assert!(
+                section.covers(section.path),
+                "{} root is scoped",
+                section.path
+            );
+        }
+        assert!(section("relay").covers("relay.tofu"));
         assert!(section("rpc").covers("rpc"));
         assert!(!section("a2a.server").covers("a2a"));
         assert!(section("a2a.server").covers("a2a.server.enabled"));

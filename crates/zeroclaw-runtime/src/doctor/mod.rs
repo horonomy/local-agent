@@ -120,18 +120,6 @@ impl DoctorScope {
     };
 }
 
-/// Gateway fields a command available without a gateway still reads (`config docs` builds
-/// the documentation URL from them).
-const GATEWAY_READ_LOCALLY: [&str; 2] = ["gateway.host", "gateway.port"];
-
-/// Whether `path` is `root` or lies below it.
-fn under_path(root: &str, path: &str) -> bool {
-    path == root
-        || path
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('.'))
-}
-
 impl DoctorScope {
     /// Whether `path` (a config section or a dotted property path) belongs to a surface
     /// this build does not have, so reporting it would only describe something it lacks.
@@ -148,9 +136,8 @@ impl DoctorScope {
         // The sections only a daemon, gateway, relay or listener reads
         // (`zeroclaw_config::daemon_sections`, the list the minimal profile's config refusal
         // also uses): a build without a daemon has nothing of theirs to repair. A path that is,
-        // contains or lies below a field an available command still reads is kept (`wss` and
-        // `relay` for the `security *-client-cert` commands), because a malformed field resets
-        // its whole section.
+        // contains or lies below a field an available command still reads is kept, because a
+        // malformed field resets its whole section.
         // The loader drops a malformed `[a2a.server]` as the whole top-level `a2a` key, which
         // also holds `[a2a.client]` (an outbound surface a minimal build may use), so a dropped
         // `a2a` cannot be told apart from a client problem and is deliberately still reported.
@@ -158,14 +145,13 @@ impl DoctorScope {
         let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
             .iter()
             .any(|section| section.covers(path));
-        // `config docs` still reads the gateway address, so its fields and the root that
-        // resets them stay reported; the rest of `[gateway]` is listener-only.
-        let gateway = under("gateway")
-            && !GATEWAY_READ_LOCALLY
-                .iter()
-                .any(|read| under(read) || under_path(path, read));
-        (!self.channels && under("channels"))
-            || (!self.gateway && (gateway || under_a2a))
+        // Only a malformed channel entry (`channels.<type>.<alias>...`) concerns the channel
+        // runtime. The `channels` root and its own fields (`show_tool_calls`,
+        // `session_backend`, ...) change behaviour a channel-less build still has, and a
+        // malformed one resets the whole root, so those stay reported.
+        let channel_entry = under("channels") && path.split('.').count() >= 3;
+        (!self.channels && channel_entry)
+            || (!self.gateway && (under("gateway") || under_a2a))
             || (!self.daemon && daemon_only)
     }
 }
@@ -2781,11 +2767,12 @@ mod tests {
                 .any(|i| i.message.contains("channels.telegram.bad"))
         );
         assert!(minimal.iter().any(|i| i.message.contains("memory")));
-        // Whole-section names are surface roots too, not only dotted channel paths.
+        // The `channels` root resets the fields a channel-less build still reads, so it stays.
+        assert!(minimal.iter().any(|i| i.message.contains("`channels`")));
         assert_eq!(
             minimal.len(),
-            1,
-            "only the section this build has is reported: {:?}",
+            2,
+            "only what this build has is reported: {:?}",
             minimal.iter().map(|i| &i.message).collect::<Vec<_>>()
         );
 
@@ -2797,31 +2784,47 @@ mod tests {
         );
     }
 
-    /// A config that makes exactly this daemon-only section malformed, by its real TOML shape.
-    fn malformed_daemon_section(path: &str) -> &'static str {
+    /// Configs that each make exactly this daemon-only section malformed by one field, by its
+    /// real TOML shape. Daemon-only fields beyond `enabled` are included on purpose: a
+    /// relay-only or WSS-only typo must stay silent in a build without those listeners.
+    fn malformed_daemon_sections(path: &str) -> &'static [&'static str] {
         match path {
-            "wss" => "[wss]\nenabled = \"x\"\n",
-            "relay" => "[relay]\nenabled = \"x\"\n",
-            "enroll" => "[enroll]\nenabled = \"x\"\n",
-            "a2a.server" => "[a2a.server]\nenabled = \"x\"\n",
-            "tunnel" => "[tunnel]\ntunnel_provider = 1\n",
-            "rpc" => "[rpc]\nmax_local_connections = \"x\"\n",
-            "nodes" => "[nodes]\nenabled = \"x\"\n",
-            other => panic!("add a malformed fixture for the daemon-only section `{other}`"),
+            "wss" => &[
+                "[wss]\nenabled = \"x\"\n",
+                "[wss]\nport = \"x\"\n",
+                "[wss.client_auth]\ncrl_path = 1\n",
+            ],
+            "relay" => &[
+                "[relay]\nenabled = \"x\"\n",
+                "[relay]\ntofu = \"x\"\n",
+                "[relay]\nrelay_insecure = \"x\"\n",
+                "[relay]\nnode_id_rotation_days = \"x\"\n",
+            ],
+            "enroll" => &["[enroll]\nenabled = \"x\"\n"],
+            "a2a.server" => &["[a2a.server]\nenabled = \"x\"\n"],
+            "tunnel" => &["[tunnel]\ntunnel_provider = 1\n"],
+            "rpc" => &["[rpc]\nmax_local_connections = \"x\"\n"],
+            "nodes" => &["[nodes]\nenabled = \"x\"\n"],
+            other => panic!("add malformed fixtures for the daemon-only section `{other}`"),
         }
     }
 
     #[test]
     fn every_daemon_only_section_is_scoped_from_real_loader_output() {
-        for section in zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS {
-            let load = zeroclaw_config::migration::migrate_to_current_salvaged(
-                malformed_daemon_section(section.path),
-            );
+        for (section, toml) in zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
+            .iter()
+            .flat_map(|section| {
+                malformed_daemon_sections(section.path)
+                    .iter()
+                    .map(move |toml| (section, *toml))
+            })
+        {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
             let root = section.path.split('.').next().unwrap();
             assert_eq!(
                 load.dropped,
                 vec![root.to_string()],
-                "the loader drops `{}` as `{root}`",
+                "the loader drops `{}` ({toml:?}) as `{root}`",
                 section.path
             );
             let config = Config {
@@ -2859,35 +2862,48 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_channels_root_is_reported_without_channels() {
+        // A wrong-typed `channels.show_tool_calls` resets the whole root, including fields
+        // a channel-less build still reads, so the drop is reported.
+        for toml in [
+            "schema_version = 3\nchannels = 5\n",
+            "schema_version = 3\n[channels]\nshow_tool_calls = \"x\"\n",
+        ] {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
+            assert_eq!(load.dropped, vec!["channels".to_string()], "{toml:?}");
+            let config = Config {
+                degraded_sections: load.dropped,
+                ..Default::default()
+            };
+            let mut minimal = Vec::new();
+            check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+            assert_eq!(minimal.len(), 1, "{toml:?}");
+        }
+    }
+
+    #[test]
     fn scope_knows_which_paths_belong_to_an_absent_surface() {
         let minimal = DoctorScope::MINIMAL;
-        assert!(minimal.lacks_surface_of("channels"));
+        // The root and its own fields change behaviour a channel-less build still has.
+        assert!(!minimal.lacks_surface_of("channels"));
+        assert!(!minimal.lacks_surface_of("channels.show_tool_calls"));
         assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        assert!(minimal.lacks_surface_of("channels.telegram.bad"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
-        // `config docs` reads the gateway address, and a malformed field resets the root.
-        for read in ["gateway", "gateway.host", "gateway.port"] {
-            assert!(!minimal.lacks_surface_of(read), "{read}");
-        }
-
-        // A prefix match on the name alone would wrongly swallow unrelated sections.
+        assert!(minimal.lacks_surface_of("gateway"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
         assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(
             !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
         );
         assert!(!minimal.lacks_surface_of("channels_extra"));
-        // `security *-client-cert` read these, so they and their roots stay reported.
-        for read in [
+        for daemon_only in [
             "relay",
             "relay.url",
+            "relay.tofu",
             "wss",
-            "wss.client_auth",
             "wss.client_auth.crl_path",
-        ] {
-            assert!(!minimal.lacks_surface_of(read), "{read}");
-        }
-        for daemon_only in [
-            "relay.control_url",
-            "wss.bind_port",
+            "wss.port",
             "enroll",
             "tunnel",
             "a2a.server",
