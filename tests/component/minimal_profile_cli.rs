@@ -474,7 +474,6 @@ fn status_exit_code_never_probes_a_gateway() {
 #[test]
 fn doctor_ignores_a_malformed_daemon_only_section() {
     for (section, toml) in [
-        ("relay", "[relay]\nenabled = \"not-a-bool\"\n"),
         ("rpc", "[rpc]\nmax_local_connections = \"x\"\n"),
         ("nodes", "[nodes]\nenabled = \"x\"\n"),
     ] {
@@ -656,5 +655,27 @@ fn shell_completions_omit_every_refused_command() {
                 surface(entry)
             );
         }
+    }
+}
+
+/// `security issue-client-cert` reads `[relay]` and the `[wss].client_auth` list path, so a
+/// malformed one is a problem of this profile and doctor reports it.
+#[test]
+fn doctor_reports_a_malformed_section_an_available_command_reads() {
+    for (section, toml) in [
+        ("relay", "[relay]\nenabled = \"not-a-bool\"\n"),
+        ("wss", "[wss]\nenabled = \"x\"\n"),
+    ] {
+        let output = run_with_config(toml, &["doctor"]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let config_block = text
+            .split("[config]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  [").next())
+            .unwrap_or_default();
+        assert!(
+            config_block.contains(section),
+            "minimal doctor must report the malformed `{section}` section; got: {text}"
+        );
     }
 }
