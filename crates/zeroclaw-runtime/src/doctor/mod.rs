@@ -2862,15 +2862,19 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_channels_root_is_reported_without_channels() {
-        // A wrong-typed `channels.show_tool_calls` resets the whole root, including fields
-        // a channel-less build still reads, so the drop is reported.
-        for toml in [
-            "schema_version = 3\nchannels = 5\n",
-            "schema_version = 3\n[channels]\nshow_tool_calls = \"x\"\n",
+    fn a_dropped_channels_root_or_own_field_is_reported_without_channels() {
+        // A wrong-typed channels value resets fields a channel-less build still reads
+        // (`show_tool_calls`, `session_backend`), whether the loader drops the whole root or
+        // just that field, so the drop is reported.
+        for (toml, dropped) in [
+            ("schema_version = 3\nchannels = 5\n", "channels"),
+            (
+                "schema_version = 3\n[channels]\nshow_tool_calls = \"x\"\n",
+                "channels.show_tool_calls",
+            ),
         ] {
             let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
-            assert_eq!(load.dropped, vec!["channels".to_string()], "{toml:?}");
+            assert_eq!(load.dropped, vec![dropped.to_string()], "{toml:?}");
             let config = Config {
                 degraded_sections: load.dropped,
                 ..Default::default()
