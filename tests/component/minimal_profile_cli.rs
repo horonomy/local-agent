@@ -660,13 +660,16 @@ fn shell_completions_omit_every_refused_command() {
     }
 }
 
-/// `security issue-client-cert` reads `[relay]` and the `[wss].client_auth` list path, so a
-/// malformed one is a problem of this profile and doctor reports it.
+/// Relay-only and WSS-only fields belong to listeners this profile lacks (and the
+/// client-certificate commands that read them are refused), so a typo there stays silent in the
+/// doctor report on stdout.
 #[test]
-fn doctor_reports_a_malformed_section_an_available_command_reads() {
+fn doctor_stays_silent_about_relay_and_wss_only_fields() {
     for (section, toml) in [
-        ("relay", "[relay]\nenabled = \"not-a-bool\"\n"),
+        ("relay", "[relay]\ntofu = \"x\"\n"),
+        ("relay", "[relay]\nrelay_insecure = \"x\"\n"),
         ("wss", "[wss]\nenabled = \"x\"\n"),
+        ("wss", "[wss]\nport = \"x\"\n"),
     ] {
         let output = run_with_config(toml, &["doctor"]);
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -676,10 +679,46 @@ fn doctor_reports_a_malformed_section_an_available_command_reads() {
             .and_then(|rest| rest.split("\n  [").next())
             .unwrap_or_default();
         assert!(
-            config_block.contains(section),
-            "minimal doctor must report the malformed `{section}` section; got: {text}"
+            !config_block.contains(section),
+            "minimal doctor must not report `{toml}`; got: {text}"
+        );
+        assert!(
+            text.contains("[workspace]"),
+            "doctor must still run: {text}"
         );
     }
+}
+
+#[test]
+fn config_docs_is_refused_with_a_gateway_message_not_a_start_hint() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["config", "docs"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        text.contains("has no gateway to serve the API explorer")
+            && !text.contains("zeroclaw service start")
+            && !text.contains("zeroclaw daemon"),
+        "config docs must explain the missing gateway, not tell the user to start one; got: {text}"
+    );
+}
+
+/// A malformed `channels` root resets fields a channel-less build still reads
+/// (`show_tool_calls`, `session_backend`), so doctor reports it.
+#[test]
+fn doctor_reports_a_malformed_channels_root() {
+    let output = run_with_config("[channels]\nshow_tool_calls = \"x\"\n", &["doctor"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let config_block = text
+        .split("[config]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  [").next())
+        .unwrap_or_default();
+    assert!(
+        config_block.contains("channels"),
+        "minimal doctor must report the malformed channels root; got: {text}"
+    );
 }
 
 /// Every command a daemon-only config section is read by must still exist in this profile.
@@ -693,6 +732,14 @@ fn daemon_only_section_readers_are_available_commands() {
                     && path[..entry.path.len()] == *entry.path),
                 "`{reader}` reads `{}` but is refused in this profile",
                 section.path
+            );
+            let config_dir = tempfile::tempdir().unwrap();
+            let mut args = path.clone();
+            args.push("--help");
+            let output = run_zeroclaw(config_dir.path(), &args);
+            assert!(
+                output.status.success(),
+                "`{reader}` must exist in the command tree"
             );
         }
     }
