@@ -2773,7 +2773,7 @@ mod tests {
             degraded_sections: vec![
                 "channels.telegram.bad".to_string(),
                 "channels".to_string(),
-                "gateway".to_string(),
+                "gateway.web_dist_dir".to_string(),
                 "memory".to_string(),
             ],
             ..Default::default()
@@ -2871,13 +2871,9 @@ mod tests {
         (
             "channels",
             "channels_config",
-            "schema_version = 3\n[channels_config]\ntelegram = 5\n",
+            "schema_version = 3\nchannels_config = 5\n",
         ),
-        (
-            "channels",
-            "channels",
-            "schema_version = 3\n[channels]\ntelegram = 5\n",
-        ),
+        ("channels", "channels", "schema_version = 3\nchannels = 5\n"),
     ];
 
     #[test]
