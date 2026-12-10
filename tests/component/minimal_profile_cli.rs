@@ -472,6 +472,8 @@ fn status_exit_code_never_probes_a_gateway() {
 }
 
 #[test]
+// Asserts the doctor report on stdout; the config loader's own startup warning for a dropped
+// section goes to stderr and is a separate, shared behaviour.
 fn doctor_ignores_a_malformed_daemon_only_section() {
     for (section, toml) in [
         ("rpc", "[rpc]\nmax_local_connections = \"x\"\n"),
@@ -677,5 +679,21 @@ fn doctor_reports_a_malformed_section_an_available_command_reads() {
             config_block.contains(section),
             "minimal doctor must report the malformed `{section}` section; got: {text}"
         );
+    }
+}
+
+/// Every command a daemon-only config section is read by must still exist in this profile.
+#[test]
+fn daemon_only_section_readers_are_available_commands() {
+    for section in zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS {
+        for reader in section.local_readers {
+            let path: Vec<&str> = reader.split(' ').collect();
+            assert!(
+                !refused().any(|entry| path.len() >= entry.path.len()
+                    && path[..entry.path.len()] == *entry.path),
+                "`{reader}` reads `{}` but is refused in this profile",
+                section.path
+            );
+        }
     }
 }
