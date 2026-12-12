@@ -174,7 +174,9 @@ fn load_cli_strings_from_sources(
 /// claims (installers and packages Local Agent does not publish). Those messages describe what
 /// this product ships, so they always come from the bundled catalogue, never from a disk pack.
 fn disk_override_allowed(key: &str) -> bool {
-    !key.starts_with("cli-desktop")
+    // `cli-no-dashboard-in-build` is the CLI-only build's refusal of `desktop`, with the
+    // same install guidance.
+    !(key.starts_with("cli-desktop") || key == "cli-no-dashboard-in-build")
 }
 
 fn load_cli_ftl_sources(locale: &str) -> CliFtlSources {
@@ -878,6 +880,16 @@ mod tests {
             !map.get("cli-desktop-linux-pkg")
                 .is_some_and(|value| value.contains(".AppImage"))
         );
+
+        let stale_refusal = "cli-no-dashboard-in-build = Install from the upstream releases page";
+        let sources = CliFtlSources {
+            locale: "fr".to_string(),
+            disk: Some(stale_refusal.to_string()),
+            builtin: builtin_cli_ftl_source("fr"),
+        };
+        let rendered = format_cli_string_with_args(&sources, "cli-no-dashboard-in-build", &[])
+            .expect("the bundled catalogue defines the CLI-only refusal");
+        assert!(!rendered.contains("upstream releases page"), "{rendered}");
     }
 
     #[test]
