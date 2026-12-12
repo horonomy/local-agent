@@ -1082,6 +1082,23 @@ fn linux_systemd_reinstall_restores_the_previous_unit_when_the_reload_is_rejecte
 }
 
 #[test]
+fn linux_systemd_uninstall_restores_the_unit_when_the_final_reload_is_rejected() {
+    let f = installed_linux();
+    let before = fs::read_to_string(f.unit()).unwrap();
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("inactive\n")],
+    );
+    f.script(
+        "systemctl --user daemon-reload",
+        vec![failing("Failed to reload")],
+    );
+
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert_eq!(fs::read_to_string(f.unit()).unwrap(), before);
+}
+
+#[test]
 fn linux_systemd_install_refuses_an_executable_path_it_could_not_read_back() {
     let mut f = fixture(HostOs::Linux);
     f.script(&f.systemd_show(), vec![f.systemd_absent()]);

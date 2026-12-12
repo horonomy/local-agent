@@ -2454,7 +2454,12 @@ fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
             let target = launchd_target(host, id)?;
             // `disable` keeps launchd from relaunching it later (the persistent part of the old
             // `unload -w`); `bootout` removes the job. Both name the verified label and domain.
-            let _ = host.run_checked("launchctl", ["disable", target.as_str()]);
+            if let Err(error) = host.run_checked("launchctl", ["disable", target.as_str()]) {
+                eprintln!(
+                    "⚠️  launchd did not record the service as disabled ({error}); \
+                     it may be started again at the next login unless it is uninstalled."
+                );
+            }
             let _ = host.run_checked("launchctl", ["bootout", target.as_str()]);
         }
         HostOs::Linux => {
@@ -2909,16 +2914,29 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
                 eprintln!("⚠️  Could not disable the unit before removing it: {error}");
             }
             // As on macOS, the file is removed only if it is still exactly what this build wrote.
-            match probe_unit_on_disk(host, &id) {
-                Ownership::Ours => fs::remove_file(&file)
-                    .with_context(|| format!("Failed to remove {}", file.display()))?,
-                Ownership::Absent => {}
+            let removed = match probe_unit_on_disk(host, &id) {
+                Ownership::Ours => {
+                    let text = fs::read_to_string(&file).ok();
+                    fs::remove_file(&file)
+                        .with_context(|| format!("Failed to remove {}", file.display()))?;
+                    text
+                }
+                Ownership::Absent => None,
                 other => bail!(
                     "Left {} in place: it is no longer the verified definition ({other:?}).",
                     file.display()
                 ),
+            };
+            if let Err(error) = host.run_checked("systemctl", ["--user", "daemon-reload"]) {
+                // The manager may still hold the unit; with its file gone the next uninstall
+                // could no longer verify it, so the file is put back and the command can be retried.
+                if let Some(text) = removed {
+                    let _ = write_definition(&file, &text);
+                }
+                return Err(error.context(
+                    "systemd rejected the reload; the unit file was restored so uninstall can be retried",
+                ));
             }
-            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
             println!("✅ Service uninstalled ({})", file.display());
         }
         HostOs::Windows => {
