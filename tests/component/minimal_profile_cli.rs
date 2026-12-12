@@ -520,7 +520,7 @@ fn doctor_reports_a_malformed_gateway_section() {
 /// entry would otherwise reopen the command and drop its test cases together.
 #[test]
 fn every_known_daemon_only_command_is_still_refused_independently_of_the_table() {
-    let known: [&[&str]; 14] = [
+    let known: [&[&str]; 13] = [
         &["daemon"],
         &["gateway"],
         &["service"],
