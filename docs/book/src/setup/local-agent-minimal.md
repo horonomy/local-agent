@@ -27,7 +27,7 @@ fails at compile time, so `--all-features` on the root crate intentionally does 
 | Every `channel-*` feature and the bundles `default-channels`, `channels-full` | Not compiled in. Adding one by hand is a `compile_error!`; a feature-graph test fails if a new `channel-*` feature is missing from the guard. A config that names a channel the build does not compile is refused (see below). |
 | `daemon`, `relay`, `gateway`, `acp`, `channel start`, every `service` subcommand and `channel bind-telegram` | Refused at startup, before config is loaded or any state is written, and before any service manager is contacted: service-manager unit names are host-wide, so even `stop` or `uninstall` could act on another product's unit. `status` reports that the profile has no background service. |
 | `security issue-client-cert`, `revoke-client-cert`, `list-client-certs`, `enroll-paircode`, `relay-rotate-node-id`; `sop pending`, `logs`, `approve`, `deny`; `config docs` | Refused with the same startup refusal. They only provision clients for, or send requests to, a relay, WSS listener, daemon or gateway that this profile does not include. `security status` and the local `sop` verbs (`list`, `validate`, `show`, `graph`, `delete`, `rename`) stay available. |
-| `zeroclaw update` | Never replaces this binary with a standard release archive, with or without `--standard`. |
+| `zeroclaw update` (including `--check`) | Refused in this profile; it never replaces this binary with a standard release archive, with or without `--standard`. |
 | `[wss]`, `[relay]`, `[enroll]`, `[a2a.server]`, a tunnel provider | A config that enables one is refused instead of silently ignored. |
 
 `config`, `doctor`, `status`, `self-test`, `auth`, `memory`, `skills` and `security`
@@ -78,7 +78,7 @@ so a hostname lookup can still happen; no connection to a non-loopback address c
 
 Not covered here: the model catalog lookups (the `openai` family's `list_models()` always
 fetches models.dev, and `models refresh --all` is not probed), `auth login`, `auth paste-redirect` and
-`auth refresh` (public OAuth endpoints, ungated), update checks, the tool
+`auth refresh` (public OAuth endpoints, ungated), the tool
 sandbox's own DNS allowance, LLM-invoked network tools such as `web_fetch`
 (policy-gated: denied unless the agent's `allowed_tools` names it; once named it runs
 without a prompt under the default `auto_approve` list), the `model_switch` catalog fallback and the open-skills

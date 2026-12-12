@@ -145,15 +145,15 @@ impl DoctorScope {
         let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
             .iter()
             .any(|section| section.covers(path));
-        // Only a malformed channel entry (`channels.<type>.<alias>...`) concerns the channel
-        // runtime. The `channels` root and its own fields (`show_tool_calls`,
-        // `session_backend`, ...) change behaviour a channel-less build still has, and a
-        // malformed one resets the whole root, so those stay reported.
+        // Only a diagnostic about a field inside a channel alias (`channels.<type>.<alias>.<field>`)
+        // concerns the channel runtime. The `channels` root, its own fields and a dropped alias
+        // (`channels.<type>.<alias>`) stay reported: `channels list|rename|delete` read the alias
+        // map the loader salvaged, so a dropped alias changes what they show and edit.
         // The `gateway` root is kept for the same reason: the loader drops a malformed
         // `[gateway]` as the whole root, and agents rename/delete and `security status` still
         // read the section it resets. Only a diagnostic about a gateway field is scoped out.
         let gateway_field = under("gateway") && path != "gateway";
-        let channel_entry = under("channels") && path.split('.').count() >= 3;
+        let channel_entry = under("channels") && path.split('.').count() >= 4;
         (!self.channels && channel_entry)
             || (!self.gateway && (gateway_field || under_a2a))
             || (!self.daemon && daemon_only)
@@ -2776,8 +2776,9 @@ mod tests {
 
         let mut minimal = Vec::new();
         check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+        // A dropped alias changes what `channels list|rename|delete` show, so it stays.
         assert!(
-            !minimal
+            minimal
                 .iter()
                 .any(|i| i.message.contains("channels.telegram.bad"))
         );
@@ -2786,7 +2787,7 @@ mod tests {
         assert!(minimal.iter().any(|i| i.message.contains("`channels`")));
         assert_eq!(
             minimal.len(),
-            2,
+            3,
             "only what this build has is reported: {:?}",
             minimal.iter().map(|i| &i.message).collect::<Vec<_>>()
         );
@@ -2907,7 +2908,8 @@ mod tests {
         assert!(!minimal.lacks_surface_of("channels"));
         assert!(!minimal.lacks_surface_of("channels.show_tool_calls"));
         assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
-        assert!(minimal.lacks_surface_of("channels.telegram.bad"));
+        // A dropped alias is read by `channels list|rename|delete`, so it is reported.
+        assert!(!minimal.lacks_surface_of("channels.telegram.bad"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
         // A dropped `[gateway]` root resets a section agents rename/delete still read.
         assert!(!minimal.lacks_surface_of("gateway"));
