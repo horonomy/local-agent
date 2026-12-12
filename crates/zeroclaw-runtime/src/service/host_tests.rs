@@ -169,7 +169,7 @@ impl Fixture {
 
     fn systemd_show(&self) -> String {
         format!(
-            "systemctl --user show {} -p LoadState -p FragmentPath -p DropInPaths -p ExecStart -p ExecStartPre -p ExecStartPost -p ExecStop -p ExecStopPost -p ExecReload",
+            "systemctl --user show {} -p LoadState -p ActiveState -p FragmentPath -p DropInPaths -p ExecStart -p ExecStartPre -p ExecStartPost -p ExecStop -p ExecStopPost -p ExecReload",
             self.id.systemd_unit()
         )
     }
@@ -592,8 +592,12 @@ fn macos_restart_does_not_start_again_while_the_old_job_still_runs() {
 }
 
 #[test]
-fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
+fn macos_status_verifies_ownership_then_reads_launchctl_list_for_our_label() {
     let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
     f.script(
         "launchctl list",
         vec![stdout(&format!(
@@ -602,8 +606,11 @@ fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
         ))],
     );
     status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    assert_eq!(
+        f.calls(),
+        vec![f.launchd_print(), "launchctl list".to_string()]
+    );
     assert!(is_running_with(&f.host, &f.config));
-    assert_eq!(f.calls(), vec!["launchctl list"; 2]);
 
     // The shared upstream label does not count as ours.
     let other = fixture(HostOs::Macos);
@@ -617,13 +624,24 @@ fn macos_status_and_is_running_query_launchctl_list_for_our_label() {
 }
 
 #[test]
+fn macos_status_does_not_report_a_foreign_job_as_ours() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_foreign()]);
+    status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    assert_eq!(f.calls(), vec![f.launchd_print()]);
+}
+
+#[test]
 fn macos_uninstall_verifies_stops_then_removes_the_plist() {
     let f = fixture(HostOs::Macos);
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     assert!(f.plist().exists());
     f.clear_calls();
-    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script(
+        &f.launchd_print(),
+        vec![f.launchd_loaded_ours(), f.launchd_absent()],
+    );
     f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
 
     uninstall_with(&f.host, &f.config, InitSystem::Auto).unwrap();
@@ -637,6 +655,7 @@ fn macos_uninstall_verifies_stops_then_removes_the_plist() {
             format!("launchctl bootout {}", f.launchd_target()),
             // The definition is removed only after the manager no longer reports it running.
             "launchctl list".to_string(),
+            f.launchd_print(),
         ]
     );
 }
@@ -825,17 +844,56 @@ fn linux_systemd_restart_verifies_reloads_reverifies_then_restarts() {
 }
 
 #[test]
-fn linux_systemd_status_queries_is_active_for_our_unit() {
-    let f = fixture(HostOs::Linux);
+fn linux_systemd_status_verifies_ownership_then_queries_is_active() {
+    let f = installed_linux();
     status_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
 
     assert_eq!(
         f.calls(),
-        vec![format!(
-            "systemctl --user is-active {}",
-            f.id.systemd_unit()
-        )]
+        vec![
+            f.systemd_show(),
+            format!("systemctl --user is-active {}", f.id.systemd_unit())
+        ]
     );
+}
+
+#[test]
+fn linux_systemd_status_does_not_report_a_foreign_unit_or_a_manager_failure() {
+    let f = installed_linux();
+    f.script(&f.systemd_show(), vec![f.systemd_loaded_foreign()]);
+    status_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
+    f.script(&f.systemd_show(), vec![failing("Failed to connect to bus")]);
+    status_with(&f.host, &f.config, InitSystem::Systemd).unwrap();
+    assert!(
+        !f.calls().iter().any(|call| call.contains("is-active")),
+        "{:?}",
+        f.calls()
+    );
+}
+
+#[test]
+fn linux_systemd_does_not_treat_a_running_unit_with_no_definition_as_absent() {
+    let f = installed_linux();
+    f.script(
+        &f.systemd_show(),
+        vec![stdout("LoadState=not-found\nActiveState=active\n")],
+    );
+    assert!(stop_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+}
+
+#[test]
+fn linux_systemd_refuses_a_loaded_unit_that_runs_a_different_executable_than_the_file() {
+    let f = installed_linux();
+    f.script(
+        &f.systemd_show(),
+        vec![stdout(&format!(
+            "LoadState=loaded\nActiveState=active\nFragmentPath={unit}\nDropInPaths=\nExecStart={{ path=/opt/other/zeroclaw ; argv[]=/opt/other/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n",
+            unit = f.unit().display(),
+            dir = f.id.canonical_dir(),
+        ))],
+    );
+    assert!(stop_with(&f.host, &f.config, InitSystem::Systemd).is_err());
 }
 
 #[test]
@@ -1119,11 +1177,12 @@ fn windows_never_acts_on_a_task_that_is_not_ours() {
 }
 
 #[test]
-fn windows_status_queries_task_state_through_powershell() {
+fn windows_status_verifies_ownership_then_queries_task_state_through_powershell() {
     let f = fixture(HostOs::Windows);
+    f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
     status_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
-    assert_eq!(f.calls(), vec![state_probe(&f)]);
+    assert_eq!(f.calls(), vec![f.schtasks_query(), state_probe(&f)]);
 }
 
 #[test]

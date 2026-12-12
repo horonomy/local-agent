@@ -227,7 +227,18 @@ pub(crate) fn classify_systemd_show(
     }
     let load_state = property(output, "LoadState");
     match load_state {
-        Some("not-found") => return Ownership::Absent,
+        // A running unit whose file was removed can still report `not-found` after a reload; it is
+        // absent only when nothing of it is still running or stopping.
+        Some("not-found") => {
+            return match property(output, "ActiveState") {
+                Some("active" | "activating" | "deactivating" | "reloading") => {
+                    Ownership::Unverifiable(
+                        "the unit definition is gone but systemd still reports it running".into(),
+                    )
+                }
+                _ => Ownership::Absent,
+            };
+        }
         Some("loaded") => {}
         other => {
             return Ownership::Unverifiable(format!(
@@ -308,6 +319,19 @@ pub(crate) fn classify_systemd_show(
             identity.canonical_dir()
         ))
     }
+}
+
+/// The executable systemd reports for the loaded unit's single `ExecStart`.
+pub(crate) fn systemd_loaded_executable(output: &str) -> Option<String> {
+    let exec = property(output, "ExecStart")?;
+    exec.split_once("path=")
+        .and_then(|(_, rest)| rest.split_once(" ; "))
+        .map(|(exe, _)| exe.to_string())
+}
+
+/// The executable the unit file on disk names (the one this build wrote).
+pub(crate) fn unit_file_executable(text: &str) -> Option<String> {
+    unit_executable(text)
 }
 
 /// `schtasks /Query /TN <name> /XML`.

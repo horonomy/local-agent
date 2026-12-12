@@ -1949,10 +1949,18 @@ fn probe_plist_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
 }
 
 fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    probe_systemd_loaded_with_executable(host, id).0
+}
+
+/// One `systemctl show`: the ownership verdict and the executable of the loaded unit.
+fn probe_systemd_loaded_with_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+) -> (Ownership, Option<String>) {
     let unit = id.systemd_unit();
     let file = match host.linux_service_file(&unit) {
         Ok(file) => file,
-        Err(error) => return Ownership::Unverifiable(error.to_string()),
+        Err(error) => return (Ownership::Unverifiable(error.to_string()), None),
     };
     let args = [
         "--user",
@@ -1960,6 +1968,8 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
         unit.as_str(),
         "-p",
         "LoadState",
+        "-p",
+        "ActiveState",
         "-p",
         "FragmentPath",
         "-p",
@@ -1978,8 +1988,37 @@ fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
         "ExecReload",
     ];
     match host.run_probe("systemctl", args) {
-        Ok(out) => classify_systemd_show(out.success, &out.text(), id, &file),
-        Err(error) => Ownership::Unverifiable(format!("systemctl could not run: {error}")),
+        Ok(out) => {
+            let text = out.text();
+            (
+                classify_systemd_show(out.success, &text, id, &file),
+                identity::systemd_loaded_executable(&text),
+            )
+        }
+        Err(error) => (
+            Ownership::Unverifiable(format!("systemctl could not run: {error}")),
+            None,
+        ),
+    }
+}
+
+/// Both systemd probes said ours; the loaded unit must also run the very executable the unit file
+/// on disk names, so a cached definition for a different binary is not mistaken for it.
+fn systemd_loaded_matches_disk_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    loaded: Option<String>,
+) -> Ownership {
+    let on_disk = host
+        .linux_service_file(&id.systemd_unit())
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| identity::unit_file_executable(&text));
+    match (loaded, on_disk) {
+        (Some(a), Some(b)) if a == b => Ownership::Ours,
+        _ => Ownership::Unverifiable(
+            "the loaded unit and the unit file on disk do not name the same executable".into(),
+        ),
     }
 }
 
@@ -2084,7 +2123,14 @@ fn probe_ownership(
         }
         HostOs::Linux => match init_system.resolve()? {
             InitSystem::Systemd => {
-                combine_ownership(probe_systemd_loaded(host, id), probe_unit_on_disk(host, id))
+                let (loaded, executable) = probe_systemd_loaded_with_executable(host, id);
+                let combined = combine_ownership(loaded, probe_unit_on_disk(host, id));
+                // A unit that is not loaded has no executable to compare; disk-only Ours stands.
+                if combined == Ownership::Ours && executable.is_some() {
+                    systemd_loaded_matches_disk_executable(host, id, executable)
+                } else {
+                    combined
+                }
             }
             InitSystem::Openrc | InitSystem::Auto => bail!(OPENRC_REFUSAL),
         },
@@ -2436,6 +2482,19 @@ pub fn status(config: &Config, init_system: InitSystem) -> Result<()> {
 
 fn status_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
     let id = service_identity(config)?;
+    // Report a state only for a service that is provably this build's: a manager failure or a
+    // same-named definition of something else is not presented as Local Agent's service.
+    match probe_ownership(host, &id, init_system)? {
+        Ownership::Ours => {}
+        Ownership::Absent => {
+            println!("Service: ❌ not installed for {}", id.canonical_dir());
+            return Ok(());
+        }
+        other => {
+            println!("Service: ⚠️  cannot verify it is a Local Agent service ({other:?})");
+            return Ok(());
+        }
+    }
     match host.os {
         HostOs::Macos => {
             let out = host.run_capture("launchctl", ["list"])?;
@@ -2800,6 +2859,15 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
     match host.os {
         HostOs::Macos => {
             let file = host.macos_service_file(&id.launchd_label())?;
+            // A rejected `bootout` can leave a job registered between runs (no PID), which
+            // `confirm_stopped` accepts; its definition is not removed from under it.
+            match probe_launchd_loaded(host, &id) {
+                Ownership::Absent => {}
+                other => bail!(
+                    "Left {} in place: launchd still holds the job ({other:?}).",
+                    file.display()
+                ),
+            }
             // The file is read again after the job was stopped and removed only if it is still
             // exactly what this build wrote.
             match probe_plist_on_disk(host, &id) {
