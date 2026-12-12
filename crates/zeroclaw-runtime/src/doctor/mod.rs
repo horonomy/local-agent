@@ -145,18 +145,16 @@ impl DoctorScope {
         let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
             .iter()
             .any(|section| section.covers(path));
-        // Only a diagnostic about a field inside a channel alias (`channels.<type>.<alias>.<field>`)
-        // concerns the channel runtime. The `channels` root, its own fields and a dropped alias
-        // (`channels.<type>.<alias>`) stay reported: `channels list|rename|delete` read the alias
-        // map the loader salvaged, so a dropped alias changes what they show and edit.
+        // Channel diagnostics are never scoped out here. A dropped alias, a malformed `channels`
+        // root and a dangling reference (`peer_groups.*.channel`) all concern config that
+        // `channels list|rename|delete`, `config patch` and `channel doctor` read or validate,
+        // and the loader's paths cannot tell a dropped alias from a field warning (a quoted
+        // alias may contain a dot), so no channel path is inferred to be listener-only.
         // The `gateway` root is kept for the same reason: the loader drops a malformed
         // `[gateway]` as the whole root, and agents rename/delete and `security status` still
         // read the section it resets. Only a diagnostic about a gateway field is scoped out.
         let gateway_field = under("gateway") && path != "gateway";
-        let channel_entry = under("channels") && path.split('.').count() >= 4;
-        (!self.channels && channel_entry)
-            || (!self.gateway && (gateway_field || under_a2a))
-            || (!self.daemon && daemon_only)
+        (!self.gateway && (gateway_field || under_a2a)) || (!self.daemon && daemon_only)
     }
 }
 
@@ -1250,9 +1248,6 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     check_config_semantics_scoped(config, items, DoctorScope::FULL);
 }
 
-/// Warning code for a peer group bound to a channel that is not configured.
-const PEER_GROUP_CHANNEL_DANGLING: &str = "peer_group_channel_dangling";
-
 fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
 
@@ -1595,10 +1590,9 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     // Source of truth: `Config::collect_warnings()` (same signal as gateway API
     // and `Config::validate()` tracing). Do not duplicate checks here.
     for warning in config.collect_warnings() {
-        // A build without channels has no channel to repair, so it must not report one.
-        if (!scope.channels && warning.code == PEER_GROUP_CHANNEL_DANGLING)
-            || scope.lacks_surface_of(&warning.path)
-        {
+        // A dangling peer-group channel is reported in every build: `config patch` validates it
+        // before saving any edit, so a build without channels can still be blocked by it.
+        if scope.lacks_surface_of(&warning.path) {
             continue;
         }
         items.push(DiagItem::warn(
@@ -2633,10 +2627,11 @@ mod tests {
         assert!(full.iter().any(|r| r.message.contains("channel")));
     }
 
-    /// A saved peer group that names a channel is a channel diagnostic: a build without
-    /// channels must not report it, while the full build still does.
+    /// A saved peer group that names an unconfigured channel is reported in every build:
+    /// `config patch` validates it before saving any edit, so even a build without channels
+    /// can be blocked by it.
     #[test]
-    fn minimal_scope_omits_the_peer_group_channel_warning() {
+    fn minimal_scope_still_reports_a_dangling_peer_group_channel() {
         let tmp = tempfile::tempdir().unwrap();
         let mut config = Config {
             config_path: tmp.path().join("config.toml"),
@@ -2658,10 +2653,10 @@ mod tests {
         );
         let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
         assert!(
-            !minimal
+            minimal
                 .iter()
                 .any(|r| r.message.contains("peer_groups.team_chat")),
-            "a build without channels must not report a peer group channel: {:?}",
+            "config patch rejects a dangling peer group channel, so minimal reports it: {:?}",
             minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
         );
     }
@@ -2907,7 +2902,9 @@ mod tests {
         // The root and its own fields change behaviour a channel-less build still has.
         assert!(!minimal.lacks_surface_of("channels"));
         assert!(!minimal.lacks_surface_of("channels.show_tool_calls"));
-        assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        // No channel path is scoped out: a quoted alias can contain a dot, so field warnings
+        // cannot be told from a dropped alias by their path.
+        assert!(!minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
         // A dropped alias is read by `channels list|rename|delete`, so it is reported.
         assert!(!minimal.lacks_surface_of("channels.telegram.bad"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
