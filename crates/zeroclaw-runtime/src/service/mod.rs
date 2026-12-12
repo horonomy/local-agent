@@ -2078,7 +2078,7 @@ fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> 
     search
         .iter()
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|candidate| candidate.exists())
+        .find(|candidate| !identity::is_vendor_type_level_drop_in(candidate) && candidate.exists())
 }
 
 fn probe_unit_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
@@ -2409,6 +2409,10 @@ fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Re
         _ => {
             stop_verified(host, &id)?;
             confirm_stopped(host, &id, "stop")?;
+            if host.os == HostOs::Macos {
+                let file = host.macos_service_file(&id.launchd_label())?;
+                require_launchd_unregistered(host, &id, &file)?;
+            }
             println!("✅ Service stopped");
             Ok(())
         }
@@ -2479,6 +2483,10 @@ fn restart_with(host: &ServiceHost, config: &Config, init_system: InitSystem) ->
             // A rejected stop must not be followed by a start that finds the old process running
             // and reports a restart that never happened.
             confirm_stopped(host, &id, "restart")?;
+            if host.os == HostOs::Macos {
+                let file = host.macos_service_file(&id.launchd_label())?;
+                require_launchd_unregistered(host, &id, &file)?;
+            }
             start_verified(host, &id)?;
         }
         HostOs::Linux => {

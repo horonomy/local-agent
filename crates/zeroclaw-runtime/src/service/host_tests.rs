@@ -478,7 +478,10 @@ fn macos_start_refuses_when_not_installed() {
 #[test]
 fn macos_stop_disables_then_boots_out_the_verified_label_and_ignores_failures() {
     let f = fixture(HostOs::Macos);
-    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script(
+        &f.launchd_print(),
+        vec![f.launchd_loaded_ours(), f.launchd_absent()],
+    );
     f.script(
         &format!("launchctl disable {}", f.launchd_target()),
         vec![failing("not loaded")],
@@ -505,6 +508,8 @@ fn macos_stop_disables_then_boots_out_the_verified_label_and_ignores_failures() 
             format!("launchctl bootout {}", f.launchd_target()),
             // The stop is reported only after the manager confirms the job is gone.
             "launchctl list".to_string(),
+            // And only after launchd has dropped the registration.
+            f.launchd_print(),
         ]
     );
 }
@@ -545,6 +550,7 @@ fn macos_restart_stops_then_reverifies_and_bootstraps_afresh() {
         vec![
             f.launchd_loaded_ours(),
             f.launchd_absent(),
+            f.launchd_absent(),
             f.launchd_loaded_ours(),
         ],
     );
@@ -559,6 +565,7 @@ fn macos_restart_stops_then_reverifies_and_bootstraps_afresh() {
             format!("launchctl disable {}", f.launchd_target()),
             format!("launchctl bootout {}", f.launchd_target()),
             "launchctl list".to_string(),
+            f.launchd_print(),
             f.launchd_print(),
             format!("launchctl enable {}", f.launchd_target()),
             format!("launchctl bootstrap gui/1000 {}", f.plist().display()),
@@ -961,6 +968,48 @@ fn macos_stop_fails_when_the_manager_still_lists_the_job_or_answers_nothing_read
             "{kind}"
         );
     }
+}
+
+#[test]
+fn macos_stop_fails_while_launchd_still_holds_the_job_without_a_pid() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    // Both launchctl verbs were rejected: the job stays registered between runs (no PID).
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
+    assert!(stop_with(&f.host, &f.config, InitSystem::Auto).is_err());
+}
+
+#[test]
+fn linux_systemd_accepts_a_distribution_type_level_drop_in_but_not_one_for_this_unit() {
+    let f = installed_linux();
+    let vendor = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf";
+    let show = |paths: &str| {
+        stdout(&format!(
+            "LoadState=loaded\nActiveState=inactive\nFragmentPath={unit}\nDropInPaths={paths}\nExecStart={{ path=/opt/zc/bin/zeroclaw ; argv[]=/opt/zc/bin/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n",
+            unit = f.unit().display(),
+            dir = f.id.canonical_dir(),
+        ))
+    };
+    f.script(&f.systemd_show(), vec![show(vendor)]);
+    f.script(
+        &format!("systemctl --user is-active {}", f.id.systemd_unit()),
+        vec![stdout("inactive\n")],
+    );
+    assert!(uninstall_with(&f.host, &f.config, InitSystem::Systemd).is_ok());
+
+    let g = installed_linux();
+    g.script(
+        &g.systemd_show(),
+        vec![stdout(&format!(
+            "LoadState=loaded\nActiveState=inactive\nFragmentPath={unit}\nDropInPaths=/etc/systemd/user/{name}.d/override.conf\nExecStart={{ path=/opt/zc/bin/zeroclaw ; argv[]=/opt/zc/bin/zeroclaw --config-dir {dir} daemon ; ignore_errors=no }}\nExecStartPre=\nExecStartPost=\nExecStop=\nExecStopPost=\nExecReload=\n",
+            unit = g.unit().display(),
+            name = g.id.systemd_unit(),
+            dir = g.id.canonical_dir(),
+        ))],
+    );
+    assert!(uninstall_with(&g.host, &g.config, InitSystem::Systemd).is_err());
 }
 
 #[test]

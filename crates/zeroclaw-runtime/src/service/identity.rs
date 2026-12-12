@@ -260,6 +260,13 @@ pub(crate) fn classify_systemd_show(
     }
     match property(output, "DropInPaths") {
         Some("") => {}
+        // A distribution's own type-level drop-in (Fedora ships one under
+        // /usr/lib/systemd/user/service.d) applies to every user service and is not this
+        // unit's; any other drop-in can change what it runs.
+        Some(paths)
+            if paths
+                .split_whitespace()
+                .all(|p| is_vendor_type_level_drop_in(Path::new(p))) => {}
         Some(_) => {
             return Ownership::Unverifiable(
                 "the unit has drop-in overrides that can change what it runs".into(),
@@ -319,6 +326,16 @@ pub(crate) fn classify_systemd_show(
             identity.canonical_dir()
         ))
     }
+}
+
+/// A drop-in directory (or a file in one) that the distribution installs for every user service:
+/// `service.d` under the vendor unit trees, never one named for this unit.
+pub(crate) fn is_vendor_type_level_drop_in(path: &Path) -> bool {
+    const VENDOR: [&str; 3] = ["/usr/lib/systemd/", "/lib/systemd/", "/usr/share/systemd/"];
+    VENDOR.iter().any(|root| path.starts_with(root))
+        && path
+            .ancestors()
+            .any(|dir| dir.file_name().is_some_and(|name| name == "service.d"))
 }
 
 /// The executable systemd reports for the loaded unit's single `ExecStart`.
