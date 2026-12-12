@@ -149,9 +149,13 @@ impl DoctorScope {
         // runtime. The `channels` root and its own fields (`show_tool_calls`,
         // `session_backend`, ...) change behaviour a channel-less build still has, and a
         // malformed one resets the whole root, so those stay reported.
+        // The `gateway` root is kept for the same reason: the loader drops a malformed
+        // `[gateway]` as the whole root, and agents rename/delete and `security status` still
+        // read the section it resets. Only a diagnostic about a gateway field is scoped out.
+        let gateway_field = under("gateway") && path != "gateway";
         let channel_entry = under("channels") && path.split('.').count() >= 3;
         (!self.channels && channel_entry)
-            || (!self.gateway && (under("gateway") || under_a2a))
+            || (!self.gateway && (gateway_field || under_a2a))
             || (!self.daemon && daemon_only)
     }
 }
@@ -2660,6 +2664,17 @@ mod tests {
             "a build without channels must not report a peer group channel: {:?}",
             minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
         );
+    }
+
+    /// A dropped `[gateway]` root resets a section that still-available commands read, so
+    /// the minimal doctor keeps reporting it; diagnostics about a gateway field stay scoped out.
+    #[test]
+    fn minimal_scope_reports_the_gateway_root_but_not_its_fields() {
+        let minimal = DoctorScope::MINIMAL;
+        assert!(!minimal.lacks_surface_of("gateway"));
+        assert!(minimal.lacks_surface_of("gateway.port"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("gateway.port"));
     }
 
     /// The web_dist_dir warning is a localized message; the scope must gate the
