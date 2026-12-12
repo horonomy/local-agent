@@ -2428,6 +2428,22 @@ fn confirm_stopped(host: &ServiceHost, id: &ServiceIdentity, action: &str) -> Re
 
 /// Asks the manager to stop a unit whose definition was verified as ours. Rejections are ignored here
 /// (it may not be running); callers confirm the result with `confirm_stopped`.
+/// A rejected `bootout` can leave a job registered between runs (no PID), which `confirm_stopped`
+/// accepts; the definition it was loaded from is neither removed nor replaced under it.
+fn require_launchd_unregistered(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    file: &Path,
+) -> Result<()> {
+    match probe_launchd_loaded(host, id) {
+        Ownership::Absent => Ok(()),
+        other => bail!(
+            "Left {} in place: launchd still holds the job ({other:?}).",
+            file.display()
+        ),
+    }
+}
+
 fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     match host.os {
         HostOs::Macos => {
@@ -2861,13 +2877,7 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
             let file = host.macos_service_file(&id.launchd_label())?;
             // A rejected `bootout` can leave a job registered between runs (no PID), which
             // `confirm_stopped` accepts; its definition is not removed from under it.
-            match probe_launchd_loaded(host, &id) {
-                Ownership::Absent => {}
-                other => bail!(
-                    "Left {} in place: launchd still holds the job ({other:?}).",
-                    file.display()
-                ),
-            }
+            require_launchd_unregistered(host, &id, &file)?;
             // The file is read again after the job was stopped and removed only if it is still
             // exactly what this build wrote.
             match probe_plist_on_disk(host, &id) {
@@ -2943,6 +2953,7 @@ fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
     if previous.is_some_and(|old| old != exe.to_string_lossy()) {
         stop_verified(host, id)?;
         confirm_stopped(host, id, "replace")?;
+        require_launchd_unregistered(host, id, &file)?;
         println!("ℹ️  Stopped the job installed from the previous executable path");
     }
     write_definition(&file, &plist)?;

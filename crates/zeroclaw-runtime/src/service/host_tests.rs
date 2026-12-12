@@ -979,7 +979,11 @@ fn macos_reinstall_from_another_executable_stops_the_old_job_first() {
     f.script(&f.launchd_print(), vec![f.launchd_absent()]);
     install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     f.clear_calls();
-    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    // The first answer is the ownership probe, the second the check that launchd let go of the job.
+    f.script(
+        &f.launchd_print(),
+        vec![f.launchd_loaded_ours(), f.launchd_absent()],
+    );
     f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
     f.host.exe = Some(PathBuf::from("/opt/zc2/bin/zeroclaw"));
 
@@ -992,6 +996,23 @@ fn macos_reinstall_from_another_executable_stops_the_old_job_first() {
     );
     assert!(
         fs::read_to_string(f.plist())
+            .unwrap()
+            .contains("/opt/zc2/bin/zeroclaw")
+    );
+}
+
+#[test]
+fn macos_reinstall_keeps_the_plist_while_launchd_still_holds_the_old_job() {
+    let mut f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
+    f.host.exe = Some(PathBuf::from("/opt/zc2/bin/zeroclaw"));
+
+    assert!(install_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(
+        !fs::read_to_string(f.plist())
             .unwrap()
             .contains("/opt/zc2/bin/zeroclaw")
     );
