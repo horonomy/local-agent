@@ -515,6 +515,43 @@ fn doctor_reports_a_malformed_gateway_section() {
     );
 }
 
+/// The commands below are refused in the minimal profile whatever the production table says.
+/// The table-driven tests use `MINIMAL_REFUSED_COMMANDS` as their own inventory, so deleting an
+/// entry would otherwise reopen the command and drop its test cases together.
+#[test]
+fn every_known_daemon_only_command_is_still_refused_independently_of_the_table() {
+    let known: [&[&str]; 14] = [
+        &["daemon"],
+        &["gateway"],
+        &["service"],
+        &["relay"],
+        &["security", "issue-client-cert"],
+        &["security", "revoke-client-cert"],
+        &["security", "list-client-certs"],
+        &["security", "enroll-paircode"],
+        &["security", "relay-rotate-node-id"],
+        &["sop", "pending"],
+        &["sop", "logs"],
+        &["sop", "approve"],
+        &["sop", "deny"],
+    ];
+    for path in known {
+        assert!(
+            refused().any(|entry| entry.path == path),
+            "{path:?} must stay in the refusal table"
+        );
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), path);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{path:?} must be refused");
+        assert!(
+            text.contains("is not available in the local-agent-minimal profile"),
+            "{path:?} must be refused with the profile message; got: {text}"
+        );
+    }
+}
+
 /// Every refused command, in every way of asking for it, is refused before any setup: the
 /// command itself, its help in each form, and clap's `help` subcommand before or between segments.
 #[test]
