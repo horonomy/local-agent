@@ -123,6 +123,14 @@ impl DoctorScope {
 impl DoctorScope {
     /// Whether `path` (a config section or a dotted property path) belongs to a surface
     /// this build does not have, so reporting it would only describe something it lacks.
+    /// Whether a validation warning concerns only a surface this build lacks. The A2A agent card
+    /// is served by the gateway, so its skill-advertising warning is a gateway concern; it is
+    /// recognised by its stable code, because its path embeds the agent alias (which may itself
+    /// contain a dot) and cannot be parsed reliably.
+    fn lacks_surface_of_warning(self, code: &str, path: &str) -> bool {
+        (!self.gateway && code == A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES) || self.lacks_surface_of(path)
+    }
+
     fn lacks_surface_of(self, path: &str) -> bool {
         let under = |root: &str| {
             path == root
@@ -130,9 +138,6 @@ impl DoctorScope {
                     .strip_prefix(root)
                     .is_some_and(|rest| rest.starts_with('.'))
         };
-        // The A2A agent card is served by the gateway, so its skill advertising is a gateway concern.
-        let mut segments = path.split('.');
-        let under_a2a = segments.next() == Some("agents") && segments.nth(1) == Some("a2a");
         // The sections only a daemon, gateway, relay or listener reads
         // (`zeroclaw_config::daemon_sections`, the list the minimal profile's config refusal
         // also uses): a build without a daemon has nothing of theirs to repair. A path that is,
@@ -154,7 +159,7 @@ impl DoctorScope {
         // `[gateway]` as the whole root, and agents rename/delete and `security status` still
         // read the section it resets. Only a diagnostic about a gateway field is scoped out.
         let gateway_field = under("gateway") && path != "gateway";
-        (!self.gateway && (gateway_field || under_a2a)) || (!self.daemon && daemon_only)
+        (!self.gateway && gateway_field) || (!self.daemon && daemon_only)
     }
 }
 
@@ -1248,6 +1253,9 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     check_config_semantics_scoped(config, items, DoctorScope::FULL);
 }
 
+/// Warning code for an agent that advertises A2A skills it has no bundle for.
+const A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES: &str = "a2a_exposed_skills_without_bundles";
+
 fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
 
@@ -1592,7 +1600,7 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
     for warning in config.collect_warnings() {
         // A dangling peer-group channel is reported in every build: `config patch` validates it
         // before saving any edit, so a build without channels can still be blocked by it.
-        if scope.lacks_surface_of(&warning.path) {
+        if scope.lacks_surface_of_warning(&warning.code, &warning.path) {
             continue;
         }
         items.push(DiagItem::warn(
@@ -2911,7 +2919,16 @@ mod tests {
         // A dropped `[gateway]` root resets a section agents rename/delete still read.
         assert!(!minimal.lacks_surface_of("gateway"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
-        assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
+        // An A2A skill-advertising warning is recognised by its code, not by a path that embeds
+        // the agent alias (`agents."ops.alerts".a2a...` has an extra dot).
+        assert!(minimal.lacks_surface_of_warning(
+            A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES,
+            "agents.ops.alerts.a2a.exposed_skills"
+        ));
+        assert!(!DoctorScope::FULL.lacks_surface_of_warning(
+            A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES,
+            "agents.main.a2a.exposed_skills"
+        ));
         assert!(
             !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
         );
