@@ -498,6 +498,23 @@ fn doctor_ignores_a_malformed_daemon_only_section() {
     }
 }
 
+/// A malformed `[gateway]` section is dropped whole by the loader, which also resets what
+/// `agents rename|delete` and `security status` read, so the minimal doctor must report it.
+#[test]
+fn doctor_reports_a_malformed_gateway_section() {
+    let output = run_with_config("[gateway]\nport = \"x\"\n", &["doctor"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let config_block = text
+        .split("[config]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  [").next())
+        .unwrap_or_default();
+    assert!(
+        config_block.contains("gateway"),
+        "minimal doctor must report a malformed [gateway]; got: {text}"
+    );
+}
+
 /// Every refused command, in every way of asking for it, is refused before any setup: the
 /// command itself, its help in each form, and clap's `help` subcommand before or between segments.
 #[test]
