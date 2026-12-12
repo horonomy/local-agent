@@ -2909,7 +2909,8 @@ mod tests {
         assert!(minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
         assert!(minimal.lacks_surface_of("channels.telegram.bad"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
-        assert!(minimal.lacks_surface_of("gateway"));
+        // A dropped `[gateway]` root resets a section agents rename/delete still read.
+        assert!(!minimal.lacks_surface_of("gateway"));
         assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
         assert!(minimal.lacks_surface_of("agents.main.a2a.exposed_skills"));
         assert!(
