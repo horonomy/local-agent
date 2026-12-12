@@ -271,9 +271,9 @@ pub(crate) fn classify_systemd_show(
                     "the loaded unit carries {hook} commands this build does not write"
                 ));
             }
-            None => {
-                return Ownership::Unverifiable(format!("systemctl show has no {hook}"));
-            }
+            // systemd prints one line per command and nothing at all for an empty list, so a
+            // missing line is the ordinary hook-free unit; a non-empty hook is always printed.
+            None => {}
         }
     }
     let Some(exec) = property(output, "ExecStart") else {
@@ -779,7 +779,28 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_unit_with_cached_exec_hooks_is_not_ours() {
+    fn a_hook_free_unit_whose_show_output_omits_the_empty_hook_lines_is_ours() {
+        let id = identity();
+        let unit = Path::new(UNIT_FILE);
+        let argv = "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon";
+        let mut show = systemd_show("loaded", "", argv);
+        for hook in [
+            "ExecStartPre",
+            "ExecStartPost",
+            "ExecStop",
+            "ExecStopPost",
+            "ExecReload",
+        ] {
+            show = show.replace(&format!("{hook}=\n"), "");
+        }
+        assert_eq!(
+            classify_systemd_show(true, &show, &id, unit),
+            Ownership::Ours
+        );
+    }
+
+    #[test]
+    fn a_loaded_unit_with_cached_exec_hooks_is_not_ours_but_an_omitted_hook_line_is_empty() {
         let id = identity();
         let unit = Path::new(UNIT_FILE);
         let argv = "/bin/zeroclaw --config-dir /Users/a b/.local-agent daemon";
@@ -805,9 +826,9 @@ mod tests {
             assert!(
                 matches!(
                     classify_systemd_show(true, &missing, &id, unit),
-                    Ownership::Unverifiable(_)
+                    Ownership::Ours
                 ),
-                "{hook}"
+                "{hook}: systemd omits empty hook lines, so a missing line means empty"
             );
         }
     }

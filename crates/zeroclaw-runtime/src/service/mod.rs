@@ -2002,7 +2002,15 @@ fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> 
             search.push(base.join("systemd/user"));
         }
     }
+    for var in ["XDG_CONFIG_DIRS", "XDG_DATA_DIRS"] {
+        if let Some(list) = std::env::var_os(var) {
+            for base in std::env::split_paths(&list).filter(|p| p.is_absolute()) {
+                search.push(base.join("systemd/user"));
+            }
+        }
+    }
     for fixed in [
+        "/usr/share/systemd/user",
         "/etc/xdg/systemd/user",
         "/etc/systemd/user",
         "/run/systemd/user",
@@ -2166,11 +2174,12 @@ fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
 fn running_state_for(host: &ServiceHost, id: &ServiceIdentity) -> Option<bool> {
     match host.os {
         HostOs::Macos => host
-            .run_capture("launchctl", ["list"])
+            .run_probe("launchctl", ["list"])
             .ok()
-            // `launchctl list` starts with a `PID  Status  Label` header; anything else is not an answer.
-            .filter(|out| out.lines().next().is_some_and(|l| l.contains("Label")))
-            .map(|out| launchctl_list_running(&out, &id.launchd_label())),
+            .filter(|out| out.success)
+            .and_then(|out| {
+                launchctl_list_state(&String::from_utf8_lossy(&out.stdout), &id.launchd_label())
+            }),
         HostOs::Linux => host
             .run_capture("systemctl", linux_systemd_action_args(id, "is-active"))
             .ok()
@@ -2180,24 +2189,38 @@ fn running_state_for(host: &ServiceHost, id: &ServiceIdentity) -> Option<bool> {
                 "inactive" | "failed" | "unknown" => Some(false),
                 _ => None,
             }),
-        HostOs::Windows => host
-            .run_capture(
-                "schtasks",
-                ["/Query", "/TN", id.windows_task().as_str(), "/FO", "LIST"],
-            )
-            .ok()
-            .filter(|out| !out.trim().is_empty())
-            .map(|out| out.contains("Running")),
+        // The numeric task state does not depend on the Windows display language. A task that is
+        // queued is about to run, so it is not stopped either.
+        HostOs::Windows => match windows_task_state(host, &id.windows_task()) {
+            Ok(WindowsTaskState::Running | WindowsTaskState::Queued) => Some(true),
+            Ok(WindowsTaskState::Idle) => Some(false),
+            Ok(WindowsTaskState::Missing) | Err(_) => None,
+        },
     }
 }
 
-/// A loaded job that is actually running: its PID column is a number, not `-`.
-fn launchctl_list_running(output: &str, label: &str) -> bool {
-    output.lines().any(|line| {
-        let mut fields = line.split_whitespace();
-        let pid = fields.next();
-        fields.last() == Some(label) && pid.is_some_and(|pid| pid.parse::<u32>().is_ok())
-    })
+/// `launchctl list` answers with a `PID  Status  Label` header and one row per loaded job. `None`
+/// when that header is missing or the row for our label is not `<pid|-> <status> <label>`, so an
+/// unreadable answer never counts as a stopped job; a label that is not listed is stopped.
+fn launchctl_list_state(output: &str, label: &str) -> Option<bool> {
+    if !output.lines().next().is_some_and(|l| l.contains("Label")) {
+        return None;
+    }
+    for line in output.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.last() != Some(&label) {
+            continue;
+        }
+        return match fields.as_slice() {
+            [pid, status, _] if status.parse::<i64>().is_ok() => match *pid {
+                "-" => Some(false),
+                pid if pid.parse::<u32>().is_ok() => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+    Some(false)
 }
 
 /// `launchctl list` prints `<pid>\t<status>\t<label>`; match the label field exactly, never a
@@ -2391,6 +2414,9 @@ fn restart_with(host: &ServiceHost, config: &Config, init_system: InitSystem) ->
     match host.os {
         HostOs::Macos | HostOs::Windows => {
             stop_verified(host, &id)?;
+            // A rejected stop must not be followed by a start that finds the old process running
+            // and reports a restart that never happened.
+            confirm_stopped(host, &id, "restart")?;
             start_verified(host, &id)?;
         }
         HostOs::Linux => {
@@ -2791,7 +2817,11 @@ fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) 
             let file = host.linux_service_file(&id.systemd_unit())?;
             // Drop the enablement symlink while the unit still exists; a failure leaves a dangling
             // link that systemd ignores, so it is not fatal.
-            let _ = host.run_checked("systemctl", linux_systemd_action_args(&id, "disable"));
+            if let Err(error) =
+                host.run_checked("systemctl", linux_systemd_action_args(&id, "disable"))
+            {
+                eprintln!("⚠️  Could not disable the unit before removing it: {error}");
+            }
             // As on macOS, the file is removed only if it is still exactly what this build wrote.
             match probe_unit_on_disk(host, &id) {
                 Ownership::Ours => fs::remove_file(&file)

@@ -549,6 +549,7 @@ fn macos_restart_stops_then_reverifies_and_bootstraps_afresh() {
         ],
     );
 
+    f.script("launchctl list", vec![stdout(LAUNCHCTL_LIST_IDLE)]);
     restart_with(&f.host, &f.config, InitSystem::Auto).unwrap();
 
     assert_eq!(
@@ -557,11 +558,36 @@ fn macos_restart_stops_then_reverifies_and_bootstraps_afresh() {
             f.launchd_print(),
             format!("launchctl disable {}", f.launchd_target()),
             format!("launchctl bootout {}", f.launchd_target()),
+            "launchctl list".to_string(),
             f.launchd_print(),
             format!("launchctl enable {}", f.launchd_target()),
             format!("launchctl bootstrap gui/1000 {}", f.plist().display()),
             f.launchd_print(),
         ]
+    );
+}
+
+#[test]
+fn macos_restart_does_not_start_again_while_the_old_job_still_runs() {
+    let f = fixture(HostOs::Macos);
+    f.script(&f.launchd_print(), vec![f.launchd_absent()]);
+    install_with(&f.host, &f.config, InitSystem::Auto).unwrap();
+    f.clear_calls();
+    f.script(&f.launchd_print(), vec![f.launchd_loaded_ours()]);
+    // The bootout was rejected and the job is still listed with a pid.
+    f.script(
+        "launchctl list",
+        vec![stdout(&format!(
+            "PID\tStatus\tLabel\n123\t0\t{}\n",
+            f.id.launchd_label()
+        ))],
+    );
+
+    assert!(restart_with(&f.host, &f.config, InitSystem::Auto).is_err());
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|call| call.starts_with("launchctl kickstart") || call.contains("bootstrap"))
     );
 }
 
@@ -1048,9 +1074,12 @@ fn windows_install_refuses_when_task_is_not_replaceable() {
 fn windows_start_stop_restart_verify_the_task_first() {
     let f = fixture(HostOs::Windows);
     f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
-    f.script(
-        &format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task()),
-        vec![stdout("Status: Ready\n")],
+    f.statuses.borrow_mut().insert(
+        state_probe(&f),
+        CommandStatus {
+            success: false,
+            code: Some(4),
+        },
     );
     start_with(&f.host, &f.config, InitSystem::Auto).unwrap();
     stop_with(&f.host, &f.config, InitSystem::Auto).unwrap();
@@ -1064,9 +1093,10 @@ fn windows_start_stop_restart_verify_the_task_first() {
             format!("schtasks /Run /TN '{task}'"),
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
-            format!("schtasks /Query /TN '{task}' /FO LIST"),
+            state_probe(&f),
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
+            state_probe(&f),
             format!("schtasks /Run /TN '{task}'"),
         ]
     );
@@ -1097,22 +1127,30 @@ fn windows_status_queries_task_state_through_powershell() {
 }
 
 #[test]
-fn windows_is_running_queries_schtasks_list() {
+fn windows_is_running_reads_the_numeric_task_state() {
     let f = fixture(HostOs::Windows);
-    let line = format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task());
-    f.script(&line, vec![stdout("Status: Running\n")]);
+    f.statuses.borrow_mut().insert(
+        state_probe(&f),
+        CommandStatus {
+            success: true,
+            code: Some(0),
+        },
+    );
 
     assert!(is_running_with(&f.host, &f.config));
-    assert_eq!(f.calls(), vec![line]);
+    assert_eq!(f.calls(), vec![state_probe(&f)]);
 }
 
 #[test]
 fn windows_uninstall_verifies_ends_then_deletes_task_and_leaves_the_shared_wrappers() {
     let f = fixture(HostOs::Windows);
     f.script(&f.schtasks_query(), vec![f.task_xml_ours()]);
-    f.script(
-        &format!("schtasks /Query /TN '{}' /FO LIST", f.id.windows_task()),
-        vec![stdout("Status: Ready\n")],
+    f.statuses.borrow_mut().insert(
+        state_probe(&f),
+        CommandStatus {
+            success: false,
+            code: Some(4),
+        },
     );
     let dir = f.config_dir();
     fs::create_dir_all(dir.join("logs")).unwrap();
@@ -1130,7 +1168,7 @@ fn windows_uninstall_verifies_ends_then_deletes_task_and_leaves_the_shared_wrapp
         vec![
             f.schtasks_query(),
             format!("schtasks /End /TN '{task}'"),
-            format!("schtasks /Query /TN '{task}' /FO LIST"),
+            state_probe(&f),
             format!("schtasks /Delete /TN '{task}' /F"),
         ]
     );
@@ -1234,12 +1272,30 @@ fn a_symbolic_link_at_the_definition_path_is_never_followed_or_trusted() {
 }
 
 #[test]
-fn macos_running_check_needs_a_pid_not_just_a_loaded_label() {
+fn macos_list_state_needs_a_readable_row_and_a_pid_to_count_as_running() {
     let label = "com.horonomy.local-agent.0123456789abcdef";
-    assert!(launchctl_list_running(
-        &format!("4242\t0\t{label}\n"),
-        label
-    ));
-    assert!(!launchctl_list_running(&format!("-\t0\t{label}\n"), label));
-    assert!(!launchctl_list_running("4242\t0\tcom.other\n", label));
+    let head = "PID\tStatus\tLabel\n";
+    assert_eq!(
+        launchctl_list_state(&format!("{head}4242\t0\t{label}\n"), label),
+        Some(true)
+    );
+    assert_eq!(
+        launchctl_list_state(&format!("{head}-\t0\t{label}\n"), label),
+        Some(false)
+    );
+    // Not listed at all is stopped; a header-less or malformed answer is unknown.
+    assert_eq!(
+        launchctl_list_state(&format!("{head}4242\t0\tcom.other\n"), label),
+        Some(false)
+    );
+    assert_eq!(launchctl_list_state("", label), None);
+    assert_eq!(launchctl_list_state("launchctl: oops\n", label), None);
+    assert_eq!(
+        launchctl_list_state(&format!("{head}garbage {label}\n"), label),
+        None
+    );
+    assert_eq!(
+        launchctl_list_state(&format!("{head}x\t0\t{label}\n"), label),
+        None
+    );
 }
