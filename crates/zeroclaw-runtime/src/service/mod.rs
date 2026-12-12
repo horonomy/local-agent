@@ -3046,8 +3046,24 @@ fn install_linux_systemd(host: &ServiceHost, id: &ServiceIdentity) -> Result<()>
     // not be read back and the owner would be locked out of stop and uninstall.
     identity::reject_unsafe_path_text(&exe.to_string_lossy())?;
     refuse_unless_ours_or_absent(probe_unit_on_disk(host, id), id, "replace")?;
+    let previous = fs::read_to_string(&file).ok();
     write_definition(&file, &render_systemd_unit(&exe, id))?;
-    host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+    if let Err(error) = host.run_checked("systemctl", ["--user", "daemon-reload"]) {
+        // The manager still holds the old definition. Leaving the new file in place would make
+        // the loaded and on-disk executables differ and lock the owner out of every later action,
+        // so the previous file is put back before reporting the failure.
+        match &previous {
+            Some(text) => {
+                let _ = write_definition(&file, text);
+            }
+            None => {
+                let _ = fs::remove_file(&file);
+            }
+        }
+        return Err(
+            error.context("systemd rejected the reload; the previous unit file was restored")
+        );
+    }
     host.run_checked("systemctl", ["--user", "enable", unit_name.as_str()])?;
     println!("✅ Installed systemd user service: {}", file.display());
     println!("   Start with: zeroclaw service start");

@@ -1068,6 +1068,20 @@ fn macos_reinstall_keeps_the_plist_while_launchd_still_holds_the_old_job() {
 }
 
 #[test]
+fn linux_systemd_reinstall_restores_the_previous_unit_when_the_reload_is_rejected() {
+    let mut f = installed_linux();
+    let before = fs::read_to_string(f.unit()).unwrap();
+    f.host.exe = Some(PathBuf::from("/opt/zc2/bin/zeroclaw"));
+    f.script(
+        "systemctl --user daemon-reload",
+        vec![failing("Failed to reload")],
+    );
+
+    assert!(install_with(&f.host, &f.config, InitSystem::Systemd).is_err());
+    assert_eq!(fs::read_to_string(f.unit()).unwrap(), before);
+}
+
+#[test]
 fn linux_systemd_install_refuses_an_executable_path_it_could_not_read_back() {
     let mut f = fixture(HostOs::Linux);
     f.script(&f.systemd_show(), vec![f.systemd_absent()]);
