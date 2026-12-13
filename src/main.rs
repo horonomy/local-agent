@@ -10132,11 +10132,11 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
 
     #[cfg(feature = "agent-core")]
     if let Commands::Service {
-        service_command: ServiceCommands::RunOpenrcLogWriter { stream },
+        service_command: ServiceCommands::RunOpenrcLogWriter { .. },
         ..
     } = &cli.command
     {
-        return service::run_openrc_log_writer(matches!(stream, ServiceLogStream::Stderr));
+        return service::refuse_openrc_log_writer();
     }
 
     // Standalone execution must resolve and acquire the actual runtime
