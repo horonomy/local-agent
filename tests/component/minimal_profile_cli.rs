@@ -520,8 +520,9 @@ fn doctor_reports_a_malformed_gateway_section() {
 /// entry would otherwise reopen the command and drop its test cases together.
 #[test]
 fn every_known_daemon_only_command_is_still_refused_independently_of_the_table() {
-    let known: [&[&str]; 13] = [
+    let known: [&[&str]; 14] = [
         &["daemon"],
+        &["oidc"],
         &["gateway"],
         &["service"],
         &["relay"],
@@ -548,6 +549,29 @@ fn every_known_daemon_only_command_is_still_refused_independently_of_the_table()
         assert!(
             text.contains("is not available in the local-agent-minimal profile"),
             "{path:?} must be refused with the profile message; got: {text}"
+        );
+    }
+}
+
+/// `oidc login` and `oidc token` obtain a token for the RPC surface this profile lacks, so both
+/// are refused with their real arguments, before any config is read or any network request made.
+#[test]
+fn oidc_login_and_token_are_refused_with_their_arguments() {
+    let cases: [&[&str]; 4] = [
+        &["oidc", "login", "corp"],
+        &["oidc", "login", "corp", "--browser"],
+        &["oidc", "token", "corp"],
+        &["oidc", "--help"],
+    ];
+    for args in cases {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), args);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?} must be refused");
+        assert!(
+            text.contains("is not available in the local-agent-minimal profile"),
+            "{args:?} must be refused with the profile message; got: {text}"
         );
     }
 }
