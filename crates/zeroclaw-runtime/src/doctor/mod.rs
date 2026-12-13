@@ -93,13 +93,87 @@ impl DiagItem {
 
 /// Run diagnostics and return structured results (for API/web dashboard).
 pub fn diagnose(config: &Config) -> Vec<DiagResult> {
+    diagnose_scoped(config, DoctorScope::FULL)
+}
+
+/// Which product surfaces the running build actually has. Diagnostics for a surface
+/// that is absent are not reported: a build without a daemon has no daemon state to
+/// find, and one without a gateway has no gateway port to validate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoctorScope {
+    pub daemon: bool,
+    pub gateway: bool,
+    pub channels: bool,
+}
+
+impl DoctorScope {
+    pub const FULL: Self = Self {
+        daemon: true,
+        gateway: true,
+        channels: true,
+    };
+    /// The `local-agent-minimal` profile: no daemon, gateway or channels.
+    pub const MINIMAL: Self = Self {
+        daemon: false,
+        gateway: false,
+        channels: false,
+    };
+}
+
+impl DoctorScope {
+    /// Whether `path` (a config section or a dotted property path) belongs to a surface
+    /// this build does not have, so reporting it would only describe something it lacks.
+    /// Whether a validation warning concerns only a surface this build lacks. The A2A agent card
+    /// is served by the gateway, so its skill-advertising warning is a gateway concern; it is
+    /// recognised by its stable code, because its path embeds the agent alias (which may itself
+    /// contain a dot) and cannot be parsed reliably.
+    fn lacks_surface_of_warning(self, code: &str, path: &str) -> bool {
+        (!self.gateway && code == A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES) || self.lacks_surface_of(path)
+    }
+
+    fn lacks_surface_of(self, path: &str) -> bool {
+        let under = |root: &str| {
+            path == root
+                || path
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        };
+        // The sections only a daemon, gateway, relay or listener reads
+        // (`zeroclaw_config::daemon_sections`, the list the minimal profile's config refusal
+        // also uses): a build without a daemon has nothing of theirs to repair. A path that is,
+        // contains or lies below a field an available command still reads is kept, because a
+        // malformed field resets its whole section.
+        // The loader drops a malformed `[a2a.server]` as the whole top-level `a2a` key, which
+        // also holds `[a2a.client]` (an outbound surface a minimal build may use), so a dropped
+        // `a2a` cannot be told apart from a client problem and is deliberately still reported.
+        // Only the dotted validation-warning paths under `a2a.server` are scoped out.
+        let daemon_only = zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
+            .iter()
+            .any(|section| section.covers(path));
+        // Channel diagnostics are never scoped out here. A dropped alias, a malformed `channels`
+        // root and a dangling reference (`peer_groups.*.channel`) all concern config that
+        // `channels list|rename|delete`, `config patch` and `channel doctor` read or validate,
+        // and the loader's paths cannot tell a dropped alias from a field warning (a quoted
+        // alias may contain a dot), so no channel path is inferred to be listener-only.
+        // The `gateway` root is kept for the same reason: the loader drops a malformed
+        // `[gateway]` as the whole root, and agents rename/delete and `security status` still
+        // read the section it resets. Only a diagnostic about a gateway field is scoped out.
+        let gateway_field = under("gateway") && path != "gateway";
+        (!self.gateway && gateway_field) || (!self.daemon && daemon_only)
+    }
+}
+
+/// Run the synchronous diagnostics for the surfaces named by `scope`.
+pub fn diagnose_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
     let mut items: Vec<DiagItem> = Vec::new();
 
-    check_degraded_sections(config, &mut items);
-    check_config_semantics(config, &mut items);
+    check_degraded_sections(config, &mut items, scope);
+    check_config_semantics_scoped(config, &mut items, scope);
     check_workspace(config, &mut items);
-    check_daemon_state(config, &mut items);
-    check_environment(&mut items);
+    if scope.daemon {
+        check_daemon_state(config, &mut items);
+    }
+    check_environment(&mut items, scope.daemon);
     check_cli_tools(&mut items);
 
     items.into_iter().map(DiagItem::into_result).collect()
@@ -237,7 +311,12 @@ async fn check_codex_auth_wiring(config: &Config) -> Vec<DiagResult> {
 
 /// Run the full Doctor suite and return the structured result used by CLI and RPC.
 pub async fn run_structured(config: &Config) -> Vec<DiagResult> {
-    let mut results = diagnose(config);
+    run_structured_scoped(config, DoctorScope::FULL).await
+}
+
+/// [`run_structured`] limited to the surfaces named by `scope`.
+pub async fn run_structured_scoped(config: &Config, scope: DoctorScope) -> Vec<DiagResult> {
+    let mut results = diagnose_scoped(config, scope);
     results.extend(check_codex_auth_wiring(config).await);
     results.extend(probe_models(config).await);
     results
@@ -287,7 +366,12 @@ pub(crate) async fn run_structured_with_probe(
 
 /// Run diagnostics and print human-readable report to stdout.
 pub async fn run(config: &Config) -> Result<()> {
-    let results = run_structured(config).await;
+    run_scoped(config, DoctorScope::FULL).await
+}
+
+/// [`run`] limited to the surfaces named by `scope`.
+pub async fn run_scoped(config: &Config, scope: DoctorScope) -> Result<()> {
+    let results = run_structured_scoped(config, scope).await;
 
     println!("🩺 ZeroClaw Doctor (enhanced)");
     println!();
@@ -1138,7 +1222,7 @@ pub fn run_traces(
 /// `migrate_to_current_salvaged` in `zeroclaw-config`) so `doctor` names the
 /// actual malformed section instead of downstream checks reporting confusing
 /// secondary symptoms (e.g. "no channels configured").
-fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
+fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
     for path in &config.degraded_security {
         items.push(DiagItem::error(
@@ -1150,6 +1234,10 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
         ));
     }
     for path in &config.degraded_sections {
+        // A section of a surface the build does not have is not this build's to report.
+        if scope.lacks_surface_of(path) {
+            continue;
+        }
         items.push(DiagItem::warn(
             cat,
             crate::i18n::get_required_cli_string_with_args(
@@ -1160,7 +1248,15 @@ fn check_degraded_sections(config: &Config, items: &mut Vec<DiagItem>) {
     }
 }
 
+#[cfg(test)]
 fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
+    check_config_semantics_scoped(config, items, DoctorScope::FULL);
+}
+
+/// Warning code for an agent that advertises A2A skills it has no bundle for.
+const A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES: &str = "a2a_exposed_skills_without_bundles";
+
+fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, scope: DoctorScope) {
     let cat = "config";
 
     // Config file exists
@@ -1292,7 +1388,8 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     // missing/blank `api_key` before the entry is ever registered, so the
     // provider silently drops out of `[providers.tts.*]` entirely.
     // `edge` and `piper` have no key gate and are never checked here.
-    {
+    // Registration happens in the channel runtime, which a build without channels lacks.
+    if scope.channels {
         const TTS_KEY_GATED_FAMILIES: &[&str] = &["openai", "elevenlabs", "google"];
         for (family, alias, entry) in config.providers.tts.iter_entries() {
             if !TTS_KEY_GATED_FAMILIES.contains(&family) {
@@ -1322,8 +1419,8 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     // gate registration on `api_key` in
     // `crates/zeroclaw-channels/src/transcription.rs`. `local_whisper` has
     // no api_key concept (its optional `bearer_token` is a different field)
-    // and is never checked here.
-    {
+    // and is never checked here. Same channel-runtime gate as above.
+    if scope.channels {
         use zeroclaw_config::providers::TranscriptionProviderEntry;
 
         for (family, alias, entry) in config.providers.transcription.iter_entries() {
@@ -1351,10 +1448,12 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
 
     // Gateway port range
     let port = config.gateway.port;
-    if port > 0 {
-        items.push(DiagItem::ok(cat, format!("gateway port: {port}")));
-    } else {
-        items.push(DiagItem::error(cat, "gateway port is 0 (invalid)"));
+    if scope.gateway {
+        if port > 0 {
+            items.push(DiagItem::ok(cat, format!("gateway port: {port}")));
+        } else {
+            items.push(DiagItem::error(cat, "gateway port is 0 (invalid)"));
+        }
     }
 
     // Model routes validation
@@ -1433,43 +1532,47 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     // gateway does not perform. Parallel check lives in
     // `src/commands/self_test.rs::check_web_dist_dir`; keep the wording
     // and predicate in sync.
-    check_web_dist_dir(config, items);
-
-    // Channel: at least one configured
-    let cc = &config.channels;
-    let has_channel = cc.channels().iter().any(|info| info.configured);
-
-    if has_channel {
-        items.push(DiagItem::ok(cat, "at least one channel configured"));
-    } else {
-        items.push(DiagItem::warn(
-            cat,
-            "no channels configured — run `zeroclaw quickstart` to set one up",
-        ));
+    if scope.gateway {
+        check_web_dist_dir(config, items);
     }
 
-    // Enabled bot channels with no token: a partial alias survives the
-    // resilient load (`bot_token` has a serde default), so it never
-    // reaches `degraded_sections` — doctor must name the unset field here
-    // or the operator only finds out when the channel fails to start.
-    for (alias, tg) in &cc.telegram {
-        if tg.enabled && zeroclaw_config::traits::is_unset_display_value(&tg.bot_token) {
+    if scope.channels {
+        // Channel: at least one configured
+        let cc = &config.channels;
+        let has_channel = cc.channels().iter().any(|info| info.configured);
+
+        if has_channel {
+            items.push(DiagItem::ok(cat, "at least one channel configured"));
+        } else {
             items.push(DiagItem::warn(
                 cat,
-                format!(
-                    "channels.telegram.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
-                ),
+                "no channels configured — run `zeroclaw quickstart` to set one up",
             ));
         }
-    }
-    for (alias, dc) in &cc.discord {
-        if dc.enabled && zeroclaw_config::traits::is_unset_display_value(&dc.bot_token) {
-            items.push(DiagItem::warn(
-                cat,
-                format!(
-                    "channels.discord.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
-                ),
-            ));
+
+        // Enabled bot channels with no token: a partial alias survives the
+        // resilient load (`bot_token` has a serde default), so it never
+        // reaches `degraded_sections` — doctor must name the unset field here
+        // or the operator only finds out when the channel fails to start.
+        for (alias, tg) in &cc.telegram {
+            if tg.enabled && zeroclaw_config::traits::is_unset_display_value(&tg.bot_token) {
+                items.push(DiagItem::warn(
+                    cat,
+                    format!(
+                        "channels.telegram.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
+                    ),
+                ));
+            }
+        }
+        for (alias, dc) in &cc.discord {
+            if dc.enabled && zeroclaw_config::traits::is_unset_display_value(&dc.bot_token) {
+                items.push(DiagItem::warn(
+                    cat,
+                    format!(
+                        "channels.discord.{alias}.bot_token is unset but the channel is enabled — the channel cannot connect until a bot token is set"
+                    ),
+                ));
+            }
         }
     }
 
@@ -1495,6 +1598,11 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
     // Source of truth: `Config::collect_warnings()` (same signal as gateway API
     // and `Config::validate()` tracing). Do not duplicate checks here.
     for warning in config.collect_warnings() {
+        // A dangling peer-group channel is reported in every build: `config patch` validates it
+        // before saving any edit, so a build without channels can still be blocked by it.
+        if scope.lacks_surface_of_warning(&warning.code, &warning.path) {
+            continue;
+        }
         items.push(DiagItem::warn(
             cat,
             format!(
@@ -1929,7 +2037,7 @@ fn check_daemon_state(config: &Config, items: &mut Vec<DiagItem>) {
 
 // ── Environment checks ───────────────────────────────────────────
 
-fn check_environment(items: &mut Vec<DiagItem>) {
+fn check_environment(items: &mut Vec<DiagItem>, include_service_manager: bool) {
     let cat = "environment";
 
     // git
@@ -1958,7 +2066,9 @@ fn check_environment(items: &mut Vec<DiagItem>) {
     // Optional tools
     check_command_available("curl", &["--version"], cat, items);
 
-    if crate::service::linux_systemd_runtime_present() {
+    // The linger probe talks to the host service manager, so a build without a service
+    // does not run it.
+    if include_service_manager && crate::service::linux_systemd_runtime_present() {
         items.push(systemd_linger_diag_item(
             crate::service::systemd_user_linger_status(),
         ));
@@ -2488,6 +2598,105 @@ mod tests {
         assert_eq!(ch_item.unwrap().severity, Severity::Warn);
     }
 
+    /// Everything but the daemon surface, whose systemd probe must not run in unit tests.
+    const NO_DAEMON: DoctorScope = DoctorScope {
+        daemon: false,
+        gateway: true,
+        channels: true,
+    };
+
+    /// A build without a daemon or gateway must not report a missing daemon state
+    /// file or validate a gateway port it cannot serve.
+    #[test]
+    fn minimal_scope_omits_daemon_and_gateway_diagnostics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
+
+        // Not `FULL`: its daemon surface runs the systemd linger probe in this test process.
+        let full = diagnose_scoped(&config, NO_DAEMON);
+        assert!(full.iter().any(|r| r.message.starts_with("gateway port")));
+
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(!minimal.iter().any(|r| r.category == "daemon"));
+        assert!(
+            !minimal
+                .iter()
+                .any(|r| r.message.starts_with("gateway port"))
+        );
+        assert!(minimal.iter().any(|r| r.category == "workspace"));
+        assert!(
+            !minimal.iter().any(|r| r.message.contains("channel")),
+            "a build without channels must not report channel diagnostics: {:?}",
+            minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+        assert!(full.iter().any(|r| r.message.contains("channel")));
+    }
+
+    /// A saved peer group that names an unconfigured channel is reported in every build:
+    /// `config patch` validates it before saving any edit, so even a build without channels
+    /// can be blocked by it.
+    #[test]
+    fn minimal_scope_still_reports_a_dangling_peer_group_channel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
+        config.peer_groups.insert(
+            "team_chat".to_string(),
+            zeroclaw_config::multi_agent::PeerGroupConfig {
+                channel: "telegram.alert".into(),
+                ..Default::default()
+            },
+        );
+
+        let full = diagnose_scoped(&config, NO_DAEMON);
+        assert!(
+            full.iter()
+                .any(|r| r.message.contains("peer_groups.team_chat")),
+            "the full build must still report the dangling peer group"
+        );
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(
+            minimal
+                .iter()
+                .any(|r| r.message.contains("peer_groups.team_chat")),
+            "config patch rejects a dangling peer group channel, so minimal reports it: {:?}",
+            minimal.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+    }
+
+    /// A dropped `[gateway]` root resets a section that still-available commands read, so
+    /// the minimal doctor keeps reporting it; diagnostics about a gateway field stay scoped out.
+    #[test]
+    fn minimal_scope_reports_the_gateway_root_but_not_its_fields() {
+        let minimal = DoctorScope::MINIMAL;
+        assert!(!minimal.lacks_surface_of("gateway"));
+        assert!(minimal.lacks_surface_of("gateway.port"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("gateway.port"));
+    }
+
+    /// The web_dist_dir warning is a localized message; the scope must gate the
+    /// check itself, not match on the English wording of its output.
+    #[test]
+    fn minimal_scope_skips_the_web_dist_dir_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
+        config.gateway.web_dist_dir = Some("~/dist".into());
+
+        let minimal = diagnose_scoped(&config, DoctorScope::MINIMAL);
+        assert!(!minimal.iter().any(|r| r.message.contains("web_dist_dir")));
+        let full = diagnose_scoped(&config, NO_DAEMON);
+        assert!(full.iter().any(|r| r.message.contains("web_dist_dir")));
+    }
+
     /// The Codex argument warning is raised where the tool is compiled in. In
     /// a build without it, an enabled `[codex_cli]` is reported once, as
     /// compiled out, and its arguments, which reach no process, are not.
@@ -2553,6 +2762,208 @@ mod tests {
         }
     }
 
+    /// A malformed section of a surface the build lacks is that surface's diagnostic: the
+    /// minimal profile must not report a channel section, while other sections and the
+    /// full build still do.
+    #[test]
+    fn minimal_scope_omits_degraded_channel_sections() {
+        let config = Config {
+            degraded_sections: vec![
+                "channels.telegram.bad".to_string(),
+                "channels".to_string(),
+                "gateway.web_dist_dir".to_string(),
+                "memory".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        let mut minimal = Vec::new();
+        check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+        // A dropped alias changes what `channels list|rename|delete` show, so it stays.
+        assert!(
+            minimal
+                .iter()
+                .any(|i| i.message.contains("channels.telegram.bad"))
+        );
+        assert!(minimal.iter().any(|i| i.message.contains("memory")));
+        // The `channels` root resets the fields a channel-less build still reads, so it stays.
+        assert!(minimal.iter().any(|i| i.message.contains("`channels`")));
+        assert_eq!(
+            minimal.len(),
+            3,
+            "only what this build has is reported: {:?}",
+            minimal.iter().map(|i| &i.message).collect::<Vec<_>>()
+        );
+
+        let mut full = Vec::new();
+        check_degraded_sections(&config, &mut full, DoctorScope::FULL);
+        assert!(
+            full.iter()
+                .any(|i| i.message.contains("channels.telegram.bad"))
+        );
+    }
+
+    /// Configs that each make exactly this daemon-only section malformed by one field, by its
+    /// real TOML shape. Daemon-only fields beyond `enabled` are included on purpose: a
+    /// relay-only or WSS-only typo must stay silent in a build without those listeners.
+    fn malformed_daemon_sections(path: &str) -> &'static [&'static str] {
+        match path {
+            "wss" => &[
+                "[wss]\nenabled = \"x\"\n",
+                "[wss]\nport = \"x\"\n",
+                "[wss.client_auth]\ncrl_path = 1\n",
+            ],
+            "relay" => &[
+                "[relay]\nenabled = \"x\"\n",
+                "[relay]\ntofu = \"x\"\n",
+                "[relay]\nrelay_insecure = \"x\"\n",
+                "[relay]\nnode_id_rotation_days = \"x\"\n",
+            ],
+            "enroll" => &["[enroll]\nenabled = \"x\"\n"],
+            "a2a.server" => &["[a2a.server]\nenabled = \"x\"\n"],
+            "tunnel" => &["[tunnel]\ntunnel_provider = 1\n"],
+            "rpc" => &["[rpc]\nmax_local_connections = \"x\"\n"],
+            "nodes" => &["[nodes]\nenabled = \"x\"\n"],
+            other => panic!("add malformed fixtures for the daemon-only section `{other}`"),
+        }
+    }
+
+    #[test]
+    fn every_daemon_only_section_is_scoped_from_real_loader_output() {
+        for (section, toml) in zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
+            .iter()
+            .flat_map(|section| {
+                malformed_daemon_sections(section.path)
+                    .iter()
+                    .map(move |toml| (section, *toml))
+            })
+        {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
+            let root = section.path.split('.').next().unwrap();
+            assert_eq!(
+                load.dropped,
+                vec![root.to_string()],
+                "the loader drops `{}` ({toml:?}) as `{root}`",
+                section.path
+            );
+            let config = Config {
+                degraded_sections: load.dropped,
+                ..Default::default()
+            };
+            let mut full = Vec::new();
+            check_degraded_sections(&config, &mut full, DoctorScope::FULL);
+            assert_eq!(full.len(), 1, "a full build reports `{}`", section.path);
+            let mut minimal = Vec::new();
+            check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+            if section.path == "a2a.server" {
+                // The dropped key is the whole `a2a` section, which also holds `[a2a.client]`.
+                assert_eq!(
+                    minimal.len(),
+                    1,
+                    "a dropped `a2a` may hide a client problem"
+                );
+            } else if !section.read_locally.is_empty() {
+                // An available command reads a field, and the drop resets the whole section.
+                assert_eq!(
+                    minimal.len(),
+                    1,
+                    "`{}` is read locally, so its drop stays reported",
+                    section.path
+                );
+            } else {
+                assert!(
+                    minimal.is_empty(),
+                    "a build without a daemon must not report daemon-only `{}`",
+                    section.path
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_channels_root_or_own_field_is_reported_without_channels() {
+        // A wrong-typed channels value resets fields a channel-less build still reads
+        // (`show_tool_calls`, `session_backend`), whether the loader drops the whole root or
+        // just that field, so the drop is reported.
+        for (toml, dropped) in [
+            ("schema_version = 3\nchannels = 5\n", "channels"),
+            (
+                "schema_version = 3\n[channels]\nshow_tool_calls = \"x\"\n",
+                "channels.show_tool_calls",
+            ),
+        ] {
+            let load = zeroclaw_config::migration::migrate_to_current_salvaged(toml);
+            assert_eq!(load.dropped, vec![dropped.to_string()], "{toml:?}");
+            let config = Config {
+                degraded_sections: load.dropped,
+                ..Default::default()
+            };
+            let mut minimal = Vec::new();
+            check_degraded_sections(&config, &mut minimal, DoctorScope::MINIMAL);
+            assert_eq!(minimal.len(), 1, "{toml:?}");
+        }
+    }
+
+    #[test]
+    fn scope_knows_which_paths_belong_to_an_absent_surface() {
+        let minimal = DoctorScope::MINIMAL;
+        // The root and its own fields change behaviour a channel-less build still has.
+        assert!(!minimal.lacks_surface_of("channels"));
+        assert!(!minimal.lacks_surface_of("channels.show_tool_calls"));
+        // No channel path is scoped out: a quoted alias can contain a dot, so field warnings
+        // cannot be told from a dropped alias by their path.
+        assert!(!minimal.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        // A dropped alias is read by `channels list|rename|delete`, so it is reported.
+        assert!(!minimal.lacks_surface_of("channels.telegram.bad"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        // A dropped `[gateway]` root resets a section agents rename/delete still read.
+        assert!(!minimal.lacks_surface_of("gateway"));
+        assert!(minimal.lacks_surface_of("gateway.web_dist_dir"));
+        // An A2A skill-advertising warning is recognised by its code, not by a path that embeds
+        // the agent alias (`agents."ops.alerts".a2a...` has an extra dot).
+        assert!(minimal.lacks_surface_of_warning(
+            A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES,
+            "agents.ops.alerts.a2a.exposed_skills"
+        ));
+        assert!(!DoctorScope::FULL.lacks_surface_of_warning(
+            A2A_EXPOSED_SKILLS_WITHOUT_BUNDLES,
+            "agents.main.a2a.exposed_skills"
+        ));
+        assert!(
+            !minimal.lacks_surface_of("providers.models.anthropic.a2a.server_fallback_models[0]")
+        );
+        assert!(!minimal.lacks_surface_of("channels_extra"));
+        for daemon_only in [
+            "relay",
+            "relay.url",
+            "relay.tofu",
+            "wss",
+            "wss.client_auth.crl_path",
+            "wss.port",
+            "enroll",
+            "tunnel",
+            "a2a.server",
+            "rpc",
+            "nodes",
+        ] {
+            assert!(minimal.lacks_surface_of(daemon_only), "{daemon_only}");
+            assert!(
+                !DoctorScope::FULL.lacks_surface_of(daemon_only),
+                "{daemon_only}"
+            );
+        }
+        assert!(!minimal.lacks_surface_of("relay_extra"));
+        assert!(!minimal.lacks_surface_of("a2a.client"));
+        assert!(!minimal.lacks_surface_of("a2a"));
+        // `agents rename|delete` read `acp.default_agent` offline, so `[acp]` is always reported.
+        assert!(!minimal.lacks_surface_of("acp"));
+        assert!(!minimal.lacks_surface_of("acp.max_sessions"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("agents.main.a2a.exposed_skills"));
+        assert!(!minimal.lacks_surface_of("memory"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("channels.whatsapp.main.self_chat_mode"));
+        assert!(!DoctorScope::FULL.lacks_surface_of("gateway"));
+    }
+
     #[test]
     fn degraded_sections_reported_as_warning() {
         let config = Config {
@@ -2560,7 +2971,7 @@ mod tests {
             ..Default::default()
         };
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         let item = items
             .iter()
             .find(|i| i.message.contains("channels.telegram.default"));
@@ -2579,7 +2990,7 @@ mod tests {
             ..Default::default()
         };
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         let item = items.iter().find(|i| {
             i.category == "config"
                 && i.severity == Severity::Error
@@ -2596,7 +3007,7 @@ mod tests {
     fn clean_config_reports_no_degraded_sections() {
         let config = Config::default();
         let mut items = Vec::new();
-        check_degraded_sections(&config, &mut items);
+        check_degraded_sections(&config, &mut items, DoctorScope::FULL);
         assert!(
             items.is_empty(),
             "a config with no degraded sections must not produce degraded-section diagnostics, got messages: {:?}",
@@ -3278,7 +3689,9 @@ mod tests {
     #[test]
     fn environment_check_finds_git() {
         let mut items = Vec::new();
-        check_environment(&mut items);
+        // No service-manager probe: this test only needs the git check, and the probe would
+        // run the host's `loginctl`.
+        check_environment(&mut items, false);
         let git_item = items.iter().find(|i| i.message.starts_with("git:"));
         // git should be available in any CI/dev environment
         assert!(git_item.is_some());
