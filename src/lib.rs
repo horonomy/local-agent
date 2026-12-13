@@ -341,6 +341,11 @@ const NO_CLIENT_LISTENER: &str = "has no relay or WSS listener for clients to co
 const NO_GATEWAY_FOR_DOCS: &str = "has no gateway to serve the API explorer. Build the standard \
      profile (`cargo build --release`) to use it.";
 
+#[cfg(feature = "local-agent-minimal")]
+const NO_RPC_TO_AUTHENTICATE: &str = "has no RPC listener to present an access token to, so it \
+     does not enrol with an identity provider. Build the standard profile \
+     (`cargo build --release`) to use it.";
+
 /// The one list of commands the minimal profile refuses. The raw argument guard, the parsed
 /// guard, the `--help` marking, the completion and markdown pruning and every test derive from
 /// it, so a command is refused, hidden and tested as a unit rather than per surface.
@@ -376,6 +381,11 @@ pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
     RefusedCommand {
         path: &["relay"],
         reason: NO_LISTENER_SURFACE,
+    },
+    // `oidc login` and `oidc token` only obtain a token for the RPC surface this profile lacks.
+    RefusedCommand {
+        path: &["oidc"],
+        reason: NO_RPC_TO_AUTHENTICATE,
     },
     RefusedCommand {
         path: &["update"],
