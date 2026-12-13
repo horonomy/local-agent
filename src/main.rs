@@ -9090,24 +9090,11 @@ fn minimal_profile_provider_override_approved(config: &Config, requested: &str) 
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
     let mut violations = Vec::new();
-    if config.wss.enabled {
-        violations.push("[wss] enabled".to_string());
-    }
-    if config.relay.enabled {
-        violations.push("[relay] enabled".to_string());
-    }
-    if config.enroll.enabled {
-        violations.push("[enroll] enabled".to_string());
-    }
-    if config.a2a.server.enabled {
-        violations.push("[a2a.server] enabled".to_string());
-    }
-    if config.tunnel.tunnel_provider != "none" {
-        violations.push(format!(
-            "[tunnel] provider {}",
-            config.tunnel.tunnel_provider
-        ));
-    }
+    violations.extend(
+        zeroclaw_config::daemon_sections::DAEMON_ONLY_SECTIONS
+            .iter()
+            .filter_map(|section| (section.enabled_violation)(config)),
+    );
     for channel in zeroclaw_channels::listing::configured_uncompiled_channels(&config.channels) {
         violations.push(format!("[channels.{}] configured", channel.config_key));
     }
@@ -9128,35 +9115,266 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
     violations
 }
 
-/// Commands that start a listener, background service or channel receive loop.
+/// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
 #[cfg(feature = "local-agent-minimal")]
-fn minimal_profile_refused_surface(command: &Commands) -> Option<&'static str> {
-    match command {
-        Commands::Daemon { .. } => Some("daemon"),
-        // Teardown and inspection stay available so a unit installed by a standard
-        // build can be stopped and removed with this binary.
-        Commands::Service {
-            service_command:
-                zeroclaw::ServiceCommands::Stop
-                | zeroclaw::ServiceCommands::Uninstall
-                | zeroclaw::ServiceCommands::Status
-                | zeroclaw::ServiceCommands::Logs { .. },
-            ..
-        } => None,
-        Commands::Service { .. } => Some("service"),
-        Commands::Relay { .. } => Some("relay"),
-        Commands::Gateway { .. } => Some("gateway"),
-        // The desktop companion needs the gateway; without this arm the standard-build
-        // install hint (an upstream `curl | sh` line) would be the refusal.
-        Commands::Desktop { .. } => Some("desktop"),
-        Commands::Acp { .. } => Some("acp"),
-        // `locales fetch` downloads translation files from the upstream project.
-        Commands::Locales { .. } => Some("locales"),
-        Commands::Channel {
-            channel_command: zeroclaw::ChannelCommands::Start,
-        } => Some("channel start"),
-        _ => None,
+fn refused_surface(path: &[&str]) -> Option<&'static zeroclaw::RefusedCommand> {
+    zeroclaw::MINIMAL_REFUSED_COMMANDS
+        .iter()
+        .find(|entry| path.len() >= entry.path.len() && path[..entry.path.len()] == *entry.path)
+}
+
+/// The surface name an entry is refused as, e.g. `channel start`.
+#[cfg(feature = "local-agent-minimal")]
+fn surface_name(entry: &zeroclaw::RefusedCommand) -> String {
+    entry.path.join(" ")
+}
+
+/// Applies `edit` to the command at `path` below `cmd` (a path that does not exist is ignored).
+#[cfg(feature = "local-agent-minimal")]
+fn edit_at_path(
+    cmd: clap::Command,
+    path: &[&str],
+    edit: &dyn Fn(clap::Command) -> clap::Command,
+) -> clap::Command {
+    match path.split_first() {
+        None => edit(cmd),
+        Some((head, rest)) => cmd.mut_subcommand(*head, |sub| edit_at_path(sub, rest, edit)),
     }
+}
+
+/// Whether `line` shows an invocation of a refused command (`zeroclaw channel start ...`).
+#[cfg(feature = "local-agent-minimal")]
+fn line_shows_refused_command(line: &str) -> bool {
+    zeroclaw::MINIMAL_REFUSED_COMMANDS.iter().any(|entry| {
+        let needle = format!("zeroclaw {}", surface_name(entry));
+        line.match_indices(&needle).any(|(at, _)| {
+            line[at + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|next| !(next.is_alphanumeric() || next == '-'))
+        })
+    })
+}
+
+/// `text` without the example lines that invoke a refused command.
+#[cfg(feature = "local-agent-minimal")]
+fn without_refused_examples(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line_shows_refused_command(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `cmd` and every command below it with the refused-command examples removed from its help text.
+#[cfg(feature = "local-agent-minimal")]
+fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
+    let long_about = cmd
+        .get_long_about()
+        .map(|text| without_refused_examples(&text.to_string()));
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    let mut cmd = cmd;
+    for name in names {
+        cmd = cmd.mut_subcommand(name, scrub_refused_examples);
+    }
+    match long_about {
+        Some(text) => cmd.long_about(text),
+        None => cmd,
+    }
+}
+
+/// Marks the commands the minimal profile refuses so `--help` shows what is
+/// available and what is not, instead of advertising upstream functionality.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
+    for entry in zeroclaw::MINIMAL_REFUSED_COMMANDS {
+        cmd = edit_at_path(cmd, entry.path, &|sub| {
+            if entry.path.len() == 1 {
+                let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+                sub.about(format!(
+                    "[unavailable in the local-agent-minimal profile] {about}"
+                ))
+            } else {
+                // A refused subcommand is not listed under its parent at all.
+                sub.hide(true)
+            }
+        });
+    }
+    // The minimal handler refuses this format, so the help must not advertise it.
+    cmd = edit_at_path(cmd, &["status"], &|status| {
+        status.mut_arg("format", |arg| {
+            arg.help(
+                "Output format. `exit-code` is unavailable in the local-agent-minimal profile, \
+                 which has no gateway to probe",
+            )
+        })
+    });
+    scrub_refused_examples(cmd)
+}
+
+/// clap here is built without its `string` feature, so names and versions must be `'static`.
+/// The command tree is built once per process for a one-shot output, so leaking is bounded.
+#[cfg(feature = "local-agent-minimal")]
+fn leak_static(text: &str) -> &'static str {
+    Box::leak(text.to_owned().into_boxed_str())
+}
+
+/// `cmd` without the named subcommands. clap has no removal API and its completion
+/// generators do not skip hidden subcommands, so the command is rebuilt from the kept parts.
+#[cfg(feature = "local-agent-minimal")]
+fn without_subcommands(cmd: &clap::Command, drop: &[&str]) -> clap::Command {
+    let mut out = clap::Command::new(leak_static(cmd.get_name()))
+        .args(cmd.get_arguments().cloned())
+        .groups(cmd.get_groups().cloned())
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|sub| !drop.contains(&sub.get_name()))
+                .cloned(),
+        );
+    if let Some(about) = cmd.get_about() {
+        out = out.about(about.clone());
+    }
+    if let Some(long_about) = cmd.get_long_about() {
+        out = out.long_about(long_about.clone());
+    }
+    if let Some(version) = cmd.get_version() {
+        out = out.version(leak_static(version));
+    }
+    if cmd.is_hide_set() {
+        out = out.hide(true);
+    }
+    out
+}
+
+/// `cmd` (found at `prefix` from the root) with every refused command below it removed.
+#[cfg(feature = "local-agent-minimal")]
+fn prune_refused(cmd: &clap::Command, prefix: &[&str]) -> clap::Command {
+    let is_prefix_of_refused = |path: &[&str]| {
+        zeroclaw::MINIMAL_REFUSED_COMMANDS
+            .iter()
+            .any(|entry| entry.path.len() > path.len() && entry.path[..path.len()] == *path)
+    };
+    let refused_here: Vec<&str> = cmd
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .filter(|name| {
+            let mut path = prefix.to_vec();
+            path.push(*name);
+            refused_surface(&path).is_some_and(|entry| entry.path.len() == path.len())
+        })
+        .collect();
+    let mut out = without_subcommands(cmd, &refused_here);
+    let parents: Vec<&str> = out
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .filter(|name| {
+            let mut path = prefix.to_vec();
+            path.push(*name);
+            is_prefix_of_refused(&path)
+        })
+        .map(leak_static)
+        .collect();
+    for name in parents {
+        let mut path = prefix.to_vec();
+        path.push(name);
+        out = out.mut_subcommand(name, |sub| prune_refused(&sub, &path));
+    }
+    out
+}
+
+/// The command tree that completions and generated help describe: the minimal profile omits
+/// every command it refuses, so a script or document never offers one that cannot run.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_documented_command(cmd: &clap::Command) -> clap::Command {
+    prune_refused(&mark_minimal_unavailable(cmd.clone()), &[])
+}
+
+/// The command tree that completions and generated help describe for this build.
+fn documented_command() -> clap::Command {
+    let cmd = Cli::command();
+    #[cfg(feature = "local-agent-minimal")]
+    let cmd = minimal_documented_command(&cmd);
+    cmd
+}
+
+/// Whether `token` is an option of `cmd` that consumes the next argument as its value.
+#[cfg(feature = "local-agent-minimal")]
+fn option_takes_value(cmd: &clap::Command, token: &str) -> bool {
+    if let Some(long) = token.strip_prefix("--") {
+        !long.contains('=')
+            && cmd
+                .get_arguments()
+                .any(|a| a.get_long() == Some(long) && a.get_action().takes_values())
+    } else if let [b'-', short] = token.as_bytes() {
+        cmd.get_arguments()
+            .any(|a| a.get_short() == Some(char::from(*short)) && a.get_action().takes_values())
+    } else {
+        false
+    }
+}
+
+/// The refused command an invocation names, judged from the raw arguments before clap parses
+/// them. The positionals (after global options that take a value) are matched against the
+/// table with `help` allowed first (`help x y`) and between the segments (`x help y`). Any use
+/// of a refused command is refused whatever follows it (`--help`, `-vh`, no subcommand, bad
+/// arguments), so no clap usage text or parse error for a command that cannot run is shown, and
+/// nothing is read or contacted first.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_unavailable_request(
+    cmd: &clap::Command,
+    args: &[std::ffi::OsString],
+) -> Option<&'static zeroclaw::RefusedCommand> {
+    let tokens: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].as_str();
+        if option_takes_value(cmd, token) {
+            i += 2;
+            continue;
+        }
+        if !token.starts_with('-') {
+            positionals.push(token);
+        }
+        i += 1;
+    }
+    // `help` is clap's own subcommand, so it is never a command name here.
+    let path: Vec<&str> = positionals
+        .into_iter()
+        .filter(|positional| *positional != "help")
+        .collect();
+    refused_surface(&path)
+}
+
+/// The refused command the parsed arguments selected, from the matched subcommand chain.
+#[cfg(feature = "local-agent-minimal")]
+fn matched_refused_command(
+    matches: &clap::ArgMatches,
+) -> Option<&'static zeroclaw::RefusedCommand> {
+    let mut path: Vec<&str> = Vec::new();
+    let mut current = matches;
+    while let Some((name, sub)) = current.subcommand() {
+        path.push(name);
+        current = sub;
+    }
+    refused_surface(&path)
+}
+
+/// The refusal text for a refused command.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_refusal_text(entry: &zeroclaw::RefusedCommand) -> String {
+    // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+    format!(
+        "`zeroclaw {}` is not available in the local-agent-minimal profile, which {}",
+        surface_name(entry),
+        entry.reason
+    )
 }
 
 fn main() -> Result<()> {
@@ -9719,13 +9937,25 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         );
     }
 
+    // Refuse an unavailable command from the raw arguments, before locale detection (which
+    // reads the config file), clap parsing or any other setup.
+    #[cfg(feature = "local-agent-minimal")]
+    if let Some(entry) =
+        minimal_unavailable_request(&command, &std::env::args_os().collect::<Vec<_>>())
+    {
+        bail!("{}", minimal_refusal_text(entry));
+    }
+
     let cmd = apply_i18n_to_command(command);
+    #[cfg(feature = "local-agent-minimal")]
+    let cmd = mark_minimal_unavailable(cmd);
 
     if std::env::args_os().len() <= 1 {
         return print_no_command_help(cmd);
     }
 
-    let cli = Cli::from_arg_matches(&cmd.get_matches()).map_err(|e| e.exit())?;
+    let matches = cmd.get_matches();
+    let cli = Cli::from_arg_matches(&matches).map_err(|e| e.exit())?;
 
     if let Some(config_dir) = &cli.config_dir
         && config_dir.trim().is_empty()
@@ -9736,14 +9966,8 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // Refuse before any config load or runtime setup so the minimal profile can
     // never open an inbound surface, even for a config that enables one.
     #[cfg(feature = "local-agent-minimal")]
-    if let Some(surface) = minimal_profile_refused_surface(&cli.command) {
-        // i18n-exempt: profile refusal must not depend on the runtime catalogue.
-        bail!(
-            "`zeroclaw {surface}` is not available in the local-agent-minimal profile, which \
-             has no daemon, gateway, relay, service, desktop companion or channel-listener \
-             surface. Local Agent releases do not currently publish a build that includes it \
-             (releases: https://github.com/horonomy/local-agent/releases)"
-        );
+    if let Some(entry) = matched_refused_command(&matches) {
+        bail!("{}", minimal_refusal_text(entry));
     }
 
     // `update` would call the upstream project's release API and could offer its builds.
@@ -9777,7 +10001,10 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
     // Docs-pipeline subcommands: stdout-only, no config load, no logging init.
     match &cli.command {
         Commands::MarkdownHelp => {
-            clap_markdown::print_help_markdown::<Cli>();
+            println!(
+                "{}",
+                clap_markdown::help_markdown_command(&documented_command())
+            );
             return Ok(());
         }
         Commands::MarkdownSchema => {
@@ -9905,11 +10132,11 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
 
     #[cfg(feature = "agent-core")]
     if let Commands::Service {
-        service_command: ServiceCommands::RunOpenrcLogWriter { stream },
+        service_command: ServiceCommands::RunOpenrcLogWriter { .. },
         ..
     } = &cli.command
     {
-        return service::run_openrc_log_writer(matches!(stream, ServiceLogStream::Stderr));
+        return service::refuse_openrc_log_writer();
     }
 
     // Standalone execution must resolve and acquire the actual runtime
@@ -11752,6 +11979,15 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         }
 
         Commands::Status { format } => {
+            // No gateway runs in the minimal profile, so a response from whatever else listens
+            // at the configured address must never read as this product being healthy.
+            #[cfg(feature = "local-agent-minimal")]
+            if format.as_deref() == Some("exit-code") {
+                // i18n-exempt: profile-specific line, independent of the locale catalogue.
+                bail!(
+                    "the local-agent-minimal profile has no background service or gateway to probe"
+                );
+            }
             if format.as_deref() == Some("exit-code") {
                 // Lightweight health probe for Docker HEALTHCHECK
                 let port = config.gateway.port;
@@ -11905,7 +12141,14 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     "Runtime"
                 )
             );
-            if service::is_running(&config) {
+            // The minimal profile has no service, and the host-global unit name could
+            // belong to another product, so it is neither queried nor reported there.
+            if cfg!(feature = "local-agent-minimal") {
+                // i18n-exempt: profile-specific line, independent of the locale catalogue.
+                println!(
+                    "🔵 Service:       none (the local-agent-minimal profile has no background service)"
+                );
+            } else if service::is_running(&config) {
                 println!(
                     "{}",
                     t("cli-status-service-running", "🟢 Service:       running")
@@ -12489,7 +12732,14 @@ Add pricing to the active provider profile or supply a catalog entry."
                 .await?;
                 Ok(())
             }
-            None => doctor::run(&config).await,
+            None => {
+                let scope = if cfg!(feature = "local-agent-minimal") {
+                    doctor::DoctorScope::MINIMAL
+                } else {
+                    doctor::DoctorScope::FULL
+                };
+                doctor::run_scoped(&config, scope).await
+            }
         },
 
         Commands::Channel { channel_command } => match channel_command {
@@ -14521,7 +14771,7 @@ fn write_shell_completion<W: Write>(shell: CompletionShell, writer: &mut W) -> R
     use clap_complete::generate;
     use clap_complete::shells;
 
-    let mut cmd = Cli::command();
+    let mut cmd = documented_command();
     let bin_name = cmd.get_name().to_string();
 
     match shell {
