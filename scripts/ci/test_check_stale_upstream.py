@@ -338,6 +338,13 @@ class Identity(Fixture):
                 write(self.root, "src/main.rs", f'println!("{host}");\n')
                 self.assertEqual(len(gate.identity_findings(self.root)), 1)
 
+    def test_upstream_name_in_the_interactive_banner_is_caught(self) -> None:
+        for name in ("crates/zeroclaw-runtime/src/agent/loop_.rs", "crates/zeroclaw-runtime/src/agent/agent.rs"):
+            with self.subTest(name=name):
+                self.make_repo()
+                write(self.root, name, 'println!("🦀 ZeroClaw Interactive Mode");\n')
+                self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
     def test_upstream_welcome_banner_in_main_is_caught(self) -> None:
         self.make_repo()
         write(self.root, "src/main.rs", 'println!("Welcome to ZeroClaw");\n')
