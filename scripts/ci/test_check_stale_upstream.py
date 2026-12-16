@@ -160,6 +160,14 @@ class Commands(Fixture):
         with self.assertRaises(SystemExit):
             gate.cli_commands("/nonexistent/zeroclaw")
 
+    def test_a_binary_that_lists_commands_but_fails_is_an_error(self) -> None:
+        fake = self.root / "fake-zeroclaw"
+        fake.write_text("#!/bin/sh\nprintf 'Commands:\\n  status  Show status\\n'\nexit 7\n", encoding="utf-8")
+        fake.chmod(0o755)
+        with self.assertRaises(SystemExit) as raised:
+            gate.cli_commands(str(fake))
+        self.assertIn("status 7", str(raised.exception))
+
     def test_prose_outside_code_is_ignored(self) -> None:
         write(self.root, "docs/book/src/local-agent/g.md", "zeroclaw frobnicate is mentioned in prose only.\n")
         self.assertEqual(gate.command_findings(self.root, self.commands), [])
@@ -235,6 +243,25 @@ class Identity(Fixture):
         findings = gate.identity_findings(self.root)
         self.assertEqual(len(findings), 1)
         self.assertIn("openrouter.rs:1", findings[0])
+
+    def test_a_semicolon_inside_a_constant_string_does_not_end_the_statement(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-api/src/product_identity.rs",
+            'pub const HTTP_USER_AGENT: &str = "Local Agent; ZeroClaw";\n',
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("product_identity.rs:1", findings[0])
+
+    def test_upstream_hosts_are_caught_in_any_case_and_any_top_level_domain(self) -> None:
+        for host in ("https://ZEROCLAW.AI/", "https://zeroclaw.com/", "https://www.ZeroClaw.dev/x"):
+            with self.subTest(host=host):
+                self.make_repo()
+                write(self.root, "crates/zeroclaw-providers/src/openrouter.rs", f'.header("HTTP-Referer", "{host}")\n')
+                findings = gate.identity_findings(self.root)
+                self.assertEqual(len(findings), 1)
 
     def test_upstream_welcome_banner_in_main_is_caught(self) -> None:
         self.make_repo()
