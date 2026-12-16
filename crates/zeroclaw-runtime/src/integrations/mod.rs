@@ -63,6 +63,14 @@ pub fn show_integration_info(config: &Config, name: &str) -> Result<()> {
     let name_lower = name.to_lowercase();
 
     let Some(entry) = entries.iter().find(|e| e.name.to_lowercase() == name_lower) else {
+        // The minimal profile has no channel runtime, and a configured channel instance makes
+        // `agent` refuse to start there, so channel setup is not suggested.
+        #[cfg(feature = "local-agent-minimal")]
+        anyhow::bail!(
+            // i18n-exempt: profile guidance must not depend on the runtime catalogue.
+            "Unknown integration: {name}. Run `zeroclaw quickstart` to configure a model provider; this profile has no channels."
+        );
+        #[cfg(not(feature = "local-agent-minimal"))]
         let message = get_required_cli_string_with_args(
             "cli-integrations-unknown",
             &[
@@ -74,6 +82,7 @@ pub fn show_integration_info(config: &Config, name: &str) -> Result<()> {
                 ),
             ],
         );
+        #[cfg(not(feature = "local-agent-minimal"))]
         anyhow::bail!("{message}");
     };
 

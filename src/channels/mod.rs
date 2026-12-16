@@ -78,6 +78,13 @@ pub async fn handle_command(command: crate::ChannelCommands, config: &Config) ->
             channel_type,
             config: _,
         } => {
+            // A configured channel instance makes `agent` refuse to start in the minimal profile.
+            #[cfg(feature = "local-agent-minimal")]
+            anyhow::bail!(
+                // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+                "Channel type '{channel_type}' is not available in the local-agent-minimal profile, which has no channel runtime."
+            );
+            #[cfg(not(feature = "local-agent-minimal"))]
             anyhow::bail!(
                 "Channel type '{channel_type}' — use `zeroclaw config set channels.{channel_type}.<alias>.<field> <value>` to configure"
             );
