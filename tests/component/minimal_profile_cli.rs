@@ -903,6 +903,7 @@ fn channel_add_and_unknown_integration_suggest_no_channel_setup() {
 /// Hardware operations are not compiled into this profile. They used to print a "requires the
 /// 'hardware' feature" notice and exit 0, so a script could read a flash as having succeeded.
 #[test]
+#[cfg(not(feature = "hardware"))]
 fn unavailable_hardware_operations_fail_instead_of_reporting_success() {
     for args in [
         vec!["hardware", "discover"],
