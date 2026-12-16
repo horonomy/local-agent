@@ -8,7 +8,9 @@ Checks (HORO-2436):
   3. A CNAME file, if one exists, does not name an upstream domain.
   4. Inherited docs (the rest of docs/book/src) never gain upstream references: each file
      is compared with the committed baseline, so the count can only go down.
-  5. With --binary, every `zeroclaw <command>` in the active docs' code is a real, current
+  5. Minimal-profile user strings and outbound HTTP identity never name upstream (F1,
+     HORO-2412); see IDENTITY_MESSAGES and IDENTITY_SOURCES.
+  6. With --binary, every `zeroclaw <command>` in the active docs' code is a real, current
      command of that binary.
 
 Usage:
@@ -29,7 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 ACTIVE = ["README.md", "docs/book/src/introduction.md", "docs/book/src/local-agent"]
 INHERITED_ROOT = "docs/book/src"
 BASELINE = "scripts/ci/stale_upstream_baseline.json"
-UPSTREAM = re.compile(r"zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b", re.IGNORECASE)
+UPSTREAM_HOST = r"zeroclaw\.(?:com|dev|ai|org|net|io|co|xyz|cloud|me|us|uk|info|tech|site)\b"
+UPSTREAM_IDENTIFIER = r"zeroclaw-labs|" + UPSTREAM_HOST
+UPSTREAM = re.compile(UPSTREAM_IDENTIFIER, re.IGNORECASE)
 ATTRIBUTION_URL = re.compile(r"https://github\.com/zeroclaw-labs/zeroclaw(?![\w/.-])")
 # `zeroclaw <command>`, also as `./zeroclaw`, `target/release/zeroclaw` or with extra spaces.
 # A command after global flags (`zeroclaw --config-dir x bogus`) is a known limit.
@@ -43,6 +47,201 @@ UNSHIPPED_COMMANDS = {
         "plugin": "opt-in plugin host; the page states it is not in local-agent-minimal",
     },
 }
+
+# Fluent messages shown by the local-agent-minimal binary. Product name or upstream
+# ownership in them is a regression; `zeroclaw <command>` examples stay lowercase and pass.
+IDENTITY_LOCALES = ("en", "es", "fr", "ja", "zh-CN")
+IDENTITY_MESSAGES = {
+    "crates/zeroclaw-runtime/locales/{locale}/cli.ftl": (
+        "cli-about",
+        "cli-config-about",
+        "cli-status-title",
+        "cli-security-status-title",
+        "cli-skills-install-tier-community",
+        "cli-skills-install-tier-configured-registry",
+        "cli-skills-install-registry-not-configured",
+        "cli-no-dashboard-in-build",
+        "cli-update-cli-only-needs-standard",
+        "cli-update-about",
+        "cli-update-long-about",
+        "cli-desktop-long-about",
+        "cli-desktop-about",
+        "cli-desktop-download",
+        "cli-desktop-linux-pkg",
+        "cli-desktop-download-at",
+        "cli-desktop-launching",
+        "cli-desktop-not-installed",
+        "cli-standalone-daemon-owned",
+        "cli-config-data-dir-root-owner",
+        "cli-config-lifecycle-dir-root-owner",
+    ),
+    "crates/zeroclaw-runtime/locales/{locale}/tools.ftl": ("tool-proxy-config",),
+}
+IDENTITY_MESSAGE_BANNED = re.compile(r"ZeroClaw|\bZEROCLAW\b|(?i:" + UPSTREAM_IDENTIFIER + ")")
+# Local Agent releases publish only local-agent-minimal-*.tar.gz archives, so the desktop
+# messages must not promise a companion-app installer or package they do not have.
+DESKTOP_MESSAGE_KEYS = frozenset(
+    {
+        "cli-desktop-about",
+        "cli-desktop-long-about",
+        "cli-desktop-download",
+        "cli-desktop-linux-pkg",
+        "cli-desktop-not-installed",
+        "cli-desktop-download-at",
+    }
+)
+UNPUBLISHED_ARTIFACT_BANNED = re.compile(r"\.deb\b|\.AppImage\b|\.dmg\b|Homebrew|brew install|download page", re.IGNORECASE)
+# Source files whose string literals reach users or third-party servers in the minimal
+# build. Provenance (NOTICE, UPSTREAM.md, README attribution, LICENSE) and internal
+# identifiers (binary/crate names, ZEROCLAW_* variables) are deliberately not scanned.
+_UP = r"(?i:" + UPSTREAM_IDENTIFIER + ")"
+_BRAND = r'"[^"]*(?:\bZeroClaw\b|\bZEROCLAW\b)'
+IDENTITY_SOURCES = {
+    "crates/zeroclaw-api/src/product_identity.rs": re.compile(r"(?i)zeroclaw"),
+    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(_UP + r"|" + _BRAND),
+    "crates/zeroclaw-tools/src/web_fetch.rs": re.compile(_UP + r"|" + _BRAND),
+    "crates/zeroclaw-tools/src/web_search_tool.rs": re.compile(_UP + r"|" + _BRAND),
+    "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(_UP + r"|zeroclaw-weather|" + _BRAND),
+    "crates/zeroclaw-hardware/src/datasheet.rs": re.compile(_UP + r"|" + _BRAND),
+    "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor|" + _BRAND + "|(?i:" + UPSTREAM_HOST + ")"),
+    "src/main.rs": re.compile(
+        r"ZeroClaw Status|Welcome to ZeroClaw|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
+        r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
+        r"|provides \.deb|brew install --cask|companion app download page|Download it at"
+    ),
+    # Rust fallback literals for `zeroclaw update`; the upstream releases API constant used to
+    # look up versions is a separate, deliberate dependency and is not matched here.
+    "src/commands/update.rs": re.compile(
+        r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL"
+        r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
+        r"|\"[^\"]*\bZeroClaw\b|\.deb\b|AppImage"
+    ),
+}
+
+# `main.rs` and `update.rs` carry their own message patterns and legitimately name the upstream
+# org (the releases API constant, test fixtures), so only the upstream host is matched there, in
+# any case and any top-level domain, from the same definition.
+for _name in ("src/main.rs", "src/commands/update.rs"):
+    IDENTITY_SOURCES[_name] = re.compile(IDENTITY_SOURCES[_name].pattern + "|(?i:" + UPSTREAM_HOST + ")")
+
+
+# A constant's value can sit on a later line than its name, so these sources are matched per
+# `pub const ... ;` statement instead of per line.
+STATEMENT_SOURCES = frozenset({"crates/zeroclaw-api/src/product_identity.rs"})
+CONST_START = re.compile(r"pub(?:\([^)]*\))?\s+const\b")
+
+
+def const_statements(text: str):
+    """Yield (offset, statement) for each `pub const ... ;`, ignoring `;` inside string literals."""
+    for start in CONST_START.finditer(text):
+        in_string = False
+        index = start.start()
+        while index < len(text):
+            char = text[index]
+            if in_string:
+                if char == "\\":
+                    index += 1
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char == ";":
+                yield start.start(), text[start.start() : index + 1]
+                break
+            index += 1
+        else:
+            yield start.start(), text[start.start() :]
+
+
+def rust_code_lines(text: str):
+    """Source lines with comments dropped (`None`) and everything from a `#[cfg(test)] mod` on skipped.
+
+    Doc and line comments and unit-test code are not user-visible output. Backslash line
+    continuations are joined onto their first line so a wrapped string literal is matched whole;
+    the following physical line yields `None` to keep line numbers aligned.
+    """
+    lines = text.splitlines()
+    pending = ""
+    for index, line in enumerate(lines):
+        # Only a whole test module ends the scan; a single `#[cfg(test)]` item does not.
+        if line.lstrip().startswith("#[cfg(test)]") and any(
+            following.lstrip().startswith(("mod ", "pub mod "))
+            for following in lines[index + 1 : index + 3]
+        ):
+            return
+        stripped = line.lstrip()
+        if stripped.startswith("//"):
+            yield None
+            continue
+        if pending or line.endswith("\\"):
+            joined = pending + (stripped if pending else line)
+            if line.endswith("\\"):
+                pending = joined[:-1]
+                yield None
+                continue
+            pending = ""
+            yield joined
+            continue
+        yield line
+
+
+def ftl_messages(text: str) -> dict[str, str]:
+    messages: dict[str, str] = {}
+    key = None
+    for line in text.splitlines():
+        match = re.match(r"^([a-z][\w-]*)\s*=(.*)$", line)
+        if match:
+            key = match.group(1)
+            messages[key] = match.group(2)
+        elif key and (line.startswith(" ") or not line.strip()):
+            messages[key] += "\n" + line
+        else:
+            key = None
+    return messages
+
+
+def identity_findings(root: Path) -> list[str]:
+    findings = []
+    in_repo = (root / "Cargo.toml").is_file()
+
+    def missing(name: str) -> None:
+        if in_repo:
+            findings.append(f"{name}: identity-guarded file is missing")
+
+    for template, keys in IDENTITY_MESSAGES.items():
+        for locale in IDENTITY_LOCALES:
+            name = template.format(locale=locale)
+            path = root / name
+            if not path.is_file():
+                missing(name)
+                continue
+            messages = ftl_messages(path.read_text(encoding="utf-8"))
+            for key in keys:
+                if key not in messages:
+                    # Other locales fall back to English for untranslated messages.
+                    if in_repo and locale == "en":
+                        findings.append(f"{name}: guarded message {key} is missing")
+                elif IDENTITY_MESSAGE_BANNED.search(messages[key]):
+                    findings.append(f"{name}: {key} names the upstream product")
+                elif key in DESKTOP_MESSAGE_KEYS and UNPUBLISHED_ARTIFACT_BANNED.search(messages[key]):
+                    findings.append(f"{name}: {key} advertises an artifact Local Agent releases do not publish")
+    for name, banned in IDENTITY_SOURCES.items():
+        path = root / name
+        if not path.is_file():
+            missing(name)
+            continue
+        text = path.read_text(encoding="utf-8")
+        if name in STATEMENT_SOURCES:
+            for offset, statement in const_statements(text):
+                if banned.search(statement):
+                    number = text.count("\n", 0, offset) + 1
+                    snippet = " ".join(statement.split())[:100]
+                    findings.append(f"{name}:{number}: upstream identity in user-visible string: {snippet}")
+            continue
+        for number, line in enumerate(rust_code_lines(text), 1):
+            if line is not None and banned.search(line):
+                findings.append(f"{name}:{number}: upstream identity in user-visible string: {line.strip()[:100]}")
+    return findings
 
 
 def markdown_files(root: Path, entries: list[str]) -> list[Path]:
@@ -147,6 +346,8 @@ def cli_commands(binary: str) -> dict[str, str]:
         result = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SystemExit(f"could not run `{binary} --help`: {error}") from error
+    if result.returncode != 0:
+        raise SystemExit(f"`{binary} --help` exited with status {result.returncode}")
     commands = parse_commands(result.stdout)
     if not commands:
         raise SystemExit(f"could not read the command list from `{binary} --help`")
@@ -189,6 +390,7 @@ def load_baseline(root: Path) -> dict[str, int]:
 
 def run(root: Path, binary: str | None) -> list[str]:
     findings = active_findings(root) + book_toml_findings(root) + cname_findings(root)
+    findings += identity_findings(root)
     findings += ratchet_findings(inherited_counts(root), load_baseline(root))
     if binary:
         findings += command_findings(root, cli_commands(binary))

@@ -1011,10 +1011,9 @@ const VERSION: &str = env!("ZEROCLAW_VERSION");
 /// `ZeroClaw` - Zero overhead. Zero compromise. 100% Rust.
 #[derive(Parser, Debug)]
 #[command(name = "zeroclaw")]
-#[command(author = "theonlyhennygod")]
 #[command(version = VERSION)]
 // i18n-exempt: clap derive help — framework requires a compile-time literal
-#[command(about = "The fastest, smallest AI assistant.", long_about = None)]
+#[command(about = "Local Agent: a local-first AI assistant.", long_about = None)]
 struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<String>,
@@ -1674,23 +1673,24 @@ Examples (Windows PowerShell):
     #[command(hide = true)]
     MarkdownSchema,
 
-    /// Launch the companion desktop app, or open its download page
+    /// Launch the companion desktop app if it is installed
     // i18n-exempt: clap derive help — framework requires a compile-time literal
     #[command(long_about = "\
-Launch the ZeroClaw companion desktop app.
+Launch the companion desktop app if it is installed.
 
 The companion app is a lightweight menu bar / system tray application \
 that connects to the same gateway as the CLI. It provides quick access \
 to the dashboard, status monitoring, and device pairing.
 
-Use --install to open the download page for your platform. It does not \
-install anything itself.
+Local Agent releases do not publish a companion app package. Use --install \
+to open the releases page, which lists only the builds that are available. \
+It does not install anything itself.
 
 Examples:
   zeroclaw desktop              # launch the companion app
-  zeroclaw desktop --install    # open the download page")]
+  zeroclaw desktop --install    # show the releases page")]
     Desktop {
-        /// Open the companion app's download page
+        /// Open the Local Agent releases page
         #[arg(long)]
         install: bool,
     },
@@ -10174,7 +10174,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                         "cli-standalone-daemon-owned",
                         &[("command", command), ("path", &data_dir.display().to_string())],
                         format!(
-                            "Cannot run `zeroclaw {command}` while another ZeroClaw process owns the config state at {}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.",
+                            "Cannot run `zeroclaw {command}` while another Local Agent process owns the config state at {}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.",
                             data_dir.display()
                         ),
                     );
@@ -10223,7 +10223,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                         "cli-standalone-daemon-owned",
                         &[("command", "daemon"), ("path", &data_dir.display().to_string())],
                         format!(
-                            "Cannot run `zeroclaw daemon` while another ZeroClaw process owns the config state at {}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.",
+                            "Cannot run `zeroclaw daemon` while another Local Agent process owns the config state at {}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.",
                             data_dir.display()
                         ),
                     );
@@ -12011,7 +12011,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
                     }
                 }
             }
-            println!("{}", t("cli-status-title", "🦀 ZeroClaw Status"));
+            println!("{}", t("cli-status-title", "🦀 Local Agent Status"));
             println!();
             println!("{}", ta("cli-status-version", &[("v", VERSION)], "Version"));
             println!(
@@ -12893,52 +12893,32 @@ Add pricing to the active provider profile or supply a catalog entry."
             if !cfg!(feature = "gateway") {
                 bail!("{}", no_dashboard_in_build_message());
             }
-            // The marketing download page is not live; point at the GitHub
-            // releases page, which hosts the desktop download assets (.deb /
-            // .AppImage / .dmg) for the latest release.
-            let download_url = "https://github.com/zeroclaw-labs/zeroclaw/releases/latest";
+            // Local Agent releases publish only CLI archives, so this page is
+            // the only place to see which builds exist; it hosts no companion
+            // app package.
+            let download_url = "https://github.com/horonomy/local-agent/releases";
 
             if do_install {
                 println!(
                     "{}",
                     t(
                         "cli-desktop-download",
-                        "Opening the ZeroClaw companion app download page:"
+                        "Opening the Local Agent releases page (it does not publish the companion app):"
                     )
                 );
                 println!();
-                #[cfg(target_os = "macos")]
-                {
-                    println!("  macOS:  {download_url}"); // i18n-exempt: literal command/identifier example
-                    println!();
-                    println!(
-                        "{}",
-                        t(
-                            "cli-desktop-homebrew",
-                            "Or install via Homebrew (coming soon):"
-                        )
-                    );
-                    println!("  brew install --cask zeroclaw"); // i18n-exempt: literal command/identifier example
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    println!("  Linux:  {download_url}"); // i18n-exempt: literal command/identifier example
-                    println!();
-                    println!(
-                        "{}",
-                        t(
-                            "cli-desktop-linux-pkg",
-                            "  The page provides .deb and .AppImage downloads by architecture."
-                        )
-                    );
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                {
-                    println!("  {download_url}");
-                }
+                println!("  {download_url}"); // i18n-exempt: literal URL
+                println!();
+                println!(
+                    "{}",
+                    t(
+                        "cli-desktop-linux-pkg",
+                        "  Releases publish only CLI archives (.tar.gz) per target; there is no desktop installer or package."
+                    )
+                );
                 println!();
 
-                // On macOS, open the download page in the browser
+                // On macOS, open the releases page in the browser
                 #[cfg(target_os = "macos")]
                 {
                     let _ = std::process::Command::new("open").arg(download_url).spawn();
@@ -13034,10 +13014,7 @@ Add pricing to the active provider profile or supply a catalog entry."
                 Some(bin) => {
                     println!(
                         "{}",
-                        t(
-                            "cli-desktop-launching",
-                            "Launching ZeroClaw companion app..."
-                        )
+                        t("cli-desktop-launching", "Launching the companion app...")
                     );
                     let _child = std::process::Command::new(&bin)
                         .spawn()
@@ -13049,7 +13026,7 @@ Add pricing to the active provider profile or supply a catalog entry."
                         "{}",
                         t(
                             "cli-desktop-not-installed",
-                            "ZeroClaw companion app is not installed."
+                            "The companion app is not installed."
                         )
                     );
                     println!();
@@ -13058,7 +13035,7 @@ Add pricing to the active provider profile or supply a catalog entry."
                         ta(
                             "cli-desktop-download-at",
                             &[("url", download_url)],
-                            "Download it at"
+                            "  Local Agent releases do not publish it. Available builds: {$url}"
                         )
                     );
                     println!("  Or run: zeroclaw desktop --install"); // i18n-exempt: literal command
@@ -17102,7 +17079,7 @@ async fn run_gateway_if_enabled(
 fn no_dashboard_in_build_message() -> String {
     t(
         "cli-no-dashboard-in-build",
-        "This ZeroClaw build has no dashboard or web gateway (CLI-only build). To use them, install the standard build: curl -fsSL https://raw.githubusercontent.com/zeroclaw-labs/zeroclaw/master/install.sh | sh",
+        "This Local Agent build has no dashboard or web gateway (CLI-only build). The Local Agent releases page lists the builds that are available: https://github.com/horonomy/local-agent/releases",
     )
 }
 

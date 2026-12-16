@@ -345,7 +345,7 @@ local-desktop = ["agent-core", "zeroclaw-runtime/local-desktop", "zeroclaw-tools
 # combined with an ingress feature, so `--all-features` on this crate intentionally
 # fails to build.
 # Not the installer's `--minimal` kernel selection, which has no tools or memory.
-local-agent-minimal = ["agent-core"]
+local-agent-minimal = ["agent-core", "zeroclaw-runtime/local-agent-minimal"]
 
 # Lean channel bundle included in `default`. These channels cover local/editor
 # ACP, gateway/webhook ingress, and common first-run external chat/email paths.

@@ -92,6 +92,14 @@ fn ingress_commands_are_refused_before_any_setup() {
             !stderr.contains("curl -fsSL") && !stderr.contains("zeroclaw-labs"),
             "refusal for `{surface}` must not point at the upstream installer; got: {stderr}"
         );
+        assert!(
+            stderr.contains("cargo build --release"),
+            "refusal for `{surface}` must say how to get the build that includes it; got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("lists the builds that include it"),
+            "refusal for `{surface}` must not claim releases publish a build with it; got: {stderr}"
+        );
     }
 }
 

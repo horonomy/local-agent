@@ -373,7 +373,7 @@ pub async fn run(config: &Config) -> Result<()> {
 pub async fn run_scoped(config: &Config, scope: DoctorScope) -> Result<()> {
     let results = run_structured_scoped(config, scope).await;
 
-    println!("🩺 ZeroClaw Doctor (enhanced)");
+    println!("🩺 Local Agent Doctor (enhanced)");
     println!();
 
     let mut current_cat = String::new();
@@ -670,7 +670,7 @@ pub async fn run_models(
         );
     }
 
-    println!("🩺 ZeroClaw Doctor — Model Catalog Probe");
+    println!("🩺 Local Agent Doctor — Model Catalog Probe");
     println!("  Providers to probe: {}", targets.len());
     println!();
 
@@ -1059,9 +1059,9 @@ pub async fn run_configured_models(
     }
 
     if verify {
-        println!("🩺 ZeroClaw — Configured Models (--check)");
+        println!("🩺 Local Agent — Configured Models (--check)");
     } else {
-        println!("🩺 ZeroClaw — Configured Models");
+        println!("🩺 Local Agent — Configured Models");
     }
     println!();
 

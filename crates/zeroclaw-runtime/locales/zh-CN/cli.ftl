@@ -1,4 +1,4 @@
-cli-about = 最快、最小的 AI 助手。
+cli-about = Local Agent：本地优先的 AI 助手。
 cli-no-command-provided = 未提供命令。
 cli-try-quickstart = 尝试运行 `zeroclaw quickstart` 来创建你的第一个智能体。
 cli-quickstart-about = 端到端创建你的第一个智能体
@@ -44,11 +44,11 @@ cli-auth-about = 管理提供商订阅认证配置文件
 cli-hardware-about = 发现并检查 USB 硬件
 cli-peripheral-about = 管理硬件外设
 cli-memory-about = 管理智能体记忆条目
-cli-config-about = 管理 ZeroClaw 配置
-cli-update-about = 检查并应用 ZeroClaw 更新
+cli-config-about = 管理 Local Agent 配置
+cli-update-about = 检查并应用 更新
 cli-self-test-about = 运行诊断自检
 cli-completions-about = 生成 shell 补全脚本
-cli-desktop-about = 启动配套桌面应用，或打开其下载页面
+cli-desktop-about = 若已安装，则启动配套桌面应用
 cli-config-schema-about = 将完整的配置 JSON Schema 输出到 stdout
 cli-config-list-about = 列出所有配置属性及其当前值
 cli-config-get-about = 获取配置属性值
@@ -120,8 +120,12 @@ cli-skills-removed-global = { "  " }{$status} 技能 '{$name}' 已从全局技�
 cli-skills-install-tier-official = 正在安装 {$name} v{$version} — 官方（zeroclaw-labs 维护）
 cli-skills-install-tier-community =
     正在安装 {$name} v{$version} — 社区提交
-    此技能未经 ZeroClaw 审计。请检查技能内容，
+    此技能未经 Local Agent 审计。请检查技能内容，
     并在授予任何权限或用于生产前运行 `zeroclaw skills audit {$name}`。
+cli-skills-install-tier-configured-registry = 正在安装 {$name} v{$version} — 由你配置的技能注册表标记为官方（未经 Local Agent 审核）
+cli-skills-install-registry-not-configured =
+    Local Agent 不附带默认技能注册表，因此不会从你未选择的注册表下载技能。
+    请将 `skills.registry_url` 设置为你信任的注册表，或改为从本地路径或 git URL 安装。
 cli-skills-add-scaffolded = 已在 {$dir} 搭建技能 {$target}
 cli-skills-bundle-add-prompt =
     要创建目录为 '{$dir}' 的 skill-bundle '{$alias}'，请运行：
@@ -192,7 +196,7 @@ cli-peripheral-flash-about = 将 ZeroClaw 固件刷写到 Arduino 开发板
 cli-sop-list-about = 列出已加载的 SOP
 cli-sop-validate-about = 验证 SOP 定义
 cli-sop-show-about = 显示 SOP 的详细信息
-cli-migrate-openclaw-about = 将 OpenClaw 工作区中的记忆导入到此 ZeroClaw 工作区
+cli-migrate-openclaw-about = 将 OpenClaw 工作区中的记忆导入到此 Local Agent 工作区
 cli-migrate-openclaw-qdrant-unsupported = Qdrant 当前不支持作为 OpenClaw 迁移目标。请将 memory.backend 设置为 sqlite、lucid 或 markdown，然后重试。
 cli-agent-long-about =
     启动 AI 代理循环。
@@ -296,7 +300,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    管理 ZeroClaw 配置。
+    管理 Local Agent 配置。
 
     通过点分路径查看、设置或初始化配置属性。使用 'schema' 转储配置文件的完整 JSON Schema。
 
@@ -318,7 +322,7 @@ cli-config-long-about =
 
     属性路径 Tab 补全会自动包含在 `zeroclaw completions <shell>` 中。
 cli-update-long-about =
-    检查并应用 ZeroClaw 更新。
+    检查并应用 更新。
 
     默认情况下，使用 6 阶段流水线下载并安装最新版本：预检、下载、备份、验证、交换和冒烟测试。失败时自动回滚。
 
@@ -332,7 +336,7 @@ cli-update-long-about =
     zeroclaw update --force              # 不确认直接安装
     zeroclaw update --version 0.6.0      # 安装特定版本
 cli-self-test-long-about =
-    运行诊断自检以验证 ZeroClaw 安装。
+    运行诊断自检以验证 Local Agent 安装。
 
     默认情况下，运行完整的测试套件，包括网络检查（网关健康状况、记忆往返）。使用 --quick 跳过网络检查以进行更快的离线验证。
 
@@ -359,15 +363,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    启动 ZeroClaw 配套桌面应用。
+    若已安装，则启动配套桌面应用。
 
     配套应用是一个轻量级的菜单栏 / 系统托盘应用程序，它连接到与 CLI 相同的网关。它提供对仪表板、状态监控和设备配对的快速访问。
 
-    使用 --install 打开适用于您平台的下载页面。它本身不会安装任何东西。
+    Local Agent 发布版不提供配套应用安装包。使用 --install 打开仅列出可用构建的发布页面。它本身不会安装任何东西。
 
     示例：
     zeroclaw desktop              # 启动配套应用
-    zeroclaw desktop --install    # 打开下载页面
+    zeroclaw desktop --install    # 显示发布页面
 channel-needs-quickstart-reply = 此代理尚未完全设置。操作员需要先运行 Quickstart，然后我才能回复。
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web 已配置，但未编译 'whatsapp-web' 功能。
 channel-whatsapp-web-feature-missing-build = 使用以下命令构建/运行：cargo build --features whatsapp-web
@@ -761,7 +765,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}：未激活，因为 plu
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}：未激活，因为 plugins.auto_discover 已关闭。
 cli-quickstart-plugins-ready-not-installed = {$name}：未安装。
 cli-quickstart-plugins-ready-not-a-tool = {$name}：已安装，但不提供任何工具。
-cli-quickstart-plugins-ready-does-not-load = {$name}：已安装，但无法在此主机上加载，因此 ZeroClaw 会在启动时跳过它。可用以下命令查看原因：{$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}：已安装，但无法在此主机上加载，因此 Local Agent 会在启动时跳过它。可用以下命令查看原因：{$command}
 cli-quickstart-plugins-ready-ceiling = {$name}：未激活，因为已达到 plugins.max_active_instances 上限（{$max}）。
 cli-quickstart-plugins-ready-unknown = {$name}：状态不可用：{$error}
 cli-quickstart-plugins-ready-rejected = {$name}：已安装，但无法使用，因为其配置条目不符合插件的设置架构：{$error}
@@ -787,7 +791,7 @@ cli-quickstart-complete = Quickstart 完成。已创建 agent `{$alias}`。
 cli-next-steps = 后续步骤：
 cli-agent-not-created = 未创建您的 agent — 磁盘上没有任何更改。
 cli-onboard-deprecated = `zeroclaw onboard` 已弃用 — 请使用 `zeroclaw quickstart`。
-cli-otp-initialized = 已为 ZeroClaw 初始化 OTP 密钥。
+cli-otp-initialized = 已为 Local Agent 初始化 OTP 密钥。
 cli-otp-enrollment-uri = 注册 URI：{$uri}
 cli-otp-received = {"  "}✓ OTP 已接收
 cli-secret-captured = {"  "}● 已接收输入 — 按 Enter 保存
@@ -812,8 +816,8 @@ cli-pairing-rotate-no-code = 轮换请求已完成，但没有返回替换配对
 cli-pairing-check-enabled = 请确认配对已启用，然后请求新的设备配对码：
 cli-pairing-inspect = 要检查正在运行的 gateway：
 cli-gateway-running-q = {"   "}gateway 是否正在运行？使用以下命令启动它：
-cli-status-title = 🦀 ZeroClaw 状态
-cli-security-status-title = ZeroClaw 安全状态
+cli-status-title = 🦀 Local Agent 状态
+cli-security-status-title = Local Agent 安全状态
 cli-security-status-source = 来源：      {$v}
 cli-security-status-agent = Agent：       {$v}
 cli-security-status-agent-enabled = Agent 已启用：{$enabled}
@@ -846,10 +850,9 @@ cli-status-service-stopped = 🔴 服务：       已停止
 cli-status-channels = 通道：
 cli-status-cli-always = {"  "}CLI:      ✅ 始终
 cli-status-peripherals = 外设：
-cli-desktop-download = 正在打开 ZeroClaw 配套应用的下载页面：
-cli-desktop-homebrew = 或通过 Homebrew 安装（即将推出）：
-cli-desktop-linux-pkg = {"  "}该页面提供按架构分类的 .deb 和 .AppImage 下载。
-cli-desktop-launching = 正在启动 ZeroClaw 配套应用...
+cli-desktop-download = 正在打开 Local Agent 发布页面（其中不提供配套应用）：
+cli-desktop-linux-pkg = {"  "}发布版仅提供按目标平台分类的 CLI 归档（.tar.gz），不提供桌面安装程序或软件包。
+cli-desktop-launching = 正在启动 配套应用...
 cli-status-version = 版本：     {$v}
 cli-status-workspace = 工作区：   {$v}
 cli-status-config = 配置：      {$v}
@@ -894,7 +897,7 @@ cli-status-word-not-configured = 未配置
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 已配置，未编译
-cli-desktop-not-installed = 未安装 ZeroClaw 配套应用。
+cli-desktop-not-installed = 未安装 配套应用。
 cli-desktop-blurb1 = 该配套应用是一个轻量级菜单栏应用，
 cli-desktop-blurb2 = 它连接到与 CLI 相同的网关。
 cli-config-all-configured = 所有部分均已配置。
@@ -1036,7 +1039,7 @@ cli-warn-crypto-provider = 警告：安装默认加密提供程序失败：{$err
 cli-error-label = {"   "}错误：{$err}
 cli-warn-cost-usage = {"  "}⚠ 无法加载成本使用情况：{$err}
 cli-warn-cost-tracker = {"  "}⚠ 无法初始化成本跟踪器：{$err}
-cli-desktop-download-at = {"  "}下载地址：{$url}
+cli-desktop-download-at = {"  "}Local Agent 发布版不提供该应用。可用构建：{$url}
 cli-config-legend = 图例：💉 env 已覆盖  🔒 密钥
 cli-config-secret-set = {$path} 已设置（加密密钥——不显示值）
 cli-config-secret-unset = {$path} 未设置（加密密钥）

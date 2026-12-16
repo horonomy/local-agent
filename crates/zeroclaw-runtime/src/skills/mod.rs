@@ -44,6 +44,9 @@ const OPEN_SKILLS_SYNC_INTERVAL_SECS: u64 = 60 * 60 * 24 * 7;
 
 // ─── Skills registry (zeroclaw-skills) ────────────────────────────────────────
 const SKILLS_REGISTRY_REPO_URL: &str = "https://github.com/zeroclaw-labs/zeroclaw-skills";
+/// The `local-agent-minimal` profile must not contact an upstream-owned host by
+/// default, so the built-in registry above is unreachable there (F1, HORO-2412).
+const MINIMAL_PROFILE: bool = cfg!(feature = "local-agent-minimal");
 const SKILLS_REGISTRY_DIR_NAME: &str = "skills-registry";
 const SKILLS_REGISTRY_SYNC_MARKER: &str = ".zeroclaw-skills-registry-sync";
 const SKILLS_REGISTRY_SYNC_INTERVAL_SECS: u64 = 60 * 60 * 24;
@@ -469,7 +472,15 @@ pub fn lookup_registry_skill_tier(registry_dir: &Path, name: &str) -> (SkillTier
 }
 
 fn install_tier_banner_key(tier: SkillTier) -> &'static str {
+    install_tier_banner_key_for(tier, MINIMAL_PROFILE)
+}
+
+/// The "Official (zeroclaw-labs maintained)" claim is only true for the upstream
+/// registry, which the minimal profile never uses; there a registry-reported
+/// official tier is just a label from the user's own configured registry.
+fn install_tier_banner_key_for(tier: SkillTier, minimal: bool) -> &'static str {
     match tier {
+        SkillTier::Official if minimal => "cli-skills-install-tier-configured-registry",
         SkillTier::Official => "cli-skills-install-tier-official",
         SkillTier::Community | SkillTier::Featured | SkillTier::Unknown => {
             "cli-skills-install-tier-community"
@@ -3201,7 +3212,9 @@ fn clone_skills_repository(target_dir: &Path, repo_url: &str) -> Result<()> {
     }
 
     let output = Command::new("git")
-        .args(["clone", "--depth", "1", repo_url])
+        // Name the remote: `clone.defaultRemoteName` would otherwise rename it and the
+        // identity check, which reads `origin`, would refuse a checkout this very call made.
+        .args(["clone", "--depth", "1", "--origin", "origin", repo_url])
         .arg(target_dir)
         .output()
         .context("failed to run git clone for skills registry")?;
@@ -3236,7 +3249,9 @@ fn pull_skills_registry(registry_dir: &Path) -> bool {
     let output = Command::new("git")
         .arg("-C")
         .arg(registry_dir)
-        .args(["pull", "--ff-only"])
+        // Name the remote: a bare `git pull` follows the branch's configured remote, which the
+        // identity check does not cover.
+        .args(["pull", "--ff-only", "origin"])
         .output();
 
     match output {
@@ -3284,13 +3299,123 @@ fn mark_skills_registry_synced(registry_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Pick the registry repository for a bare-name install. In the minimal profile
+/// only an explicitly configured `skills.registry_url` is allowed.
+fn resolve_skills_registry_url(registry_url: Option<&str>, minimal: bool) -> Result<&str> {
+    match registry_url {
+        Some(url) => Ok(url),
+        None if minimal => anyhow::bail!(crate::i18n::get_required_cli_string(
+            "cli-skills-install-registry-not-configured"
+        )),
+        None => Ok(SKILLS_REGISTRY_REPO_URL),
+    }
+}
+
+/// The URL a pull in this cached checkout would fetch from: git's own answer for `origin`
+/// (first configured URL, with the checkout's rewrite rules applied), or `None` when the
+/// directory is not a readable checkout.
+fn skills_registry_fetch_url(registry_dir: &Path) -> Option<String> {
+    if !registry_dir.join(".git").exists() {
+        return None;
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(registry_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// `url` as an absolute path when it names an existing local path relative to `clone_cwd`.
+/// `git clone ./registry` stores the absolute path, so a relative local source is made
+/// absolute from the directory the clone ran in before comparing.
+fn canonical_local_source(url: &str, clone_cwd: &Path) -> Option<String> {
+    if url.contains("://") {
+        return None;
+    }
+    clone_cwd
+        .join(url)
+        .canonicalize()
+        .ok()
+        .map(|absolute| absolute.to_string_lossy().into_owned())
+}
+
+/// What a fresh clone of `url` would fetch: the user's and system git config only, from a
+/// directory that is not a repository, so no checkout's own `url.<base>.insteadOf` can
+/// influence the answer.
+fn resolve_url_outside_checkout(url: &str, clone_cwd: &Path) -> String {
+    if let Some(absolute) = canonical_local_source(url, clone_cwd) {
+        return absolute;
+    }
+    Command::new("git")
+        .current_dir(std::env::temp_dir())
+        .args(["ls-remote", "--get-url", url])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|| url.to_string())
+}
+
+/// Whether a cached registry checkout would fetch from the configured registry. The checkout's
+/// effective fetch URL (what a pull really uses, including its own rewrite rules) is compared with
+/// what a fresh clone of the configured source would fetch, so neither a rewrite rule stored in
+/// the checkout nor a second `origin` URL can make a different source look the same. A mirror
+/// rewrite in the user's git config applies to both sides. An absent or unreadable `origin` never
+/// matches.
+fn cached_registry_matches(registry_dir: &Path, repo_url: &str) -> bool {
+    let clone_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cached_registry_matches_from(registry_dir, repo_url, &clone_cwd)
+}
+
+fn cached_registry_matches_from(registry_dir: &Path, repo_url: &str, clone_cwd: &Path) -> bool {
+    let Some(fetch_url) = skills_registry_fetch_url(registry_dir) else {
+        return false;
+    };
+    // A configured value that is also one of the checkout's remote names is a path to `git clone`
+    // but a remote to git commands run inside the checkout. When it is not an existing local path
+    // it is ambiguous, so never trust the cache for it; an existing path is compared as a path.
+    let names_a_remote = Command::new("git")
+        .arg("-C")
+        .arg(registry_dir)
+        .arg("remote")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|name| name == repo_url)
+        });
+    if names_a_remote && canonical_local_source(repo_url, clone_cwd).is_none() {
+        return false;
+    }
+    let existing = canonical_local_source(&fetch_url, clone_cwd).unwrap_or(fetch_url);
+    let configured = resolve_url_outside_checkout(repo_url, clone_cwd);
+    existing.trim_end_matches('/') == configured.trim_end_matches('/')
+}
+
 fn ensure_skills_registry(workspace_dir: &Path, registry_url: Option<&str>) -> Result<PathBuf> {
     let registry_dir = workspace_dir.join(SKILLS_REGISTRY_DIR_NAME);
-    let repo_url = registry_url.unwrap_or(SKILLS_REGISTRY_REPO_URL);
+    let repo_url = resolve_skills_registry_url(registry_url, MINIMAL_PROFILE)?;
 
     if !registry_dir.exists() {
         clone_skills_registry(&registry_dir, repo_url)?;
         return Ok(registry_dir);
+    }
+
+    // A cached checkout from another registry (for example one a standard build cloned from
+    // the upstream default) must never be used or pulled for a different configured registry.
+    if !cached_registry_matches(&registry_dir, repo_url) {
+        anyhow::bail!(
+            "the cached skills registry at {} comes from a different remote than the configured \
+             registry; remove that directory to use the configured one",
+            registry_dir.display()
+        );
     }
 
     if should_sync_skills_registry(&registry_dir) {
@@ -3506,6 +3631,16 @@ fn ensure_extra_registry(
     if !registry_dir.exists() {
         clone_skills_registry(&registry_dir, repo_url)?;
         return Ok(registry_dir);
+    }
+
+    // A cached checkout from another registry (for example one a standard build cloned from
+    // the upstream default) must never be used or pulled for a different configured registry.
+    if !cached_registry_matches(&registry_dir, repo_url) {
+        anyhow::bail!(
+            "the cached skills registry at {} comes from a different remote than the configured \
+             registry; remove that directory to use the configured one",
+            registry_dir.display()
+        );
     }
 
     if should_sync_skills_registry(&registry_dir) {
@@ -3905,8 +4040,243 @@ mod registry_tests {
     }
 
     #[cfg(unix)]
-    fn mark_test_registry_fresh(registry_dir: &Path) {
+    /// Make `registry_dir` look like a fresh checkout of `remote_url`: the cache is only
+    /// trusted when its origin matches the configured registry.
+    fn mark_test_registry_fresh(registry_dir: &Path, remote_url: &str) {
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", remote_url],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(registry_dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git setup of the test registry failed");
+        }
         std::fs::write(registry_dir.join(SKILLS_REGISTRY_SYNC_MARKER), b"synced").unwrap();
+    }
+
+    /// The registry URL the default-registry install resolves to under this profile.
+    fn effective_default_registry_url() -> &'static str {
+        test_registry_url().unwrap_or(SKILLS_REGISTRY_REPO_URL)
+    }
+
+    /// The minimal profile refuses a bare-name install without a configured registry, so the
+    /// symlink tests give it a fixture URL; other profiles keep exercising the default.
+    fn test_registry_url() -> Option<&'static str> {
+        MINIMAL_PROFILE.then_some("https://registry.invalid/skills.git")
+    }
+
+    #[test]
+    fn cached_registry_from_another_remote_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let registry = workspace.join(SKILLS_REGISTRY_DIR_NAME);
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://cached.invalid/upstream.git",
+        ]);
+
+        let err = ensure_skills_registry(&workspace, Some("https://configured.invalid/skills.git"))
+            .expect_err("a checkout from a different remote must not be reused");
+
+        assert!(err.to_string().contains("different remote"), "got: {err}");
+    }
+
+    #[test]
+    fn cached_registry_without_an_origin_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let registry = workspace.join(SKILLS_REGISTRY_DIR_NAME);
+        std::fs::create_dir_all(&registry).unwrap();
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&registry)
+            .args(["init", "-q"])
+            .status()
+            .expect("git available");
+        assert!(status.success());
+
+        let err = ensure_skills_registry(&workspace, Some("https://configured.invalid/skills.git"))
+            .expect_err("a checkout whose origin cannot be read must not be reused");
+
+        assert!(err.to_string().contains("different remote"), "got: {err}");
+    }
+
+    #[test]
+    fn cached_registry_is_not_trusted_for_a_source_named_like_its_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://configured.invalid/skills.git",
+        ]);
+
+        // `git clone origin` clones the relative path `origin`; it must not be read as this
+        // checkout's own remote.
+        assert!(!cached_registry_matches(&registry, "origin"));
+    }
+
+    #[test]
+    fn cached_registry_compares_the_url_a_pull_would_fetch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://configured.invalid/skills.git",
+        ]);
+        // The checkout's own rewrite rule makes a pull fetch from other.invalid, so the cache
+        // is not a clone of the configured configured.invalid even though its stored origin says so.
+        git(&[
+            "config",
+            "url.https://other.invalid/.insteadOf",
+            "https://configured.invalid/",
+        ]);
+
+        assert!(!cached_registry_matches(
+            &registry,
+            "https://configured.invalid/skills.git"
+        ));
+        // A source that really is what the checkout fetches from still matches.
+        assert!(cached_registry_matches(
+            &registry,
+            "https://other.invalid/skills.git"
+        ));
+    }
+
+    #[test]
+    fn cached_registry_with_two_origin_urls_is_compared_by_the_one_a_pull_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&registry)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://first.invalid/skills.git",
+        ]);
+        git(&[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "https://second.invalid/skills.git",
+        ]);
+
+        assert!(cached_registry_matches(
+            &registry,
+            "https://first.invalid/skills.git"
+        ));
+        assert!(!cached_registry_matches(
+            &registry,
+            "https://second.invalid/skills.git"
+        ));
+    }
+
+    #[test]
+    fn cached_registry_reuses_a_checkout_cloned_from_a_relative_local_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let source = tmp.path().join("upstream");
+        std::fs::create_dir_all(&source).unwrap();
+        git_in(&source, &["init", "-q"]);
+        // Cloned from `tmp` with a relative source, as a user's `./upstream` registry would be.
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--origin", "origin", "./upstream", "cache"],
+        );
+
+        let cache = tmp.path().join("cache");
+        assert!(cached_registry_matches_from(
+            &cache,
+            "./upstream",
+            tmp.path()
+        ));
+        assert!(!cached_registry_matches_from(
+            &cache,
+            "./elsewhere",
+            tmp.path()
+        ));
+    }
+
+    #[test]
+    fn cached_registry_reuses_a_checkout_cloned_from_a_local_path_named_like_the_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("git available");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let source = tmp.path().join("origin");
+        std::fs::create_dir_all(&source).unwrap();
+        git_in(&source, &["init", "-q"]);
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--origin", "origin", "origin", "cache"],
+        );
+
+        let cache = tmp.path().join("cache");
+        assert!(cached_registry_matches_from(&cache, "origin", tmp.path()));
     }
 
     #[cfg(unix)]
@@ -3934,11 +4304,17 @@ mod registry_tests {
         std::fs::create_dir_all(&registry).unwrap();
         write_clean_skill(&external_skills.join("victim"), "victim", "external secret");
         std::os::unix::fs::symlink(&external_skills, registry.join("skills")).unwrap();
-        mark_test_registry_fresh(&registry);
+        mark_test_registry_fresh(&registry, effective_default_registry_url());
 
-        let err =
-            install_registry_skill_source("victim", &skills_path, false, &workspace, None, true)
-                .expect_err("a symlinked default-registry skills root must be rejected");
+        let err = install_registry_skill_source(
+            "victim",
+            &skills_path,
+            false,
+            &workspace,
+            test_registry_url(),
+            true,
+        )
+        .expect_err("a symlinked default-registry skills root must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");
         assert!(!skills_path.join("victim").exists());
@@ -3956,11 +4332,17 @@ mod registry_tests {
         std::fs::create_dir_all(registry.join("skills")).unwrap();
         write_clean_skill(&external, "victim", "external secret");
         std::os::unix::fs::symlink(&external, registry.join("skills/victim")).unwrap();
-        mark_test_registry_fresh(&registry);
+        mark_test_registry_fresh(&registry, effective_default_registry_url());
 
-        let err =
-            install_registry_skill_source("victim", &skills_path, false, &workspace, None, true)
-                .expect_err("a symlinked default-registry skill must be rejected");
+        let err = install_registry_skill_source(
+            "victim",
+            &skills_path,
+            false,
+            &workspace,
+            test_registry_url(),
+            true,
+        )
+        .expect_err("a symlinked default-registry skill must be rejected");
 
         assert!(err.to_string().contains("symlink"), "got: {err}");
         assert!(!skills_path.join("victim").exists());
@@ -3988,7 +4370,7 @@ mod registry_tests {
                 )
                 .unwrap();
             }
-            mark_test_registry_fresh(&registry);
+            mark_test_registry_fresh(&registry, "unused");
             let configured = [zeroclaw_config::schema::ExternalRegistry {
                 name: "custom".to_string(),
                 url: "unused".to_string(),
@@ -4572,8 +4954,10 @@ mod registry_tests {
     fn english_tier_banner(name: &str, version: Option<&str>, tier: SkillTier) -> String {
         let version_label = version.unwrap_or("?");
         let args = [("name", name), ("version", version_label)];
-        let mut banner =
-            crate::i18n::get_english_cli_string_with_args(install_tier_banner_key(tier), &args);
+        let mut banner = crate::i18n::get_english_cli_string_with_args(
+            install_tier_banner_key_for(tier, false),
+            &args,
+        );
         if !banner.ends_with('\n') {
             banner.push('\n');
         }
@@ -4591,10 +4975,44 @@ mod registry_tests {
     }
 
     #[test]
+    fn minimal_profile_official_tier_does_not_claim_upstream_maintenance() {
+        let key = install_tier_banner_key_for(SkillTier::Official, true);
+        let banner = crate::i18n::get_english_cli_string_with_args(
+            key,
+            &[("name", "auto-coder"), ("version", "0.3.0")],
+        );
+        assert!(!banner.contains("zeroclaw-labs"));
+        assert!(banner.contains("your configured skills registry"));
+        // Community tier is unaffected by the profile.
+        assert_eq!(
+            install_tier_banner_key_for(SkillTier::Community, true),
+            install_tier_banner_key_for(SkillTier::Community, false)
+        );
+    }
+
+    #[test]
+    fn minimal_profile_refuses_default_registry_but_honours_configured_url() {
+        let err = resolve_skills_registry_url(None, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Local Agent"));
+        assert!(err.contains("skills.registry_url"));
+        assert!(!err.contains("zeroclaw-labs"));
+        assert_eq!(
+            resolve_skills_registry_url(Some("https://example.invalid/r"), true).unwrap(),
+            "https://example.invalid/r"
+        );
+        assert_eq!(
+            resolve_skills_registry_url(None, false).unwrap(),
+            SKILLS_REGISTRY_REPO_URL
+        );
+    }
+
+    #[test]
     fn build_install_tier_banner_community_warns() {
         let banner = english_tier_banner("discord-moderator", Some("0.1.2"), SkillTier::Community);
         assert!(banner.contains("Community submission"));
-        assert!(banner.contains("not audited by ZeroClaw"));
+        assert!(banner.contains("not audited by Local Agent"));
         assert!(banner.contains("zeroclaw skills audit discord-moderator"));
     }
 
@@ -4602,14 +5020,14 @@ mod registry_tests {
     fn build_install_tier_banner_featured_uses_community_warning() {
         let banner = english_tier_banner("hand-picked", Some("1.0"), SkillTier::Featured);
         assert!(banner.contains("Community submission"));
-        assert!(banner.contains("not audited by ZeroClaw"));
+        assert!(banner.contains("not audited by Local Agent"));
     }
 
     #[test]
     fn build_install_tier_banner_unknown_falls_back_to_community() {
         let banner = english_tier_banner("legacy", None, SkillTier::Unknown);
         assert!(banner.contains("Community submission"));
-        assert!(banner.contains("not audited by ZeroClaw"));
+        assert!(banner.contains("not audited by Local Agent"));
         // Missing version is rendered as `v?` rather than panicking.
         assert!(banner.contains("v?"));
     }
