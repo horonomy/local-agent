@@ -70,7 +70,7 @@ pub fn show_integration_info(config: &Config, name: &str) -> Result<()> {
                 ("quickstart", "`zeroclaw quickstart`"),
                 (
                     "channel_config",
-                    "`zeroclaw config set channels.<name>.<field>=<value>`",
+                    "`zeroclaw config set channels.<name>.<field> <value>`",
                 ),
             ],
         );
@@ -294,6 +294,6 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains(requested_name));
         assert!(message.contains("`zeroclaw quickstart`"));
-        assert!(message.contains("`zeroclaw config set channels.<name>.<field>=<value>`"));
+        assert!(message.contains("`zeroclaw config set channels.<name>.<field> <value>`"));
     }
 }

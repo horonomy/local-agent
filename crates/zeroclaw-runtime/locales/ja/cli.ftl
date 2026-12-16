@@ -203,10 +203,10 @@ cli-agent-long-about =
     設定された AI プロバイダーでインタラクティブなチャットセッションを起動します。単一ショットクエリの場合は --message を使用し、インタラクティブモードに入りません。
 
     例:
-    zeroclaw agent                              # インタラクティブセッション
-    zeroclaw agent -m "Summarize today's logs"  # 単一メッセージ
-    zeroclaw agent -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a assistant                              # インタラクティブセッション
+    zeroclaw agent -a assistant -m "Summarize today's logs"  # 単一メッセージ
+    zeroclaw agent -a assistant -p anthropic --model claude-sonnet-4-20250514
+    zeroclaw agent -a assistant --peripheral nucleo-f401re:/dev/ttyACM0
 cli-gateway-long-about =
     ゲートウェイサーバー（webhook、websocket）を管理します。
 
@@ -596,7 +596,7 @@ cli-quickstart-summary-not-yet-named = 未命名
 cli-quickstart-summary-provider-fresh = {$name} (エイリアス: {$alias}, モデル: {$model})
 cli-quickstart-summary-use-existing = 既存の {$reference} を使用
 cli-quickstart-summary-preset-fresh = プリセット: {$name}
-cli-quickstart-summary-channels-none = なし (`zeroclaw agent` のみでチャット)
+cli-quickstart-summary-channels-none = なし (`zeroclaw agent -a <name>` のみでチャット)
 cli-quickstart-summary-agent = エイリアス: {$alias}, システムプロンプト: {$chars} 文字, 人格ファイル {$files} 件
 cli-quickstart-summary-peer-groups-none = なし — チャンネルはピアを受け付けません
 cli-quickstart-channel-remove-row = {"  "}{$reference} (削除)
@@ -1110,7 +1110,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (設定済み、未コン�
 cli-channels-build-hint = {"  "}ソースから `./install.sh --source --preset full`、`--features channels-full`、または特定の `channel-*` 機能でビルドしてください。
 cli-channels-start-hint = チャンネルを開始するには: zeroclaw channel start
 cli-channels-doctor-hint = 状態を確認するには:    zeroclaw channel doctor
-cli-channels-configure-hint = 設定するには:      zeroclaw config set channels.<name>.<field>=<value>
+cli-channels-configure-hint = 設定するには:      zeroclaw config set channels.<name>.<field> <value>
 cli-models-set-ok = デフォルトモデルが { $provider } の "{ $model }" に設定されました。
 cli-models-status-current = デフォルトモデル: { $model } (プロバイダー: { $provider })
 cli-models-status-none = デフォルトモデルが設定されていません。

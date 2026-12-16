@@ -64,6 +64,8 @@ pub async fn handle_command(command: crate::ChannelCommands, config: &Config) ->
                 );
             }
             println!();
+            // The minimal profile refuses `channel start`, so it is not offered there.
+            #[cfg(not(feature = "local-agent-minimal"))]
             println!("{}", get_required_cli_string("cli-channels-start-hint"));
             println!("{}", get_required_cli_string("cli-channels-doctor-hint"));
             println!("{}", get_required_cli_string("cli-channels-configure-hint"));
@@ -74,7 +76,7 @@ pub async fn handle_command(command: crate::ChannelCommands, config: &Config) ->
             config: _,
         } => {
             anyhow::bail!(
-                "Channel type '{channel_type}' — use `zeroclaw config set channels.{channel_type}.<alias>.<field>=<value>` to configure"
+                "Channel type '{channel_type}' — use `zeroclaw config set channels.{channel_type}.<alias>.<field> <value>` to configure"
             );
         }
         crate::ChannelCommands::Remove { name } => {
