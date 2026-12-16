@@ -10078,7 +10078,7 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         if any_legacy_flag {
             eprintln!(
                 "error: `zeroclaw onboard` is deprecated and its flags no longer apply. \
-                 Use `zeroclaw quickstart` to create a new agent, or `zeroclaw config set <path>=<value>` \
+                 Use `zeroclaw quickstart` to create a new agent, or `zeroclaw config set <path> <value>` \
                  for headless updates."
             );
             std::process::exit(2);
