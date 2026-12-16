@@ -875,3 +875,27 @@ fn channel_list_offers_no_channel_setup_steps() {
         );
     }
 }
+
+/// `channel add` and an unknown `integrations info` name used to recommend `config set channels...`;
+/// a configured channel instance makes `agent` refuse to start in this profile.
+#[test]
+fn channel_add_and_unknown_integration_suggest_no_channel_setup() {
+    for args in [
+        vec!["channel", "add", "telegram", "{}"],
+        vec!["integrations", "info", "no-such-integration"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), &args);
+        assert!(!output.status.success(), "{args:?} must fail");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !text.contains("config set channels"),
+            "{args:?} suggests channel setup, which this profile cannot use: {text}"
+        );
+        assert!(
+            text.contains("local-agent-minimal") || text.contains("no channels"),
+            "{args:?} must say channels are unavailable here: {text}"
+        );
+    }
+}
