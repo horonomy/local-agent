@@ -103,6 +103,8 @@ IDENTITY_SOURCES = {
     "crates/zeroclaw-tools/src/web_search_tool.rs": re.compile(_UP + r"|" + _BRAND),
     "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(_UP + r"|zeroclaw-weather|" + _BRAND),
     "crates/zeroclaw-hardware/src/datasheet.rs": re.compile(_UP + r"|" + _BRAND),
+    "crates/zeroclaw-runtime/src/agent/loop_.rs": re.compile(_BRAND + "|(?i:" + UPSTREAM_HOST + ")"),
+    "crates/zeroclaw-runtime/src/agent/agent.rs": re.compile(_BRAND + "|(?i:" + UPSTREAM_HOST + ")"),
     "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor|" + _BRAND + "|(?i:" + UPSTREAM_HOST + ")"),
     "src/main.rs": re.compile(
         r"ZeroClaw Status|Welcome to ZeroClaw|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
