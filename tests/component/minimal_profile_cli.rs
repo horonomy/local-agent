@@ -830,3 +830,43 @@ fn daemon_only_section_readers_are_available_commands() {
         }
     }
 }
+
+/// A first-time user copies the examples in `agent --help`; the parser requires an agent alias, so
+/// every `zeroclaw agent` example must name one.
+#[test]
+fn agent_help_examples_name_an_agent() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["agent", "--help"]);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let examples: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("zeroclaw agent"))
+        .collect();
+    assert!(!examples.is_empty(), "agent --help lists no examples: {text}");
+    for line in examples {
+        assert!(
+            line.contains(" -a ") || line.contains(" --agent "),
+            "example does not name an agent, so it fails argument parsing: {line}"
+        );
+    }
+}
+
+/// `channel list` must not recommend `channel start`, which this profile refuses, and must show a
+/// `config set` form the parser accepts (path and value as separate arguments).
+#[test]
+fn channel_list_offers_only_usable_next_steps() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["channel", "list"]);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        !text.contains("channel start"),
+        "channel list recommends a refused command: {text}"
+    );
+    assert!(
+        !text.contains("<field>=<value>"),
+        "channel list shows a config set form the parser rejects: {text}"
+    );
+}
