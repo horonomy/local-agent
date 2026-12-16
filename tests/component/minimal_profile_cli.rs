@@ -872,4 +872,8 @@ fn channel_list_offers_only_usable_next_steps() {
         !text.contains("<field>=<value>"),
         "channel list shows a config set form the parser rejects: {text}"
     );
+    assert!(
+        text.contains("zeroclaw config set channels.<name>.<alias>.<field> <value>"),
+        "channel list must show how to configure a channel instance: {text}"
+    );
 }
