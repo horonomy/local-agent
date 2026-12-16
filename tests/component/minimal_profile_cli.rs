@@ -844,7 +844,10 @@ fn agent_help_examples_name_an_agent() {
         .map(str::trim)
         .filter(|line| line.starts_with("zeroclaw agent"))
         .collect();
-    assert!(!examples.is_empty(), "agent --help lists no examples: {text}");
+    assert!(
+        !examples.is_empty(),
+        "agent --help lists no examples: {text}"
+    );
     for line in examples {
         assert!(
             line.contains(" -a ") || line.contains(" --agent "),
