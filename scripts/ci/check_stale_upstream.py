@@ -31,7 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 ACTIVE = ["README.md", "docs/book/src/introduction.md", "docs/book/src/local-agent"]
 INHERITED_ROOT = "docs/book/src"
 BASELINE = "scripts/ci/stale_upstream_baseline.json"
-UPSTREAM = re.compile(r"zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b", re.IGNORECASE)
+UPSTREAM_HOST = r"zeroclaw\.(?:com|dev|ai|org|net|io)\b"
+UPSTREAM_IDENTIFIER = r"zeroclaw-labs|" + UPSTREAM_HOST
+UPSTREAM = re.compile(UPSTREAM_IDENTIFIER, re.IGNORECASE)
 ATTRIBUTION_URL = re.compile(r"https://github\.com/zeroclaw-labs/zeroclaw(?![\w/.-])")
 # `zeroclaw <command>`, also as `./zeroclaw`, `target/release/zeroclaw` or with extra spaces.
 # A command after global flags (`zeroclaw --config-dir x bogus`) is a known limit.
@@ -75,7 +77,7 @@ IDENTITY_MESSAGES = {
     ),
     "crates/zeroclaw-runtime/locales/{locale}/tools.ftl": ("tool-proxy-config",),
 }
-IDENTITY_MESSAGE_BANNED = re.compile(r"ZeroClaw|zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b")
+IDENTITY_MESSAGE_BANNED = re.compile(r"ZeroClaw|(?i:" + UPSTREAM_IDENTIFIER + ")")
 # Local Agent releases publish only local-agent-minimal-*.tar.gz archives, so the desktop
 # messages must not promise a companion-app installer or package they do not have.
 DESKTOP_MESSAGE_KEYS = frozenset(
@@ -92,10 +94,10 @@ UNPUBLISHED_ARTIFACT_BANNED = re.compile(r"\.deb\b|\.AppImage\b|\.dmg\b|Homebrew
 # Source files whose string literals reach users or third-party servers in the minimal
 # build. Provenance (NOTICE, UPSTREAM.md, README attribution, LICENSE) and internal
 # identifiers (binary/crate names, ZEROCLAW_* variables) are deliberately not scanned.
-_UP = r"(?i:zeroclaw-labs|zeroclaw\.(?:com|dev|ai|org|net|io)\b)"
+_UP = r"(?i:" + UPSTREAM_IDENTIFIER + ")"
 IDENTITY_SOURCES = {
     "crates/zeroclaw-api/src/product_identity.rs": re.compile(r"(?i)zeroclaw"),
-    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(_UP + r"|\"ZeroClaw\""),
+    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(_UP + r"|\"[^\"]*\bZeroClaw\b"),
     "crates/zeroclaw-tools/src/web_fetch.rs": re.compile(_UP + r"|\"ZeroClaw/"),
     "crates/zeroclaw-tools/src/web_search_tool.rs": re.compile(_UP + r"|\"ZeroClaw/"),
     "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(_UP + r"|zeroclaw-weather"),
@@ -115,6 +117,12 @@ IDENTITY_SOURCES = {
         r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b|\"[^\"]*\bZeroClaw\b|\.deb\b|AppImage"
     ),
 }
+
+# `main.rs` and `update.rs` carry their own message patterns and legitimately name the upstream
+# org (the releases API constant, test fixtures), so only the upstream host is matched there, in
+# any case and any top-level domain, from the same definition.
+for _name in ("src/main.rs", "src/commands/update.rs"):
+    IDENTITY_SOURCES[_name] = re.compile(IDENTITY_SOURCES[_name].pattern + "|(?i:" + UPSTREAM_HOST + ")")
 
 
 # A constant's value can sit on a later line than its name, so these sources are matched per
