@@ -283,6 +283,61 @@ class Identity(Fixture):
         write(self.root, "crates/zeroclaw-providers/src/openrouter.rs", '.header("X-Title", "ZeroClaw CLI")\n')
         self.assertEqual(len(gate.identity_findings(self.root)), 1)
 
+    def test_a_blank_line_inside_a_message_does_not_hide_the_second_paragraph(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/locales/fr/cli.ftl",
+            "cli-status-title = Local Agent Status\n\n    Powered by ZeroClaw\n",
+        )
+        self.assertTrue(any("fr/cli.ftl" in f for f in gate.identity_findings(self.root)))
+
+    def test_a_wrapped_string_literal_is_matched_whole(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-providers/src/openrouter.rs",
+            '.header("X-Title", "Local \\\n    ZeroClaw CLI")\n',
+        )
+        self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
+    def test_comments_and_test_modules_are_not_user_visible(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-tools/src/web_search_tool.rs",
+            '// a ZeroClaw-branded user agent would be a bug\n#[cfg(test)]\nmod tests {\n    fn t() { assert!(!ua.contains("ZeroClaw")); }\n}\n',
+        )
+        self.assertEqual(gate.identity_findings(self.root), [])
+
+    def test_a_single_test_only_item_does_not_end_the_scan(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-runtime/src/doctor/mod.rs",
+            '#[cfg(test)]\nfn helper() {}\nfn show() { println!("ZeroClaw Doctor"); }\n',
+        )
+        self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
+    def test_a_restricted_visibility_constant_and_uppercase_brand_are_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-api/src/product_identity.rs",
+            'pub(crate) const BANNER: &str = "Powered by ZEROCLAW";\n',
+        )
+        self.assertEqual(len(gate.identity_findings(self.root)), 1)
+        self.make_repo()
+        write(self.root, "crates/zeroclaw-providers/src/openrouter.rs", '.header("X-Title", "ZEROCLAW CLI")\n')
+        self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
+    def test_other_top_level_domains_are_caught(self) -> None:
+        for host in ("https://docs.zeroclaw.co.uk/help", "https://zeroclaw.xyz/"):
+            with self.subTest(host=host):
+                self.make_repo()
+                write(self.root, "src/main.rs", f'println!("{host}");\n')
+                self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
     def test_upstream_welcome_banner_in_main_is_caught(self) -> None:
         self.make_repo()
         write(self.root, "src/main.rs", 'println!("Welcome to ZeroClaw");\n')
