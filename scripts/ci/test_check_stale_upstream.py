@@ -203,6 +203,46 @@ class Identity(Fixture):
         )
         self.assertEqual(gate.identity_findings(self.root), [])
 
+    def test_upstream_name_on_the_line_after_a_constant_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-api/src/product_identity.rs",
+            'pub const PRODUCT_NAME: &str =\n    "ZeroClaw";\n',
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("product_identity.rs:1", findings[0])
+
+    def test_a_clean_constant_next_to_a_stale_one_reports_only_the_stale_one(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-api/src/product_identity.rs",
+            'pub const NAME: &str = "Local Agent";\npub const OLD: &str =\n    "zeroclaw";\n',
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("product_identity.rs:2", findings[0])
+
+    def test_upstream_site_in_an_http_referer_is_caught(self) -> None:
+        self.make_repo()
+        write(
+            self.root,
+            "crates/zeroclaw-providers/src/openrouter.rs",
+            '.header("HTTP-Referer", "https://zeroclaw.ai/")\n',
+        )
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("openrouter.rs:1", findings[0])
+
+    def test_upstream_welcome_banner_in_main_is_caught(self) -> None:
+        self.make_repo()
+        write(self.root, "src/main.rs", 'println!("Welcome to ZeroClaw");\n')
+        findings = gate.identity_findings(self.root)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("src/main.rs:1", findings[0])
+
     def test_upstream_http_identity_in_source_is_caught(self) -> None:
         self.make_repo()
         write(
