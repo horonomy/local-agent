@@ -830,3 +830,72 @@ fn daemon_only_section_readers_are_available_commands() {
         }
     }
 }
+
+/// A first-time user copies the examples in `agent --help`; the parser requires an agent alias, so
+/// every `zeroclaw agent` example must name one.
+#[test]
+fn agent_help_examples_name_an_agent() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["agent", "--help"]);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let examples: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("zeroclaw agent"))
+        .collect();
+    assert!(
+        !examples.is_empty(),
+        "agent --help lists no examples: {text}"
+    );
+    for line in examples {
+        assert!(
+            line.contains(" -a ") || line.contains(" --agent "),
+            "example does not name an agent, so it fails argument parsing: {line}"
+        );
+    }
+}
+
+/// `channel list` must not recommend `channel start`, which this profile refuses, or a
+/// `config set channels...` step: a configured channel instance makes `agent` refuse to start here.
+#[test]
+fn channel_list_offers_no_channel_setup_steps() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), &["channel", "list"]);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        text.contains("CLI"),
+        "channel list must still list the built-in channel: {text}"
+    );
+    for forbidden in ["channel start", "config set channels"] {
+        assert!(
+            !text.contains(forbidden),
+            "channel list offers `{forbidden}`, which this profile cannot use: {text}"
+        );
+    }
+}
+
+/// `channel add` and an unknown `integrations info` name used to recommend `config set channels...`;
+/// a configured channel instance makes `agent` refuse to start in this profile.
+#[test]
+fn channel_add_and_unknown_integration_suggest_no_channel_setup() {
+    for args in [
+        vec!["channel", "add", "telegram", "{}"],
+        vec!["integrations", "info", "no-such-integration"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), &args);
+        assert!(!output.status.success(), "{args:?} must fail");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !text.contains("config set channels"),
+            "{args:?} suggests channel setup, which this profile cannot use: {text}"
+        );
+        assert!(
+            text.contains("local-agent-minimal") || text.contains("no channels"),
+            "{args:?} must say channels are unavailable here: {text}"
+        );
+    }
+}

@@ -205,10 +205,8 @@ cli-agent-long-about =
     Lanza una sesión de chat interactiva con el proveedor de IA configurado. Usa --message para consultas de una sola vez sin entrar en modo interactivo.
 
     Ejemplos:
-    zeroclaw agent                              # sesión interactiva
-    zeroclaw agent -m "Summarize today's logs"  # mensaje único
-    zeroclaw agent -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a <agent>                              # sesión interactiva
+    zeroclaw agent -a <agent> -m "Summarize today's logs"  # mensaje único
 cli-gateway-long-about =
     Gestiona el servidor de gateway (webhooks, websockets).
 
@@ -598,7 +596,7 @@ cli-quickstart-summary-not-yet-named = aún sin nombre
 cli-quickstart-summary-provider-fresh = {$name} (alias: {$alias}, modelo: {$model})
 cli-quickstart-summary-use-existing = usar existente {$reference}
 cli-quickstart-summary-preset-fresh = preset: {$name}
-cli-quickstart-summary-channels-none = ninguno (chatea solo con `zeroclaw agent`)
+cli-quickstart-summary-channels-none = ninguno (chatea solo con `zeroclaw agent -a <name>`)
 cli-quickstart-summary-agent = alias: {$alias}, prompt del sistema: {$chars} caracteres, {$files} archivo(s) de personalidad
 cli-quickstart-summary-peer-groups-none = ninguno — los canales no aceptan pares
 cli-quickstart-channel-remove-row = {"  "}{$reference} (quitar)
@@ -1112,7 +1110,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (configurado, no compilado)
 cli-channels-build-hint = {"  "}Compila desde el código fuente con `./install.sh --source --preset full`, `--features channels-full` o la característica `channel-*` específica.
 cli-channels-start-hint = Para iniciar canales: zeroclaw channel start
 cli-channels-doctor-hint = Para comprobar el estado:    zeroclaw channel doctor
-cli-channels-configure-hint = Para configurar:      zeroclaw config set channels.<name>.<field>=<value>
+cli-channels-configure-hint = Para configurar:      zeroclaw config set channels.<name>.<alias>.<field> <value>
 cli-models-set-ok = Modelo predeterminado establecido en "{ $model }" en { $provider }.
 cli-models-status-current = Modelo predeterminado: { $model } (proveedor: { $provider })
 cli-models-status-none = No hay ningún modelo predeterminado configurado.
