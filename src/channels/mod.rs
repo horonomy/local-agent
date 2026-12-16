@@ -64,10 +64,13 @@ pub async fn handle_command(command: crate::ChannelCommands, config: &Config) ->
                 );
             }
             println!();
-            // The minimal profile refuses `channel start`, so it is not offered there.
+            // The minimal profile has no channel runtime: it refuses `channel start`, and a
+            // configured channel instance makes `agent` refuse to start, so neither the start
+            // hint nor the configure hint is offered there.
             #[cfg(not(feature = "local-agent-minimal"))]
             println!("{}", get_required_cli_string("cli-channels-start-hint"));
             println!("{}", get_required_cli_string("cli-channels-doctor-hint"));
+            #[cfg(not(feature = "local-agent-minimal"))]
             println!("{}", get_required_cli_string("cli-channels-configure-hint"));
             Ok(())
         }
