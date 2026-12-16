@@ -303,6 +303,10 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains(requested_name));
         assert!(message.contains("`zeroclaw quickstart`"));
+        // The minimal profile has no channels and does not suggest setting one up.
+        #[cfg(not(feature = "local-agent-minimal"))]
         assert!(message.contains("`zeroclaw config set channels.<name>.<alias>.<field> <value>`"));
+        #[cfg(feature = "local-agent-minimal")]
+        assert!(!message.contains("config set channels"));
     }
 }
