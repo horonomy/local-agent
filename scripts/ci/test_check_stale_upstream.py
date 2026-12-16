@@ -263,6 +263,26 @@ class Identity(Fixture):
                 findings = gate.identity_findings(self.root)
                 self.assertEqual(len(findings), 1)
 
+    def test_upstream_host_case_is_caught_in_every_guarded_surface(self) -> None:
+        cases = {
+            "src/main.rs": 'println!("see https://docs.ZEROCLAW.COM/");\n',
+            "src/commands/update.rs": 'let u = "https://Docs.ZeroClaw.Dev/x";\n',
+            "crates/zeroclaw-tools/src/web_fetch.rs": 'let u = "https://ZEROCLAW.IO/";\n',
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.make_repo()
+                write(self.root, name, body)
+                self.assertEqual(len(gate.identity_findings(self.root)), 1)
+        self.make_repo()
+        write(self.root, "crates/zeroclaw-runtime/locales/en/cli.ftl", "cli-status-title = see https://ZEROCLAW.COM/\n")
+        self.assertTrue(gate.identity_findings(self.root))
+
+    def test_upstream_name_inside_an_outbound_title_is_caught(self) -> None:
+        self.make_repo()
+        write(self.root, "crates/zeroclaw-providers/src/openrouter.rs", '.header("X-Title", "ZeroClaw CLI")\n')
+        self.assertEqual(len(gate.identity_findings(self.root)), 1)
+
     def test_upstream_welcome_banner_in_main_is_caught(self) -> None:
         self.make_repo()
         write(self.root, "src/main.rs", 'println!("Welcome to ZeroClaw");\n')
