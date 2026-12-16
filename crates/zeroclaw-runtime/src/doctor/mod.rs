@@ -1059,9 +1059,9 @@ pub async fn run_configured_models(
     }
 
     if verify {
-        println!("🩺 ZeroClaw — Configured Models (--check)");
+        println!("🩺 Local Agent — Configured Models (--check)");
     } else {
-        println!("🩺 ZeroClaw — Configured Models");
+        println!("🩺 Local Agent — Configured Models");
     }
     println!();
 
