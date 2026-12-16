@@ -3380,7 +3380,7 @@ mod tests {
             ("quickstart", "`zeroclaw quickstart`"),
             (
                 "channel_config",
-                "`zeroclaw config set channels.<name>.<field> <value>`",
+                "`zeroclaw config set channels.<name>.<alias>.<field> <value>`",
             ),
         ];
 
@@ -3491,7 +3491,7 @@ mod tests {
             for protected in [
                 "definitely-not-a-real-integration",
                 "`zeroclaw quickstart`",
-                "`zeroclaw config set channels.<name>.<field> <value>`",
+                "`zeroclaw config set channels.<name>.<alias>.<field> <value>`",
             ] {
                 assert!(
                     unknown.contains(protected),

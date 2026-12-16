@@ -204,10 +204,8 @@ cli-agent-long-about =
     与已配置的 AI 提供商启动交互式聊天会话。使用 --message 进行单次查询，无需进入交互模式。
 
     示例：
-    zeroclaw agent -a assistant                              # 交互式会话
-    zeroclaw agent -a assistant -m "Summarize today's logs"  # 单条消息
-    zeroclaw agent -a assistant -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent -a assistant --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a <agent>                              # 交互式会话
+    zeroclaw agent -a <agent> -m "Summarize today's logs"  # 单条消息
 cli-gateway-long-about =
     管理网关服务器（webhooks、websockets）。
 
@@ -1111,7 +1109,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name}（已配置，未编译）
 cli-channels-build-hint = {"  "}请从源码构建：`./install.sh --source --preset full`、`--features channels-full`，或指定对应的 `channel-*` 功能。
 cli-channels-start-hint = 启动渠道：zeroclaw channel start
 cli-channels-doctor-hint = 检查健康状况：    zeroclaw channel doctor
-cli-channels-configure-hint = 配置方法：      zeroclaw config set channels.<name>.<field> <value>
+cli-channels-configure-hint = 配置方法：      zeroclaw config set channels.<name>.<alias>.<field> <value>
 cli-models-set-ok = 默认模型已设置为 "{ $model }" (provider: { $provider })。
 cli-models-status-current = 默认模型: { $model } (provider: { $provider })
 cli-models-status-none = 未配置默认模型。

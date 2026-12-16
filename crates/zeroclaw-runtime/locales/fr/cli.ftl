@@ -205,10 +205,8 @@ cli-agent-long-about =
     Lance une session de chat interactive avec le fournisseur d'IA configuré. Utilisez --message pour des requêtes ponctuelles sans entrer en mode interactif.
 
     Exemples :
-    zeroclaw agent -a assistant                              # session interactive
-    zeroclaw agent -a assistant -m "Résumez les logs d'aujourd'hui"  # message unique
-    zeroclaw agent -a assistant -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent -a assistant --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a <agent>                              # session interactive
+    zeroclaw agent -a <agent> -m "Résumez les logs d'aujourd'hui"  # message unique
 cli-gateway-long-about =
     Gérer le serveur gateway (webhooks, websockets).
 
@@ -1115,7 +1113,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (configuré, non compilé)
 cli-channels-build-hint = {"  "}Compilez depuis les sources avec `./install.sh --source --preset full`, `--features channels-full` ou la fonctionnalité `channel-*` spécifique.
 cli-channels-start-hint = Pour démarrer les canaux : zeroclaw channel start
 cli-channels-doctor-hint = Pour vérifier l'état :    zeroclaw channel doctor
-cli-channels-configure-hint = Pour configurer :      zeroclaw config set channels.<name>.<field> <value>
+cli-channels-configure-hint = Pour configurer :      zeroclaw config set channels.<name>.<alias>.<field> <value>
 cli-models-set-ok = Modèle par défaut défini sur « { $model } » sur { $provider }.
 cli-models-status-current = Modèle par défaut : { $model } (fournisseur : { $provider })
 cli-models-status-none = Aucun modèle par défaut configuré.
