@@ -93,15 +93,15 @@ UNPUBLISHED_ARTIFACT_BANNED = re.compile(r"\.deb\b|\.AppImage\b|\.dmg\b|Homebrew
 # build. Provenance (NOTICE, UPSTREAM.md, README attribution, LICENSE) and internal
 # identifiers (binary/crate names, ZEROCLAW_* variables) are deliberately not scanned.
 IDENTITY_SOURCES = {
-    "crates/zeroclaw-api/src/product_identity.rs": re.compile(r"(?i)^\s*pub const .*zeroclaw"),
-    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(r"zeroclaw-labs|\"ZeroClaw\""),
+    "crates/zeroclaw-api/src/product_identity.rs": re.compile(r"(?i)zeroclaw"),
+    "crates/zeroclaw-providers/src/openrouter.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw\""),
     "crates/zeroclaw-tools/src/web_fetch.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
     "crates/zeroclaw-tools/src/web_search_tool.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
     "crates/zeroclaw-tools/src/weather_tool.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|zeroclaw-weather"),
     "crates/zeroclaw-hardware/src/datasheet.rs": re.compile(r"zeroclaw-labs|zeroclaw\.ai|\"ZeroClaw/"),
     "crates/zeroclaw-runtime/src/doctor/mod.rs": re.compile(r"ZeroClaw Doctor"),
     "src/main.rs": re.compile(
-        r"ZeroClaw Status|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
+        r"ZeroClaw Status|Welcome to ZeroClaw|theonlyhennygod|fastest, smallest|curl -fsSL|zeroclaw-labs/zeroclaw/releases"
         r"|zeroclaw-labs/zeroclaw[^\s\"]*install\.sh|curl [^\n\"]*install\.sh"
         r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b"
         r"|provides \.deb|brew install --cask|companion app download page|Download it at"
@@ -114,6 +114,12 @@ IDENTITY_SOURCES = {
         r"|zeroclaw\.(?:com|dev|ai|org|net|io)\b|\"[^\"]*\bZeroClaw\b|\.deb\b|AppImage"
     ),
 }
+
+
+# A constant's value can sit on a later line than its name, so these sources are matched per
+# `pub const ... ;` statement instead of per line.
+STATEMENT_SOURCES = frozenset({"crates/zeroclaw-api/src/product_identity.rs"})
+CONST_STATEMENT = re.compile(r"pub const[^;]*;")
 
 
 def ftl_messages(text: str) -> dict[str, str]:
@@ -161,7 +167,15 @@ def identity_findings(root: Path) -> list[str]:
         if not path.is_file():
             missing(name)
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = path.read_text(encoding="utf-8")
+        if name in STATEMENT_SOURCES:
+            for statement in CONST_STATEMENT.finditer(text):
+                if banned.search(statement.group(0)):
+                    number = text.count("\n", 0, statement.start()) + 1
+                    snippet = " ".join(statement.group(0).split())[:100]
+                    findings.append(f"{name}:{number}: upstream identity in user-visible string: {snippet}")
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
             if banned.search(line):
                 findings.append(f"{name}:{number}: upstream identity in user-visible string: {line.strip()[:100]}")
     return findings
