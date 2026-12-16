@@ -856,24 +856,22 @@ fn agent_help_examples_name_an_agent() {
     }
 }
 
-/// `channel list` must not recommend `channel start`, which this profile refuses, and must show a
-/// `config set` form the parser accepts (path and value as separate arguments).
+/// `channel list` must not recommend `channel start`, which this profile refuses, or a
+/// `config set channels...` step: a configured channel instance makes `agent` refuse to start here.
 #[test]
-fn channel_list_offers_only_usable_next_steps() {
+fn channel_list_offers_no_channel_setup_steps() {
     let config_dir = tempfile::tempdir().unwrap();
     let output = run_zeroclaw(config_dir.path(), &["channel", "list"]);
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
-        !text.contains("channel start"),
-        "channel list recommends a refused command: {text}"
+        text.contains("CLI"),
+        "channel list must still list the built-in channel: {text}"
     );
-    assert!(
-        !text.contains("<field>=<value>"),
-        "channel list shows a config set form the parser rejects: {text}"
-    );
-    assert!(
-        text.contains("zeroclaw config set channels.<name>.<alias>.<field> <value>"),
-        "channel list must show how to configure a channel instance: {text}"
-    );
+    for forbidden in ["channel start", "config set channels"] {
+        assert!(
+            !text.contains(forbidden),
+            "channel list offers `{forbidden}`, which this profile cannot use: {text}"
+        );
+    }
 }
