@@ -899,3 +899,30 @@ fn channel_add_and_unknown_integration_suggest_no_channel_setup() {
         );
     }
 }
+
+/// Hardware operations are not compiled into this profile. They used to print a "requires the
+/// 'hardware' feature" notice and exit 0, so a script could read a flash as having succeeded.
+#[test]
+#[cfg(not(feature = "hardware"))]
+fn unavailable_hardware_operations_fail_instead_of_reporting_success() {
+    for args in [
+        vec!["hardware", "discover"],
+        vec!["peripheral", "flash"],
+        vec!["peripheral", "flash-nucleo"],
+        vec!["peripheral", "setup-uno-q"],
+    ] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let output = run_zeroclaw(config_dir.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            !output.status.success(),
+            "`zeroclaw {}` exited 0 although it did nothing: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            stderr.contains("'hardware' feature"),
+            "`zeroclaw {}` must say why it failed: {stderr}",
+            args.join(" ")
+        );
+    }
+}

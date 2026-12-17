@@ -213,7 +213,7 @@ cli-hardware-info-about = Get chip info via USB using probe-rs over ST-Link
 
 cli-peripheral-list-about = List configured peripherals
 cli-peripheral-add-about = Add a peripheral by board type and transport path
-cli-peripheral-flash-about = Flash ZeroClaw firmware to an Arduino board
+cli-peripheral-flash-about = Flash Local Agent firmware to an Arduino board
 
 cli-sop-list-about = List loaded SOPs
 cli-sop-validate-about = Validate SOP definitions
