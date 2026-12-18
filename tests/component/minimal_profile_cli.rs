@@ -528,7 +528,7 @@ fn doctor_reports_a_malformed_gateway_section() {
 /// entry would otherwise reopen the command and drop its test cases together.
 #[test]
 fn every_known_daemon_only_command_is_still_refused_independently_of_the_table() {
-    let known: [&[&str]; 14] = [
+    let known: [&[&str]; 18] = [
         &["daemon"],
         &["oidc"],
         &["gateway"],
@@ -543,6 +543,10 @@ fn every_known_daemon_only_command_is_still_refused_independently_of_the_table()
         &["sop", "logs"],
         &["sop", "approve"],
         &["sop", "deny"],
+        &["hardware"],
+        &["peripheral", "flash"],
+        &["peripheral", "flash-nucleo"],
+        &["peripheral", "setup-uno-q"],
     ];
     for path in known {
         assert!(
@@ -903,7 +907,6 @@ fn channel_add_and_unknown_integration_suggest_no_channel_setup() {
 /// Hardware operations are not compiled into this profile. They used to print a "requires the
 /// 'hardware' feature" notice and exit 0, so a script could read a flash as having succeeded.
 #[test]
-#[cfg(not(feature = "hardware"))]
 fn unavailable_hardware_operations_fail_instead_of_reporting_success() {
     for args in [
         vec!["hardware", "discover"],
@@ -920,8 +923,17 @@ fn unavailable_hardware_operations_fail_instead_of_reporting_success() {
             args.join(" ")
         );
         assert!(
-            stderr.contains("'hardware' feature"),
+            stderr.contains("is not available in the local-agent-minimal profile")
+                && stderr.contains("`hardware` feature"),
             "`zeroclaw {}` must say why it failed: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            std::fs::read_dir(config_dir.path())
+                .unwrap()
+                .next()
+                .is_none(),
+            "`zeroclaw {}` must not create config before refusing",
             args.join(" ")
         );
     }

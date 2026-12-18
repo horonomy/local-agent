@@ -346,6 +346,11 @@ const NO_RPC_TO_AUTHENTICATE: &str = "has no RPC listener to present an access t
      does not enrol with an identity provider. Build the standard profile \
      (`cargo build --release`) to use it.";
 
+#[cfg(feature = "local-agent-minimal")]
+const NO_HARDWARE_SUPPORT: &str = "does not include hardware support, so it has no board or probe \
+     to discover or flash. Build the standard profile with the `hardware` feature \
+     (`cargo build --release --features hardware`) to use it.";
+
 /// The one list of commands the minimal profile refuses. The raw argument guard, the parsed
 /// guard, the `--help` marking, the completion and markdown pruning and every test derive from
 /// it, so a command is refused, hidden and tested as a unit rather than per surface.
@@ -433,6 +438,24 @@ pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
     RefusedCommand {
         path: &["config", "docs"],
         reason: NO_GATEWAY_FOR_DOCS,
+    },
+    // Hardware discovery and firmware flashing need the `hardware` feature, which this profile
+    // does not include. They used to print a notice and exit 0, which read as success.
+    RefusedCommand {
+        path: &["hardware"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "flash"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "flash-nucleo"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "setup-uno-q"],
+        reason: NO_HARDWARE_SUPPORT,
     },
     RefusedCommand {
         path: &["sop", "pending"],
