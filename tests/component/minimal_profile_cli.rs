@@ -543,7 +543,7 @@ fn every_known_daemon_only_command_is_still_refused_independently_of_the_table()
         &["sop", "logs"],
         &["sop", "approve"],
         &["sop", "deny"],
-        &["hardware", "discover"],
+        &["hardware"],
         &["peripheral", "flash"],
         &["peripheral", "flash-nucleo"],
         &["peripheral", "setup-uno-q"],
