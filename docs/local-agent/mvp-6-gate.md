@@ -77,6 +77,45 @@ Open conditions after pass 5, none blocking (owner: Local Agent release session;
 
 Not done, needs the founder's separate authorization (owner: founder): the promotion merge, the MVP-6.0 tag, publication, the post-release install and the real desktop smoke test. The milestone is not closed as fully passing.
 
+## Candidates RC7 to RC9 (macOS arm64, two configurations)
+
+RC6 above is immutable and keeps its own evidence. Independent QA on RC6 found that the
+no-desktop minimal profile regressed capabilities that the MVP-4.0 and MVP-5.0 archives shipped
+(`browser`, `computer_use`, `capture`), so two distributions are prepared and verified, and the
+release scope is undecided (owner: founder; trigger: the release packet):
+
+- **A** `--no-default-features --features local-agent-minimal`.
+- **B** `--no-default-features --features local-agent-minimal,local-browser,local-desktop` (the
+  feature set the MVP-4.0 and MVP-5.0 archives were built with).
+
+Code changes after RC6 landed through reviewed pull requests: #166 (RC7: peripheral help no longer
+advertises flashing, broken-pipe exit, `doctor` no-provider guidance, `risk_profile` guidance),
+#169 (RC8: `doctor` warns when a PATH tool's version check fails, `config schema` refused,
+`self-test` help), #170 (RC9: agent edits work when the config directory path is too long for the
+daemon socket). The RC9 code revision is `503949dc2`. Every result is `LOCAL_EQUIVALENT`; the
+archive checksums are kept local.
+
+| Row | Result at `503949dc2` |
+|---|---|
+| Build and package | A and B: `cargo build --profile dist --locked` for `aarch64-apple-darwin`, `package_archive.py build` and `verify`, `golden_journey.py --case all`, `first_use_journey.py`, `python3 -m unittest discover -s scripts/local_agent`, `check_stale_upstream.py`: all exit 0. The binary embeds no builder home path. SBOM and licence bundle are byte-identical across two generations. |
+| MVP6-L1 | PARTIAL: `cargo deny ... check advisories licenses` exits 1 for A and B; the only advisories are `chrono` and `chrono-tz` unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0555), the pair the founder accepted at `d012a067f`. Application to this dependency set is NOT_VERIFIED until the founder confirms (owner: founder; trigger: the release packet). |
+| MVP6-D2 | `check_docs_navigation.py` and its mutation tests (#168) run in the docs gate; mutations are caught. |
+| Lifecycle | A and B: clean-HOME install and uninstall restores the prefix, config is kept, an MVP-5.0 config is read by the candidate and a candidate-written config is read by MVP-5.0. The new installer refuses the MVP-5.0 archive because of libarchive extended headers (recorded follow-up, owner: Local Agent release session; trigger: the next MVP 6.x patch). Startup 0.01 to 0.2 s, 17 to 22 MB per light command. |
+| MVP6-Q1 | PARTIAL: Codex QA (reviewer `codex-qa-independent`, fresh HOME) on RC7, RC8 and RC9 for A and B: `READY_WITH_CONDITIONS`, 0 Critical or High at each. The RC9 pass verified the long-path fix at 181 and 243 byte config directories and all earlier fixes. |
+| Desktop (B) | Registration, defaults and the empty-window denial are verified. `desktop_smoke.py` exits 1 with `permission_missing` (macOS Accessibility and Screen Recording are not granted to the hosting application), so a real desktop drive is NOT_VERIFIED (owner: founder; trigger: the grant, then a rerun). |
+
+Open conditions after RC9, none blocking (owner: Local Agent release session; trigger: the next MVP 6.x patch unless stated):
+
+- Medium: `cron add --channel telegram` is accepted on the minimal profile (no delivery is attempted).
+- Medium: `--log-level` help mentions a "capture layer".
+- Medium: `providers list` prints nothing for configured aliases (also true of MVP-5.0, not a regression).
+- Medium, B: the hidden `markdown-schema` command is advertised in completions and fails.
+- Low: `security status` prints a gateway address and its help implies a default agent; `config` help prose mentions `schema`; `config complete` suggests `browser`, `computer_use` and `capture` keys in A; `self-test --help` wording; `help --help` is rejected; the completion script keeps dispatch cases for refused commands; translated help may still mention flashing.
+- `web/` has a `react-router` high advisory in `npm audit --omit=dev`; the web UI is not in the minimal archive.
+- NOT_VERIFIED: Linux, Windows and Intel macOS; live provider inference in a pty; the real desktop drive.
+
+Not done, needs the founder's separate authorization (owner: founder): the dependency advisory acceptance, the release scope (A, B or both), the promotion merge, the MVP-6.0 tag, publication, the post-release install and the real desktop smoke test.
+
 ## Rules for this page
 
 - A row moves to `PASS` only with the command, the exact commit tested and the
