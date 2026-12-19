@@ -1501,16 +1501,16 @@ Examples:
     #[command(long_about = "\
 Manage hardware peripherals.
 
-Add, list, flash, and configure hardware boards that expose tools \
+Add, list, and configure hardware boards that expose tools \
 to the agent (GPIO, sensors, actuators). Supported boards: \
-nucleo-f401re, rpi-gpio, esp32, arduino-uno.
+nucleo-f401re, rpi-gpio, esp32, arduino-uno. Firmware flashing is available \
+only in builds that include the `hardware` feature; the local-agent-minimal \
+profile has no hardware support.
 
 Examples:
   zeroclaw peripheral list
   zeroclaw peripheral add nucleo-f401re /dev/ttyACM0
-  zeroclaw peripheral add rpi-gpio native
-  zeroclaw peripheral flash --port /dev/cu.usbmodem12345
-  zeroclaw peripheral flash-nucleo")]
+  zeroclaw peripheral add rpi-gpio native")]
     Peripheral {
         #[command(subcommand)]
         peripheral_command: zeroclaw::PeripheralCommands,
@@ -1613,7 +1613,7 @@ Examples:
 Run diagnostic self-tests to verify the ZeroClaw installation.
 
 By default, runs the full test suite including network checks \
-(gateway health, memory round-trip). Use --quick to skip network \
+(memory round-trip, and gateway health in builds that include a gateway). Use --quick to skip network \
 checks for faster offline validation.
 
 Examples:

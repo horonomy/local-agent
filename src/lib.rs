@@ -347,6 +347,11 @@ const NO_RPC_TO_AUTHENTICATE: &str = "has no RPC listener to present an access t
      (`cargo build --release`) to use it.";
 
 #[cfg(feature = "local-agent-minimal")]
+const NO_SCHEMA_EXPORT: &str = "does not include the configuration schema export, a docs-pipeline \
+     tool built with the `schema-export` feature. Use `zeroclaw config list` to see every setting, \
+     or build the standard profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
 const NO_HARDWARE_SUPPORT: &str = "does not include hardware support, so it has no board or probe \
      to discover or flash. Build the standard profile with the `hardware` feature \
      (`cargo build --release --features hardware`) to use it.";
@@ -441,6 +446,10 @@ pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
     },
     // Hardware discovery and firmware flashing need the `hardware` feature, which this profile
     // does not include. They used to print a notice and exit 0, which read as success.
+    RefusedCommand {
+        path: &["config", "schema"],
+        reason: NO_SCHEMA_EXPORT,
+    },
     RefusedCommand {
         path: &["hardware"],
         reason: NO_HARDWARE_SUPPORT,

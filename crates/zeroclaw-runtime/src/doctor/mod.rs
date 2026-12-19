@@ -2108,30 +2108,25 @@ fn check_cli_tools(items: &mut Vec<DiagItem>) {
         items.push(DiagItem::warn(cat, "No CLI tools found in PATH"));
     } else {
         for cli in &discovered {
-            let version_info = cli
-                .version
-                .as_deref()
-                .map(|v| truncate_for_display(v, COMMAND_VERSION_PREVIEW_CHARS))
-                .unwrap_or_else(|| "unknown version".to_string());
-            // A launcher shim (rustup, kubectl) can exit with an error text instead of a
-            // version; report that as a warning, not as a healthy tool.
-            if version_info
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("error")
-            {
-                items.push(DiagItem::warn(
+            match cli.version.as_deref() {
+                Some(v) => items.push(DiagItem::ok(
                     cat,
                     format!(
-                        "{} ({}) — found on PATH, but its version check failed: {}",
-                        cli.name, cli.category, version_info
+                        "{} ({}) — {}",
+                        cli.name,
+                        cli.category,
+                        truncate_for_display(v, COMMAND_VERSION_PREVIEW_CHARS)
                     ),
-                ));
-            } else {
-                items.push(DiagItem::ok(
+                )),
+                // The version probe failed (non-zero exit or no output): the tool is on PATH
+                // but not known to work, so do not report it as healthy.
+                None => items.push(DiagItem::warn(
                     cat,
-                    format!("{} ({}) — {}", cli.name, cli.category, version_info),
-                ));
+                    format!(
+                        "{} ({}) — found on PATH, but its version check failed",
+                        cli.name, cli.category
+                    ),
+                )),
             }
         }
         items.push(DiagItem::ok(
