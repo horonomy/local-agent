@@ -361,6 +361,15 @@ pub(crate) enum AgentMutationRoute {
     Offline(zeroclaw_runtime::live_config_authority::ConfigOwnershipGuard),
 }
 
+/// A daemon socket path longer than the platform's `sockaddr_un` limit (104 bytes on macOS,
+/// 108 on Linux) can neither be bound nor connected, so no daemon can own that config
+/// directory. `connect` reports it as `InvalidInput`; treat it like a missing daemon instead of
+/// refusing every offline agent edit for users with a deep config directory.
+#[cfg(feature = "agent-core")]
+fn is_socket_path_too_long(source: &std::io::Error) -> bool {
+    source.kind() == std::io::ErrorKind::InvalidInput
+}
+
 #[cfg(feature = "agent-core")]
 pub(crate) async fn route_agent_mutation(
     config: &mut Config,
@@ -373,7 +382,7 @@ pub(crate) async fn route_agent_mutation(
             if matches!(
                 source.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
+            ) || is_socket_path_too_long(&source) =>
         {
             let ownership =
                 zeroclaw_runtime::live_config_authority::ConfigOwnershipGuard::acquire(
