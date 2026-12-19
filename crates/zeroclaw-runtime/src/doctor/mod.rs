@@ -1377,7 +1377,10 @@ fn check_config_semantics_scoped(config: &Config, items: &mut Vec<DiagItem>, sco
             }
         }
         if !found_any {
-            items.push(DiagItem::error(cat, "no model providers configured"));
+            items.push(DiagItem::error(
+                cat,
+                "no model providers configured (run `zeroclaw quickstart` to add one)",
+            ));
         }
     }
 
@@ -2110,10 +2113,22 @@ fn check_cli_tools(items: &mut Vec<DiagItem>) {
                 .as_deref()
                 .map(|v| truncate_for_display(v, COMMAND_VERSION_PREVIEW_CHARS))
                 .unwrap_or_else(|| "unknown version".to_string());
-            items.push(DiagItem::ok(
-                cat,
-                format!("{} ({}) — {}", cli.name, cli.category, version_info),
-            ));
+            // A launcher shim (rustup, kubectl) can exit with an error text instead of a
+            // version; report that as a warning, not as a healthy tool.
+            if version_info.trim_start().to_ascii_lowercase().starts_with("error") {
+                items.push(DiagItem::warn(
+                    cat,
+                    format!(
+                        "{} ({}) — found on PATH, but its version check failed: {}",
+                        cli.name, cli.category, version_info
+                    ),
+                ));
+            } else {
+                items.push(DiagItem::ok(
+                    cat,
+                    format!("{} ({}) — {}", cli.name, cli.category, version_info),
+                ));
+            }
         }
         items.push(DiagItem::ok(
             cat,
