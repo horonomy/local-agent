@@ -451,10 +451,6 @@ pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
         reason: NO_SCHEMA_EXPORT,
     },
     RefusedCommand {
-        path: &["markdown-schema"],
-        reason: NO_SCHEMA_EXPORT,
-    },
-    RefusedCommand {
         path: &["hardware"],
         reason: NO_HARDWARE_SUPPORT,
     },
