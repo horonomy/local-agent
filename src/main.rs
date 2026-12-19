@@ -9396,6 +9396,23 @@ fn main() -> Result<()> {
             zeroclaw_runtime::child_reaper::run_watchdog(parent);
         }
     }
+    // Rust ignores SIGPIPE, so a reader that closes early (`zeroclaw config list | head -1`)
+    // turns the next `println!` into a panic and exit 134. Exit quietly with the shell's
+    // SIGPIPE status instead. Restoring SIGPIPE itself would also kill the process on a
+    // closed network socket, which the agent must survive as an ordinary I/O error.
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        if message.contains("failed printing to std") && message.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        default_panic_hook(info);
+    }));
     let command = Cli::command();
 
     // Locale detection runs while clap builds localized help, so expose the CLI
