@@ -1,4 +1,4 @@
-cli-about = 最速で最小のAIアシスタント。
+cli-about = Local Agent: ローカルファーストの AI アシスタント。
 cli-no-command-provided = コマンドが指定されていません。
 cli-try-quickstart = `zeroclaw quickstart` を試して、最初のエージェントを作成してください。
 cli-quickstart-about = 最初のエージェントをエンドツーエンドで作成
@@ -44,11 +44,11 @@ cli-auth-about = プロバイダー サブスクリプション認証プロフ�
 cli-hardware-about = USBハードウェアを発見・内省
 cli-peripheral-about = ハードウェアペリフェラルを管理
 cli-memory-about = エージェントメモリエントリを管理
-cli-config-about = ZeroClaw設定を管理
-cli-update-about = ZeroClaw更新を確認・適用
+cli-config-about = Local Agent設定を管理
+cli-update-about = 更新を確認・適用
 cli-self-test-about = 診断自己テストを実行
 cli-completions-about = シェル補完スクリプトを生成
-cli-desktop-about = コンパニオンデスクトップアプリを起動、またはダウンロードページを開く
+cli-desktop-about = コンパニオンデスクトップアプリがインストールされていれば起動
 cli-config-schema-about = 完全な設定JSONスキーマをstdoutにダンプ
 cli-config-list-about = すべての設定プロパティを現在の値とともにリスト表示
 cli-config-get-about = 設定プロパティ値を取得
@@ -118,9 +118,13 @@ cli-skills-removed-global = { "  " }{$status} スキル '{$name}' をグロー�
 cli-skills-install-tier-official = {$name} v{$version} をインストール中 — 公式（zeroclaw-labs 管理）
 cli-skills-install-tier-community =
     {$name} v{$version} をインストール中 — コミュニティ提出
-    このスキルは ZeroClaw による監査を受けていません。スキルの内容を確認し、
+    このスキルは Local Agent による監査を受けていません。スキルの内容を確認し、
     権限を付与したり本番環境で実行したりする前に `zeroclaw skills audit {$name}` を
     実行してください。
+cli-skills-install-tier-configured-registry = {$name} v{$version} をインストール中 — 設定済みのスキルレジストリが公式として掲載（Local Agent は検証していません）
+cli-skills-install-registry-not-configured =
+    Local Agent は既定のスキルレジストリを同梱していないため、選択していないレジストリからスキルをダウンロードしません。
+    信頼できるレジストリを `skills.registry_url` に設定するか、ローカルパスまたは git URL からインストールしてください。
 cli-skills-add-scaffolded = スキル {$target} を {$dir} にスキャフォールドしました
 cli-skills-bundle-add-prompt =
     ディレクトリ '{$dir}' でskill-bundle '{$alias}' を作成するには、次を実行してください:
@@ -191,7 +195,7 @@ cli-peripheral-flash-about = Arduino ボードに ZeroClaw ファームウェア
 cli-sop-list-about = ロードされた SOP を一覧表示
 cli-sop-validate-about = SOP 定義を検証
 cli-sop-show-about = SOP の詳細を表示
-cli-migrate-openclaw-about = OpenClaw ワークスペースからこの ZeroClaw ワークスペースにメモリをインポート
+cli-migrate-openclaw-about = OpenClaw ワークスペースからこの Local Agent ワークスペースにメモリをインポート
 cli-migrate-openclaw-qdrant-unsupported = Qdrant は現在、OpenClaw の移行先としてサポートされていません。memory.backend を sqlite、lucid、または markdown に設定して再試行してください。
 cli-agent-long-about =
     AI エージェントループを起動します。
@@ -199,10 +203,8 @@ cli-agent-long-about =
     設定された AI プロバイダーでインタラクティブなチャットセッションを起動します。単一ショットクエリの場合は --message を使用し、インタラクティブモードに入りません。
 
     例:
-    zeroclaw agent                              # インタラクティブセッション
-    zeroclaw agent -m "Summarize today's logs"  # 単一メッセージ
-    zeroclaw agent -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a <agent>                              # インタラクティブセッション
+    zeroclaw agent -a <agent> -m "Summarize today's logs"  # 単一メッセージ
 cli-gateway-long-about =
     ゲートウェイサーバー（webhook、websocket）を管理します。
 
@@ -295,7 +297,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    ZeroClaw 設定を管理します。
+    Local Agent 設定を管理します。
 
     ドット記法で設定プロパティを表示、設定、または初期化します。「schema」を使用して、設定ファイルの完全な JSON スキーマをダンプします。
 
@@ -317,7 +319,7 @@ cli-config-long-about =
 
     プロパティパスタブ補完は `zeroclaw completions <shell>` に自動的に含まれます。
 cli-update-long-about =
-    ZeroClaw 更新を確認して適用します。
+    更新を確認して適用します。
 
     デフォルトでは、6 段階のパイプライン（プリフライト、ダウンロード、バックアップ、検証、スワップ、スモークテスト）で最新リリースをダウンロードしてインストールします。失敗時に自動ロールバックします。
 
@@ -331,7 +333,7 @@ cli-update-long-about =
     zeroclaw update --force              # 確認なしでインストール
     zeroclaw update --version 0.6.0      # 特定のバージョンをインストール
 cli-self-test-long-about =
-    診断自己テストを実行して ZeroClaw インストールを検証します。
+    診断自己テストを実行して Local Agent インストールを検証します。
 
     デフォルトでは、ネットワークチェック（ゲートウェイヘルス、メモリラウンドトリップ）を含む完全なテストスイートを実行します。--quick を使用して、ネットワークチェックをスキップしてより高速なオフライン検証を実行してください。
 
@@ -358,15 +360,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    ZeroClaw コンパニオンデスクトップアプリを起動します。
+    コンパニオンデスクトップアプリがインストールされていれば起動します。
 
     コンパニオンアプリは、CLI と同じゲートウェイに接続する軽量のメニューバー/システムトレイアプリケーションです。ダッシュボードへのクイックアクセス、ステータス監視、およびデバイスペアリングを提供します。
 
-    --install を使用すると、プラットフォーム用のダウンロードページが開きます。それ自体は何もインストールしません。
+    Local Agent のリリースにはコンパニオンアプリのパッケージは含まれません。--install を使用すると、利用可能なビルドのみを掲載したリリースページが開きます。それ自体は何もインストールしません。
 
     例:
     zeroclaw desktop              # コンパニオンアプリを起動
-    zeroclaw desktop --install    # ダウンロードページを開く
+    zeroclaw desktop --install    # リリースページを表示
 channel-needs-quickstart-reply = このエージェントはまだ完全にセットアップされていません。返信する前に、オペレーターがQuickstartを実行する必要があります。
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web は設定されていますが、'whatsapp-web' 機能がコンパイルされていません。
 channel-whatsapp-web-feature-missing-build = ビルド/実行: cargo build --features whatsapp-web
@@ -592,7 +594,7 @@ cli-quickstart-summary-not-yet-named = 未命名
 cli-quickstart-summary-provider-fresh = {$name} (エイリアス: {$alias}, モデル: {$model})
 cli-quickstart-summary-use-existing = 既存の {$reference} を使用
 cli-quickstart-summary-preset-fresh = プリセット: {$name}
-cli-quickstart-summary-channels-none = なし (`zeroclaw agent` のみでチャット)
+cli-quickstart-summary-channels-none = なし (`zeroclaw agent -a <name>` のみでチャット)
 cli-quickstart-summary-agent = エイリアス: {$alias}, システムプロンプト: {$chars} 文字, 人格ファイル {$files} 件
 cli-quickstart-summary-peer-groups-none = なし — チャンネルはピアを受け付けません
 cli-quickstart-channel-remove-row = {"  "}{$reference} (削除)
@@ -760,7 +762,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: plugins.enabled がオ�
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: plugins.auto_discover がオフのため無効です。
 cli-quickstart-plugins-ready-not-installed = {$name}: インストールされていません。
 cli-quickstart-plugins-ready-not-a-tool = {$name}: インストール済みですが、ツールを提供していません。
-cli-quickstart-plugins-ready-does-not-load = {$name}: インストール済みですが、このホストで読み込めないため、ZeroClaw は起動時にスキップします。原因は次のコマンドで確認できます: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: インストール済みですが、このホストで読み込めないため、Local Agent は起動時にスキップします。原因は次のコマンドで確認できます: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: plugins.max_active_instances の上限 ({$max}) に達しているため無効です。
 cli-quickstart-plugins-ready-unknown = {$name}: 状態を取得できません: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: インストール済みですが、設定エントリがプラグインの設定スキーマを満たしていないため使用できません: {$error}
@@ -786,7 +788,7 @@ cli-quickstart-complete = クイックスタートが完了しました。エー
 cli-next-steps = 次のステップ:
 cli-agent-not-created = エージェントは作成されませんでした — ディスク上の変更はありません。
 cli-onboard-deprecated = `zeroclaw onboard` は非推奨です — `zeroclaw quickstart` を使用してください。
-cli-otp-initialized = ZeroClaw用のOTPシークレットを初期化しました。
+cli-otp-initialized = Local Agent用のOTPシークレットを初期化しました。
 cli-otp-enrollment-uri = 登録URI: {$uri}
 cli-otp-received = {"  "}✓ OTP受信済
 cli-secret-captured = {"  "}● 値を取得しました — Enterで保存
@@ -811,8 +813,8 @@ cli-pairing-rotate-no-code = ローテーション要求は置き換えコード
 cli-pairing-check-enabled = ペアリングが有効か確認してから、新しいデバイスコードを要求してください:
 cli-pairing-inspect = 実行中のゲートウェイを確認するには:
 cli-gateway-running-q = {"   "}ゲートウェイは実行中ですか？次のコマンドで起動してください:
-cli-status-title = 🦀 ZeroClaw ステータス
-cli-security-status-title = ZeroClaw セキュリティステータス
+cli-status-title = 🦀 Local Agent ステータス
+cli-security-status-title = Local Agent セキュリティステータス
 cli-security-status-source = ソース:      {$v}
 cli-security-status-agent = エージェント:       {$v}
 cli-security-status-agent-enabled = エージェント有効: {$enabled}
@@ -845,10 +847,9 @@ cli-status-service-stopped = 🔴 サービス:       停止
 cli-status-channels = チャンネル:
 cli-status-cli-always = {"  "}CLI:      ✅ 常時
 cli-status-peripherals = 周辺機器:
-cli-desktop-download = ZeroClaw コンパニオンアプリのダウンロードページを開きます:
-cli-desktop-homebrew = または Homebrew でインストール(近日対応予定):
-cli-desktop-linux-pkg = {"  "}このページには、アーキテクチャ別の .deb と .AppImage があります。
-cli-desktop-launching = ZeroClaw コンパニオンアプリを起動中...
+cli-desktop-download = Local Agent のリリースページを開きます(コンパニオンアプリは公開されていません):
+cli-desktop-linux-pkg = {"  "}リリースにはターゲット別の CLI アーカイブ(.tar.gz)のみが含まれ、デスクトップ用のインストーラーやパッケージはありません。
+cli-desktop-launching = コンパニオンアプリを起動中...
 cli-status-version = バージョン:     {$v}
 cli-status-workspace = ワークスペース:   {$v}
 cli-status-config = 設定:      {$v}
@@ -893,7 +894,7 @@ cli-status-word-not-configured = 未設定
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 設定済み、未コンパイル
-cli-desktop-not-installed = ZeroClaw コンパニオンアプリがインストールされていません。
+cli-desktop-not-installed = コンパニオンアプリがインストールされていません。
 cli-desktop-blurb1 = コンパニオンアプリは軽量なメニューバーアプリで、
 cli-desktop-blurb2 = CLI と同じゲートウェイに接続します。
 cli-config-all-configured = すべてのセクションは既に設定済みです。
@@ -1035,7 +1036,7 @@ cli-warn-crypto-provider = 警告: デフォルトの暗号プロバイダーの
 cli-error-label = {"   "}エラー: {$err}
 cli-warn-cost-usage = {"  "}⚠ コスト使用状況を読み込めませんでした: {$err}
 cli-warn-cost-tracker = {"  "}⚠ コストトラッカーを初期化できませんでした: {$err}
-cli-desktop-download-at = {"  "}ダウンロード先: {$url}
+cli-desktop-download-at = {"  "}Local Agent のリリースでは提供されていません。利用可能なビルド: {$url}
 cli-config-legend = 凡例: 💉 env で上書き  🔒 シークレット
 cli-config-secret-set = {$path} は設定されています(暗号化されたシークレット — 値は表示されません)
 cli-config-secret-unset = {$path} は設定されていません(暗号化されたシークレット)
@@ -1107,7 +1108,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (設定済み、未コン�
 cli-channels-build-hint = {"  "}ソースから `./install.sh --source --preset full`、`--features channels-full`、または特定の `channel-*` 機能でビルドしてください。
 cli-channels-start-hint = チャンネルを開始するには: zeroclaw channel start
 cli-channels-doctor-hint = 状態を確認するには:    zeroclaw channel doctor
-cli-channels-configure-hint = 設定するには:      zeroclaw config set channels.<name>.<field>=<value>
+cli-channels-configure-hint = 設定するには:      zeroclaw config set channels.<name>.<alias>.<field> <value>
 cli-models-set-ok = デフォルトモデルが { $provider } の "{ $model }" に設定されました。
 cli-models-status-current = デフォルトモデル: { $model } (プロバイダー: { $provider })
 cli-models-status-none = デフォルトモデルが設定されていません。

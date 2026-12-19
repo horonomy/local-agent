@@ -63,6 +63,14 @@ pub fn show_integration_info(config: &Config, name: &str) -> Result<()> {
     let name_lower = name.to_lowercase();
 
     let Some(entry) = entries.iter().find(|e| e.name.to_lowercase() == name_lower) else {
+        // The minimal profile has no channel runtime, and a configured channel instance makes
+        // `agent` refuse to start there, so channel setup is not suggested.
+        #[cfg(feature = "local-agent-minimal")]
+        anyhow::bail!(
+            // i18n-exempt: profile guidance must not depend on the runtime catalogue.
+            "Unknown integration: {name}. Run `zeroclaw quickstart` to configure a model provider; this profile has no channels."
+        );
+        #[cfg(not(feature = "local-agent-minimal"))]
         let message = get_required_cli_string_with_args(
             "cli-integrations-unknown",
             &[
@@ -70,10 +78,11 @@ pub fn show_integration_info(config: &Config, name: &str) -> Result<()> {
                 ("quickstart", "`zeroclaw quickstart`"),
                 (
                     "channel_config",
-                    "`zeroclaw config set channels.<name>.<field>=<value>`",
+                    "`zeroclaw config set channels.<name>.<alias>.<field> <value>`",
                 ),
             ],
         );
+        #[cfg(not(feature = "local-agent-minimal"))]
         anyhow::bail!("{message}");
     };
 
@@ -294,6 +303,10 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains(requested_name));
         assert!(message.contains("`zeroclaw quickstart`"));
-        assert!(message.contains("`zeroclaw config set channels.<name>.<field>=<value>`"));
+        // The minimal profile has no channels and does not suggest setting one up.
+        #[cfg(not(feature = "local-agent-minimal"))]
+        assert!(message.contains("`zeroclaw config set channels.<name>.<alias>.<field> <value>`"));
+        #[cfg(feature = "local-agent-minimal")]
+        assert!(!message.contains("config set channels"));
     }
 }

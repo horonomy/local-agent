@@ -652,12 +652,12 @@
     hero.innerHTML =
       '<div class="pc-hero-glow"></div>' +
       '<div class="pc-hero-inner">' +
-      '<div class="pc-hero-badge">ZeroClaw</div>' +
+      '<div class="pc-hero-badge">Local Agent</div>' +
       '<h1 class="pc-hero-title"></h1>' +
       '<p class="pc-hero-sub"></p>' +
       '<div class="pc-hero-actions">' +
       '<a class="pc-btn pc-btn-primary"></a>' +
-      '<a class="pc-btn pc-btn-secondary" href="https://github.com/zeroclaw-labs/zeroclaw">GitHub</a>' +
+      '<a class="pc-btn pc-btn-secondary" href="https://github.com/horonomy/local-agent">GitHub</a>' +
       '</div></div>';
     // Insert the page-derived heading as text, never as HTML, so a crafted
     // heading or translation cannot inject markup.

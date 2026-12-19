@@ -32,8 +32,18 @@ use tokio::process::Child;
 use tokio::process::Command as TokioCommand;
 use zeroclaw_config::schema::{Config, resolve_runtime_dirs};
 
-const SERVICE_LABEL: &str = "com.zeroclaw.daemon";
-const WINDOWS_TASK_NAME: &str = "ZeroClaw Daemon";
+mod host;
+#[cfg(test)]
+mod host_tests;
+mod identity;
+
+use host::{CommandRunner, HostOs, ServiceHost, SystemRunner, real_uid};
+use identity::{
+    Ownership, ServiceIdentity, classify_launchd_print, classify_plist_text, classify_schtasks_xml,
+    classify_systemd_show, classify_unit_file_text,
+};
+use std::ffi::{OsStr, OsString};
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 const SERVICE_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
@@ -804,6 +814,12 @@ fn drain_bounded_service_log<R: Read>(mut input: R, path: &Path) -> Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// The CLI entry for `service run-openrc-log-writer`: OpenRC is refused (see `OPENRC_REFUSAL`), so
+/// this never opens the system-wide log files under `/var/log/zeroclaw`.
+pub fn refuse_openrc_log_writer() -> Result<()> {
+    bail!(OPENRC_REFUSAL)
 }
 
 pub fn run_openrc_log_writer(stderr: bool) -> Result<()> {
@@ -1763,74 +1779,33 @@ pub(crate) fn linux_systemd_runtime_present() -> bool {
     cfg!(target_os = "linux") && Path::new("/run/systemd/system").exists()
 }
 
-fn windows_task_name() -> &'static str {
-    WINDOWS_TASK_NAME
-}
+const OPENRC_REFUSAL: &str = "OpenRC is not supported by this build: its service names are \
+shared system-wide, so a Local Agent service cannot be told apart from another product's. \
+Use systemd, or run the daemon directly.";
 
-fn linux_service_base(config: &Config) -> String {
-    let Some(dir_name) = config
+/// The directory a unit is named after and told to serve: the config directory on every OS. A
+/// package manager's own data directory is never substituted, because that directory belongs to
+/// the upstream formula and would give every config directory one shared identity.
+fn service_config_dir(config: &Config) -> PathBuf {
+    config
         .config_path
         .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-    else {
-        return "zeroclaw".to_string();
-    };
-    let base = dir_name.strip_prefix('.').unwrap_or(dir_name);
-    if base == "zeroclaw" {
-        return base.to_string();
-    }
-    if let Some(suffix) = base.strip_prefix("zeroclaw-")
-        && !suffix.is_empty()
-    {
-        return base.to_string();
-    }
-    "zeroclaw".to_string()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-fn linux_systemd_unit(config: &Config) -> String {
-    format!("{}.service", linux_service_base(config))
+fn service_identity(config: &Config) -> Result<ServiceIdentity> {
+    ServiceIdentity::for_config_dir(&service_config_dir(config))
 }
 
-fn linux_openrc_service(config: &Config) -> String {
-    linux_service_base(config)
+fn linux_systemd_action_args(id: &ServiceIdentity, action: &str) -> Vec<String> {
+    vec!["--user".to_string(), action.to_string(), id.systemd_unit()]
 }
 
-fn ensure_linux_default_install_scope(config: &Config, action: &str) -> Result<()> {
-    let service = linux_service_base(config);
-    if service == "zeroclaw" {
-        return Ok(());
-    }
-
-    let config_dir = config
-        .config_path
-        .parent()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| config.config_path.display().to_string());
-    bail!(
-        "Linux service {action} only manages the default zeroclaw service. \
-         Config directory {config_dir} maps to named service {service}; \
-         provide that unit manually, then use service status/start/stop/restart/logs to manage it."
-    );
-}
-
-fn linux_systemd_action_args(config: &Config, action: &str) -> Vec<String> {
-    vec![
-        "--user".to_string(),
-        action.to_string(),
-        linux_systemd_unit(config),
-    ]
-}
-
-fn linux_openrc_action_args(config: &Config, action: &str) -> Vec<String> {
-    vec![linux_openrc_service(config), action.to_string()]
-}
-
-fn linux_journalctl_args(config: &Config, lines: usize, follow: bool) -> Vec<String> {
+fn linux_journalctl_args(id: &ServiceIdentity, lines: usize, follow: bool) -> Vec<String> {
     let mut args = vec![
         "--user".to_string(),
         "-u".to_string(),
-        linux_systemd_unit(config),
+        id.systemd_unit(),
         "-n".to_string(),
         lines.to_string(),
         "--no-pager".to_string(),
@@ -1841,294 +1816,790 @@ fn linux_journalctl_args(config: &Config, lines: usize, follow: bool) -> Vec<Str
     args
 }
 
-fn linux_openrc_log_dir(config: &Config) -> PathBuf {
-    Path::new("/var/log").join(linux_openrc_service(config))
+/// Writes a definition next to its final path and renames it into place, so an existing symbolic
+/// link at that path is replaced rather than written through, and a reader never sees a partial file.
+fn write_definition(path: &Path, text: &str) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("The service definition path has no file name")?;
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .with_context(|| format!("Failed to create {}", temp.display()))?;
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("Failed to write {}", temp.display()))?;
+    drop(file);
+    fs::rename(&temp, path).with_context(|| {
+        let _ = fs::remove_file(&temp);
+        format!("Failed to move the definition into {}", path.display())
+    })
 }
 
-/// Returns whether the ZeroClaw daemon service is currently running.
+/// Reads one definition file and classifies its text; a missing file is `Absent`, an unreadable
+/// one `Unverifiable`.
+fn probe_file(path: &Path, classify: impl Fn(&str) -> Ownership) -> Ownership {
+    // A symlink at the definition path is never followed: what it points to is not what was written.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Ownership::Unverifiable(format!("{} is a symbolic link", path.display()));
+    }
+    match fs::read_to_string(path) {
+        Ok(text) => classify(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ownership::Absent,
+        Err(error) => Ownership::Unverifiable(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// Combines what the service manager and the on-disk definition say: anything not provably ours
+/// wins over "ours", and "ours" wins over "absent".
+fn combine_ownership(loaded: Ownership, on_disk: Ownership) -> Ownership {
+    match (loaded, on_disk) {
+        (Ownership::Unverifiable(reason), _) | (_, Ownership::Unverifiable(reason)) => {
+            Ownership::Unverifiable(reason)
+        }
+        (Ownership::Foreign(reason), _) | (_, Ownership::Foreign(reason)) => {
+            Ownership::Foreign(reason)
+        }
+        // Loaded but no verified definition on disk: the manager holds something this build cannot
+        // tie to a file it wrote, so it is not authority to act.
+        (Ownership::Ours, Ownership::Absent) => Ownership::Unverifiable(
+            "the service manager holds the unit but no definition of ours exists on disk".into(),
+        ),
+        (Ownership::Ours, Ownership::Ours) | (Ownership::Absent, Ownership::Ours) => {
+            Ownership::Ours
+        }
+        (Ownership::Absent, Ownership::Absent) => Ownership::Absent,
+    }
+}
+
+/// The per-user launchd domain `gui/<uid>`. Every launchctl verb this build runs names this domain
+/// and the derived label explicitly, so the job that was verified is the job that is acted on.
+/// Root is refused: there the legacy verbs would address the system domain, which the `gui/<uid>`
+/// probe says nothing about.
+fn launchd_domain(host: &ServiceHost) -> Result<String> {
+    match host.uid {
+        Some(0) => bail!(
+            "Refusing to manage a launchd service as root: this build verifies and acts on the \
+             per-user `gui/<uid>` domain only. Run it as the user that owns the service."
+        ),
+        Some(uid) => Ok(format!("gui/{uid}")),
+        None => bail!("The user id for launchctl is unknown"),
+    }
+}
+
+fn launchd_target(host: &ServiceHost, id: &ServiceIdentity) -> Result<String> {
+    Ok(format!("{}/{}", launchd_domain(host)?, id.launchd_label()))
+}
+
+fn probe_launchd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    probe_launchd_loaded_with_executable(host, id).0
+}
+
+/// One `launchctl print`: the ownership verdict and argv[0] of the loaded job.
+fn probe_launchd_loaded_with_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+) -> (Ownership, Option<String>) {
+    let target = match launchd_target(host, id) {
+        Ok(target) => target,
+        Err(error) => return (Ownership::Unverifiable(error.to_string()), None),
+    };
+    match host.run_probe("launchctl", ["print", target.as_str()]) {
+        Ok(out) => {
+            let text = out.text();
+            (
+                classify_launchd_print(out.success, &text, id),
+                identity::launchd_loaded_executable(&text),
+            )
+        }
+        Err(error) => (
+            Ownership::Unverifiable(format!("launchctl could not run: {error}")),
+            None,
+        ),
+    }
+}
+
+/// Both launchd probes said ours; the loaded job must also run the very executable the plist on
+/// disk names, so a same-label job started from a different binary is not mistaken for it.
+fn launchd_loaded_matches_disk_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    loaded: Option<String>,
+) -> Ownership {
+    let on_disk = host
+        .macos_service_file(&id.launchd_label())
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| identity::plist_executable(&text));
+    match (loaded, on_disk) {
+        (Some(a), Some(b)) if a == b => Ownership::Ours,
+        _ => Ownership::Unverifiable(
+            "the loaded job and the plist on disk do not name the same executable".into(),
+        ),
+    }
+}
+
+fn probe_plist_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    match host.macos_service_file(&id.launchd_label()) {
+        Ok(path) => probe_file(&path, |text| classify_plist_text(text, id)),
+        Err(error) => Ownership::Unverifiable(error.to_string()),
+    }
+}
+
+fn probe_systemd_loaded(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    probe_systemd_loaded_with_executable(host, id).0
+}
+
+/// One `systemctl show`: the ownership verdict and the executable of the loaded unit.
+fn probe_systemd_loaded_with_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+) -> (Ownership, Option<String>) {
+    let unit = id.systemd_unit();
+    let file = match host.linux_service_file(&unit) {
+        Ok(file) => file,
+        Err(error) => return (Ownership::Unverifiable(error.to_string()), None),
+    };
+    let args = [
+        "--user",
+        "show",
+        unit.as_str(),
+        "-p",
+        "LoadState",
+        "-p",
+        "ActiveState",
+        "-p",
+        "FragmentPath",
+        "-p",
+        "DropInPaths",
+        "-p",
+        "ExecStart",
+        "-p",
+        "ExecStartPre",
+        "-p",
+        "ExecStartPost",
+        "-p",
+        "ExecStop",
+        "-p",
+        "ExecStopPost",
+        "-p",
+        "ExecReload",
+    ];
+    match host.run_probe("systemctl", args) {
+        Ok(out) => {
+            let text = out.text();
+            (
+                classify_systemd_show(out.success, &text, id, &file),
+                identity::systemd_loaded_executable(&text),
+            )
+        }
+        Err(error) => (
+            Ownership::Unverifiable(format!("systemctl could not run: {error}")),
+            None,
+        ),
+    }
+}
+
+/// Both systemd probes said ours; the loaded unit must also run the very executable the unit file
+/// on disk names, so a cached definition for a different binary is not mistaken for it.
+fn systemd_loaded_matches_disk_executable(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    loaded: Option<String>,
+) -> Ownership {
+    let on_disk = host
+        .linux_service_file(&id.systemd_unit())
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| identity::unit_file_executable(&text));
+    match (loaded, on_disk) {
+        (Some(a), Some(b)) if a == b => Ownership::Ours,
+        _ => Ownership::Unverifiable(
+            "the loaded unit and the unit file on disk do not name the same executable".into(),
+        ),
+    }
+}
+
+/// A drop-in or dependency directory for this unit in any user unit search directory, under the exact name or a
+/// dash-truncated prefix (`local-.service.d`, `local-agent-.service.d`), which systemd also applies.
+fn systemd_drop_in_dir_present(unit_file: &Path, unit: &str) -> Option<PathBuf> {
+    let mut search: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = unit_file.parent() {
+        search.push(dir.to_path_buf());
+        // <home>/.config/systemd/user -> <home>
+        if let Some(home) = dir.ancestors().nth(3) {
+            search.push(home.join(".local/share/systemd/user"));
+        }
+    }
+    for var in ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+        if let Some(base) = std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            search.push(base.join("systemd/user"));
+        }
+    }
+    for var in ["XDG_CONFIG_DIRS", "XDG_DATA_DIRS"] {
+        if let Some(list) = std::env::var_os(var) {
+            for base in std::env::split_paths(&list).filter(|p| p.is_absolute()) {
+                search.push(base.join("systemd/user"));
+            }
+        }
+    }
+    for fixed in [
+        "/usr/share/systemd/user",
+        "/etc/xdg/systemd/user",
+        "/etc/systemd/user",
+        "/run/systemd/user",
+        "/usr/local/lib/systemd/user",
+        "/usr/lib/systemd/user",
+        "/lib/systemd/user",
+    ] {
+        search.push(PathBuf::from(fixed));
+    }
+    let stem = unit.strip_suffix(".service").unwrap_or(unit);
+    // Drop-ins change what the unit runs; `.wants/.requires/.upholds` directories pull other units in.
+    let mut names = vec![
+        format!("{unit}.d"),
+        "service.d".to_string(),
+        format!("{unit}.wants"),
+        format!("{unit}.requires"),
+        format!("{unit}.upholds"),
+    ];
+    let mut prefix = String::new();
+    for part in stem.split_inclusive('-') {
+        prefix.push_str(part);
+        if prefix.ends_with('-') {
+            names.push(format!("{prefix}.service.d"));
+        }
+    }
+    search
+        .iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| !identity::is_vendor_type_level_drop_in(candidate) && candidate.exists())
+}
+
+fn probe_unit_on_disk(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    let file = match host.linux_service_file(&id.systemd_unit()) {
+        Ok(file) => file,
+        Err(error) => return Ownership::Unverifiable(error.to_string()),
+    };
+    if let Some(dir) = systemd_drop_in_dir_present(&file, &id.systemd_unit()) {
+        return Ownership::Unverifiable(format!(
+            "{} can change what the unit runs; remove it or use a different config directory",
+            dir.display()
+        ));
+    }
+    probe_file(&file, |text| classify_unit_file_text(text, id))
+}
+
+fn probe_windows_task(host: &ServiceHost, id: &ServiceIdentity) -> Ownership {
+    let task = id.windows_task();
+    match host.run_probe("schtasks", ["/Query", "/TN", task.as_str(), "/XML"]) {
+        Ok(out) => classify_schtasks_xml(out.success, &out.text(), id),
+        Err(error) => Ownership::Unverifiable(format!("schtasks could not run: {error}")),
+    }
+}
+
+/// What the service manager and the on-disk definition say about the unit of ours, checked before
+/// any action that loads, starts, reloads, replaces or deletes it.
+fn probe_ownership(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    init_system: InitSystem,
+) -> Result<Ownership> {
+    Ok(match host.os {
+        HostOs::Macos => {
+            let (loaded, executable) = probe_launchd_loaded_with_executable(host, id);
+            let combined = combine_ownership(loaded, probe_plist_on_disk(host, id));
+            // A job that is not loaded has no executable to compare; disk-only Ours stands.
+            if combined == Ownership::Ours && executable.is_some() {
+                launchd_loaded_matches_disk_executable(host, id, executable)
+            } else {
+                combined
+            }
+        }
+        HostOs::Linux => match init_system.resolve()? {
+            InitSystem::Systemd => {
+                let (loaded, executable) = probe_systemd_loaded_with_executable(host, id);
+                let combined = combine_ownership(loaded, probe_unit_on_disk(host, id));
+                // A unit that is not loaded has no executable to compare; disk-only Ours stands.
+                if combined == Ownership::Ours && executable.is_some() {
+                    systemd_loaded_matches_disk_executable(host, id, executable)
+                } else {
+                    combined
+                }
+            }
+            InitSystem::Openrc | InitSystem::Auto => bail!(OPENRC_REFUSAL),
+        },
+        HostOs::Windows => probe_windows_task(host, id),
+    })
+}
+
+/// The shared upstream definition an earlier build or another ZeroClaw-derived product may have
+/// installed. Only its existence is read; it is never stopped, unloaded, overwritten or deleted.
+fn legacy_definition(host: &ServiceHost) -> Option<PathBuf> {
+    let path = match host.os {
+        HostOs::Macos => host
+            .macos_service_file(identity::LEGACY_LAUNCHD_LABEL)
+            .ok()?,
+        HostOs::Linux => host
+            .linux_service_file(identity::LEGACY_SYSTEMD_UNIT)
+            .ok()?,
+        // The shared Windows task is a scheduler entry, not a file this build can see without
+        // running schtasks against a name it does not own.
+        HostOs::Windows => return None,
+    };
+    fs::symlink_metadata(&path).ok().map(|_| path)
+}
+
+fn legacy_definition_notice(path: &Path) -> String {
+    format!(
+        "A service definition from an earlier build or another ZeroClaw-derived product exists at {}. \
+         This build does not stop, unload, replace or delete it; manage it with the product that installed it.",
+        path.display()
+    )
+}
+
+/// `stop` and `uninstall` found nothing of ours. When a shared legacy definition exists the command
+/// fails after printing a notice, so the owner is not told that "nothing is installed" while an old
+/// service is still there.
+fn fail_if_only_a_legacy_definition_exists(host: &ServiceHost, action: &str) -> Result<()> {
+    match legacy_definition(host) {
+        Some(path) => bail!(
+            "Cannot {action}: no Local Agent service of this build is installed. {}",
+            legacy_definition_notice(&path)
+        ),
+        None => Ok(()),
+    }
+}
+
+/// Refuses an action on a definition that is not provably ours; never treats it as absent.
+fn refuse_unless_ours_or_absent(
+    own: Ownership,
+    id: &ServiceIdentity,
+    action: &str,
+) -> Result<Ownership> {
+    match own {
+        Ownership::Foreign(reason) | Ownership::Unverifiable(reason) => bail!(
+            "Refusing to {action} the Local Agent service for {}: {reason}. \
+             The existing definition was left unchanged; inspect it, and remove it yourself if it is stale.",
+            id.canonical_dir()
+        ),
+        other => Ok(other),
+    }
+}
+
+fn require_installed(own: &Ownership, id: &ServiceIdentity, action: &str) -> Result<()> {
+    if *own == Ownership::Absent {
+        bail!(
+            "No Local Agent service is installed for {}; cannot {action}. Run `zeroclaw service install` first.",
+            id.canonical_dir()
+        );
+    }
+    Ok(())
+}
+
+/// Returns whether the Local Agent daemon service for this config directory is running.
 pub fn is_running(config: &Config) -> bool {
-    if cfg!(target_os = "macos") {
-        run_capture(Command::new("launchctl").arg("list"))
-            .map(|out| out.lines().any(|l| l.contains(SERVICE_LABEL)))
-            .unwrap_or(false)
-    } else if cfg!(target_os = "linux") {
-        is_running_linux(config)
-    } else if cfg!(target_os = "windows") {
-        run_capture(Command::new("schtasks").args([
-            "/Query",
-            "/TN",
-            WINDOWS_TASK_NAME,
-            "/FO",
-            "LIST",
-        ]))
-        .map(|out| out.contains("Running"))
-        .unwrap_or(false)
-    } else {
-        false
+    ServiceHost::real().is_some_and(|host| is_running_with(&host, config))
+}
+
+fn is_running_with(host: &ServiceHost, config: &Config) -> bool {
+    running_state_with(host, config) == Some(true)
+}
+
+fn running_state_with(host: &ServiceHost, config: &Config) -> Option<bool> {
+    running_state_for(host, &service_identity(config).ok()?)
+}
+
+/// `None` when the service manager could not be asked or answered with something unrecognised, so a
+/// caller that deletes state can tell "not running" from "unknown".
+fn running_state_for(host: &ServiceHost, id: &ServiceIdentity) -> Option<bool> {
+    match host.os {
+        HostOs::Macos => host
+            .run_probe("launchctl", ["list"])
+            .ok()
+            .filter(|out| out.success)
+            .and_then(|out| {
+                launchctl_list_state(&String::from_utf8_lossy(&out.stdout), &id.launchd_label())
+            }),
+        HostOs::Linux => host
+            .run_capture("systemctl", linux_systemd_action_args(id, "is-active"))
+            .ok()
+            .and_then(|out| match out.trim() {
+                // `deactivating` is still stopping: not yet a stopped service.
+                "active" | "activating" | "reloading" | "deactivating" => Some(true),
+                "inactive" | "failed" | "unknown" => Some(false),
+                _ => None,
+            }),
+        // The numeric task state does not depend on the Windows display language. A task that is
+        // queued is about to run, so it is not stopped either.
+        HostOs::Windows => match windows_task_state(host, &id.windows_task()) {
+            Ok(WindowsTaskState::Running | WindowsTaskState::Queued) => Some(true),
+            Ok(WindowsTaskState::Idle) => Some(false),
+            Ok(WindowsTaskState::Missing) | Err(_) => None,
+        },
     }
 }
 
-fn is_running_linux(config: &Config) -> bool {
-    // Try systemd first, then OpenRC — mirrors detect_init_system() order
-    if run_capture(Command::new("systemctl").args(linux_systemd_action_args(config, "is-active")))
-        .map(|out| out.trim() == "active")
-        .unwrap_or(false)
-    {
-        return true;
+/// `launchctl list` answers with a `PID  Status  Label` header and one row per loaded job. `None`
+/// when that header is missing or the row for our label is not `<pid|-> <status> <label>`, so an
+/// unreadable answer never counts as a stopped job; a label that is not listed is stopped.
+fn launchctl_list_state(output: &str, label: &str) -> Option<bool> {
+    if !output.lines().next().is_some_and(|l| l.contains("Label")) {
+        return None;
     }
-    run_capture(Command::new("rc-service").args(linux_openrc_action_args(config, "status")))
-        .map(|out| out.contains("started"))
-        .unwrap_or(false)
+    for line in output.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.last() != Some(&label) {
+            continue;
+        }
+        return match fields.as_slice() {
+            [pid, status, _] if status.parse::<i64>().is_ok() => match *pid {
+                "-" => Some(false),
+                pid if pid.parse::<u32>().is_ok() => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+    Some(false)
 }
+
+/// `launchctl list` prints `<pid>\t<status>\t<label>`; match the label field exactly, never a
+/// substring, so a label that merely contains ours is not counted.
+fn launchctl_list_has(output: &str, label: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.split_whitespace().last() == Some(label))
+}
+
+const UNSUPPORTED_SERVICE_OS: &str = "Service management is supported on macOS and Linux only";
 
 pub fn install(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        install_macos(config)
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        install_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        install_windows(config)
-    } else {
-        anyhow::bail!("Service management is supported on macOS and Linux only");
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    install_with(&host, config, init_system)
+}
+
+fn install_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    // OpenRC has no verification path, so it is refused before anything on disk is created.
+    if host.os == HostOs::Linux && !matches!(init_system.resolve()?, InitSystem::Systemd) {
+        bail!(OPENRC_REFUSAL);
+    }
+    let dir = service_config_dir(config);
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create the config directory {}", dir.display()))?;
+    let id = service_identity(config)?;
+    let own = probe_ownership(host, &id, init_system)?;
+    refuse_unless_ours_or_absent(own, &id, "replace")?;
+    if let Some(path) = legacy_definition(host) {
+        eprintln!("ℹ️  {}", legacy_definition_notice(&path));
+    }
+    match host.os {
+        HostOs::Macos => install_macos(host, &id),
+        HostOs::Linux => install_linux_systemd(host, &id),
+        HostOs::Windows => install_windows(host, config, &id),
     }
 }
 
 pub fn start(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        // Ensure the Homebrew var directory exists before launchd tries to use it.
-        // The plist may reference this path for WorkingDirectory and log files.
-        let exe = std::env::current_exe().ok();
-        if let Some(ref exe_path) = exe
-            && let Some(var_dir) = homebrew_var_dir_from_exe(exe_path)
-        {
-            let _ = fs::create_dir_all(&var_dir);
-        }
-        let plist = macos_service_file()?;
-        run_checked(Command::new("launchctl").arg("load").arg("-w").arg(&plist))?;
-        run_checked(Command::new("launchctl").arg("start").arg(SERVICE_LABEL))?;
-        println!("✅ Service started");
-        Ok(())
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        start_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        let _ = config;
-        run_checked(Command::new("schtasks").args(["/Run", "/TN", windows_task_name()]))?;
-        println!("✅ Service started");
-        Ok(())
-    } else {
-        let _ = config;
-        anyhow::bail!("Service management is supported on macOS and Linux only")
-    }
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    start_with(&host, config, init_system)
 }
 
-fn start_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]))?;
-            run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "start")),
-            )?;
-            warn_if_systemd_user_linger_disabled();
+fn start_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    let id = service_identity(config)?;
+    let own = probe_ownership(host, &id, init_system)?;
+    let own = refuse_unless_ours_or_absent(own, &id, "start")?;
+    require_installed(&own, &id, "start")?;
+    start_verified(host, &id)
+}
+
+/// Starts a unit whose definition was verified as ours. Loading or reloading can itself launch or
+/// change the job, so the manager is asked again afterwards and the start is withheld on a surprise.
+fn start_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
+    match host.os {
+        HostOs::Macos => {
+            let domain = launchd_domain(host)?;
+            let target = launchd_target(host, id)?;
+            match probe_launchd_loaded(host, id) {
+                // Already loaded with the verified definition: ask launchd to start it.
+                Ownership::Ours => {
+                    host.run_checked("launchctl", ["kickstart", target.as_str()])?;
+                }
+                Ownership::Absent => {
+                    // launchd reads the plist path itself, so the file is verified again right
+                    // before it is handed over, and the loaded job is checked once more after.
+                    require_disk_ours(probe_plist_on_disk(host, id), id)?;
+                    let plist = host.macos_service_file(&id.launchd_label())?;
+                    host.run_checked("launchctl", ["enable", target.as_str()])?;
+                    host.run_checked(
+                        "launchctl",
+                        [
+                            OsStr::new("bootstrap"),
+                            OsStr::new(domain.as_str()),
+                            plist.as_os_str(),
+                        ],
+                    )?;
+                    // A job that does not match after loading is left as launchd holds it: this
+                    // build only unloads a job it has verified, and a mismatch is not a verification.
+                    require_loaded_ours(probe_launchd_loaded(host, id), id)?;
+                }
+                other => bail!(
+                    "The job {} is loaded but is not the verified definition for {} ({other:?}); not starting it.",
+                    id.launchd_label(),
+                    id.canonical_dir()
+                ),
+            }
         }
-        InitSystem::Openrc => {
-            run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "start")),
-            )?;
+        HostOs::Linux => {
+            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+            require_loaded_ours(probe_systemd_loaded(host, id), id)?;
+            host.run_checked("systemctl", linux_systemd_action_args(id, "start"))?;
+            warn_if_systemd_user_linger_disabled(host);
         }
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service start"),
+        HostOs::Windows => {
+            host.run_checked("schtasks", ["/Run", "/TN", id.windows_task().as_str()])?;
+        }
     }
     println!("✅ Service started");
     Ok(())
 }
 
-pub fn stop(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        let plist = macos_service_file()?;
-        let _ = run_checked(Command::new("launchctl").arg("stop").arg(SERVICE_LABEL));
-        let _ = run_checked(
-            Command::new("launchctl")
-                .arg("unload")
-                .arg("-w")
-                .arg(&plist),
-        );
-        println!("✅ Service stopped");
-        Ok(())
-    } else if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        stop_linux(config, resolved)
-    } else if cfg!(target_os = "windows") {
-        let _ = config;
-        let task_name = windows_task_name();
-        let _ = run_checked(Command::new("schtasks").args(["/End", "/TN", task_name]));
-        println!("✅ Service stopped");
-        Ok(())
-    } else {
-        let _ = config;
-        anyhow::bail!("Service management is supported on macOS and Linux only")
+/// The definition on disk must be exactly the one this build wrote, immediately before it is loaded.
+fn require_disk_ours(own: Ownership, id: &ServiceIdentity) -> Result<()> {
+    match own {
+        Ownership::Ours => Ok(()),
+        other => bail!(
+            "The definition on disk for {} is not the verified one ({other:?}); not loading it.",
+            id.canonical_dir()
+        ),
     }
 }
 
-fn stop_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            let _ = run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "stop")),
-            );
-        }
-        InitSystem::Openrc => {
-            let _ = run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "stop")),
-            );
-        }
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service stop"),
+fn require_loaded_ours(own: Ownership, id: &ServiceIdentity) -> Result<()> {
+    match own {
+        Ownership::Ours => Ok(()),
+        other => bail!(
+            "The service manager does not hold the verified definition for {} after loading it ({other:?}); not starting.",
+            id.canonical_dir()
+        ),
     }
-    println!("✅ Service stopped");
+}
+
+pub fn stop(config: &Config, init_system: InitSystem) -> Result<()> {
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    stop_with(&host, config, init_system)
+}
+
+fn stop_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    let id = service_identity(config)?;
+    let own = probe_ownership(host, &id, init_system)?;
+    match refuse_unless_ours_or_absent(own, &id, "stop")? {
+        Ownership::Absent => {
+            println!(
+                "ℹ️  No Local Agent service is installed for {}",
+                id.canonical_dir()
+            );
+            fail_if_only_a_legacy_definition_exists(host, "stop")
+        }
+        _ => {
+            stop_verified(host, &id)?;
+            confirm_stopped(host, &id, "stop")?;
+            if host.os == HostOs::Macos {
+                let file = host.macos_service_file(&id.launchd_label())?;
+                require_launchd_unregistered(host, &id, &file)?;
+            }
+            println!("✅ Service stopped");
+            Ok(())
+        }
+    }
+}
+
+/// A stop request that the manager rejected, or an answer that cannot be read, is not a stop.
+fn confirm_stopped(host: &ServiceHost, id: &ServiceIdentity, action: &str) -> Result<()> {
+    if running_state_for(host, id) == Some(false) {
+        return Ok(());
+    }
+    bail!(
+        "The Local Agent service for {} is still running, or its state could not be read, after the stop request; {action} did not complete. Stop it, then try again.",
+        id.canonical_dir()
+    )
+}
+
+/// Asks the manager to stop a unit whose definition was verified as ours. Rejections are ignored here
+/// (it may not be running); callers confirm the result with `confirm_stopped`.
+/// A rejected `bootout` can leave a job registered between runs (no PID), which `confirm_stopped`
+/// accepts; the definition it was loaded from is neither removed nor replaced under it.
+fn require_launchd_unregistered(
+    host: &ServiceHost,
+    id: &ServiceIdentity,
+    file: &Path,
+) -> Result<()> {
+    match probe_launchd_loaded(host, id) {
+        Ownership::Absent => Ok(()),
+        other => bail!(
+            "Left {} in place: launchd still holds the job ({other:?}).",
+            file.display()
+        ),
+    }
+}
+
+fn stop_verified(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
+    match host.os {
+        HostOs::Macos => {
+            let target = launchd_target(host, id)?;
+            // `disable` keeps launchd from relaunching it later (the persistent part of the old
+            // `unload -w`); `bootout` removes the job. Both name the verified label and domain.
+            if let Err(error) = host.run_checked("launchctl", ["disable", target.as_str()]) {
+                eprintln!(
+                    "⚠️  launchd did not record the service as disabled ({error}); \
+                     it may be started again at the next login unless it is uninstalled."
+                );
+            }
+            let _ = host.run_checked("launchctl", ["bootout", target.as_str()]);
+        }
+        HostOs::Linux => {
+            let _ = host.run_checked("systemctl", linux_systemd_action_args(id, "stop"));
+        }
+        HostOs::Windows => {
+            let _ = host.run_checked("schtasks", ["/End", "/TN", id.windows_task().as_str()]);
+        }
+    }
     Ok(())
 }
 
 pub fn restart(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        stop(config, init_system)?;
-        start(config, init_system)?;
-        println!("✅ Service restarted");
-        return Ok(());
-    }
-
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return restart_linux(config, resolved);
-    }
-
-    if cfg!(target_os = "windows") {
-        stop(config, init_system)?;
-        start(config, init_system)?;
-        println!("✅ Service restarted");
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    restart_with(&host, config, init_system)
 }
 
-fn restart_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]))?;
-            run_checked(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "restart")),
-            )?;
+fn restart_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    let id = service_identity(config)?;
+    let own = probe_ownership(host, &id, init_system)?;
+    let own = refuse_unless_ours_or_absent(own, &id, "restart")?;
+    require_installed(&own, &id, "restart")?;
+    match host.os {
+        HostOs::Macos | HostOs::Windows => {
+            stop_verified(host, &id)?;
+            // A rejected stop must not be followed by a start that finds the old process running
+            // and reports a restart that never happened.
+            confirm_stopped(host, &id, "restart")?;
+            if host.os == HostOs::Macos {
+                let file = host.macos_service_file(&id.launchd_label())?;
+                require_launchd_unregistered(host, &id, &file)?;
+            }
+            start_verified(host, &id)?;
         }
-        InitSystem::Openrc => {
-            run_checked(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "restart")),
-            )?;
+        HostOs::Linux => {
+            host.run_checked("systemctl", ["--user", "daemon-reload"])?;
+            require_loaded_ours(probe_systemd_loaded(host, &id), &id)?;
+            host.run_checked("systemctl", linux_systemd_action_args(&id, "restart"))?;
         }
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service restart"),
     }
     println!("✅ Service restarted");
     Ok(())
 }
 
 pub fn status(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        let out = run_capture(Command::new("launchctl").arg("list"))?;
-        let running = out.lines().any(|line| line.contains(SERVICE_LABEL));
-        println!(
-            "Service: {}",
-            if running {
-                "✅ running/loaded"
-            } else {
-                "❌ not loaded"
-            }
-        );
-        println!("Unit: {}", macos_service_file()?.display().to_string());
-        return Ok(());
-    }
-
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return status_linux(config, resolved);
-    }
-
-    if cfg!(target_os = "windows") {
-        let _ = config;
-        let task_name = windows_task_name();
-        match windows_task_running(task_name) {
-            Ok(Some(running)) => {
-                println!(
-                    "Service: {}",
-                    if running {
-                        "✅ running"
-                    } else {
-                        "❌ not running"
-                    }
-                );
-                println!("Task: {}", task_name);
-            }
-            Ok(None) => {
-                println!("Service: ❌ not installed");
-            }
-            Err(error) => return Err(error),
-        }
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    status_with(&host, config, init_system)
 }
 
-fn status_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            let out = run_capture(
-                Command::new("systemctl").args(linux_systemd_action_args(config, "is-active")),
-            )
-            .unwrap_or_else(|_| "unknown".into());
+fn status_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    let id = service_identity(config)?;
+    // Report a state only for a service that is provably this build's: a manager failure or a
+    // same-named definition of something else is not presented as Local Agent's service.
+    match probe_ownership(host, &id, init_system)? {
+        Ownership::Ours => {}
+        Ownership::Absent => {
+            println!("Service: ❌ not installed for {}", id.canonical_dir());
+            return Ok(());
+        }
+        other => {
+            println!("Service: ⚠️  cannot verify it is a Local Agent service ({other:?})");
+            return Ok(());
+        }
+    }
+    match host.os {
+        HostOs::Macos => {
+            let out = host.run_capture("launchctl", ["list"])?;
+            let label = id.launchd_label();
+            let running = launchctl_list_has(&out, &label);
+            println!(
+                "Service: {}",
+                if running {
+                    "✅ running/loaded"
+                } else {
+                    "❌ not loaded"
+                }
+            );
+            println!("Unit: {}", host.macos_service_file(&label)?.display());
+            Ok(())
+        }
+        HostOs::Linux => {
+            if init_system.resolve()? != InitSystem::Systemd {
+                bail!(OPENRC_REFUSAL);
+            }
+            let out = host
+                .run_capture("systemctl", linux_systemd_action_args(&id, "is-active"))
+                .unwrap_or_else(|_| "unknown".into());
             println!("Service state: {}", out.trim());
             println!(
                 "Unit: {}",
-                linux_systemd_unit_file(config)?.display().to_string()
+                host.linux_service_file(&id.systemd_unit())?.display()
             );
+            Ok(())
         }
-        InitSystem::Openrc => {
-            let out = run_capture(
-                Command::new("rc-service").args(linux_openrc_action_args(config, "status")),
-            )
-            .unwrap_or_else(|_| "unknown".into());
-            println!("Service state: {}", out.trim());
-            println!("Unit: /etc/init.d/{}", linux_openrc_service(config));
+        HostOs::Windows => {
+            let task_name = id.windows_task();
+            match windows_task_running(host, &task_name)? {
+                Some(running) => {
+                    println!(
+                        "Service: {}",
+                        if running {
+                            "✅ running"
+                        } else {
+                            "❌ not running"
+                        }
+                    );
+                    println!("Task: {}", task_name);
+                }
+                None => println!("Service: ❌ not installed"),
+            }
+            Ok(())
         }
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service status"),
     }
-    Ok(())
 }
 
 pub fn logs(config: &Config, init_system: InitSystem, lines: usize, follow: bool) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        return logs_macos(config, lines, follow);
-    }
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        return logs_linux(config, resolved, lines, follow);
-    }
-    if cfg!(target_os = "windows") {
-        return logs_windows(config, lines, follow);
-    }
-    anyhow::bail!("Service log viewing is supported on macOS, Linux, and Windows only")
+    let host = ServiceHost::real()
+        .context("Service log viewing is supported on macOS, Linux, and Windows only")?;
+    logs_with(&host, config, init_system, lines, follow)
 }
 
-fn logs_macos(config: &Config, lines: usize, follow: bool) -> Result<()> {
-    let exe = std::env::current_exe().ok();
-    let homebrew_var_dir = exe.as_ref().and_then(|e| homebrew_var_dir_from_exe(e));
-    let logs_dir = if let Some(ref var_dir) = homebrew_var_dir {
-        var_dir.join("logs")
-    } else {
-        config
-            .config_path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("logs")
-    };
+fn logs_with(
+    host: &ServiceHost,
+    config: &Config,
+    init_system: InitSystem,
+    lines: usize,
+    follow: bool,
+) -> Result<()> {
+    match host.os {
+        HostOs::Macos => logs_macos(host, config, lines, follow),
+        HostOs::Linux => {
+            let resolved = init_system.resolve()?;
+            logs_linux(host, config, resolved, lines, follow)
+        }
+        HostOs::Windows => logs_windows(host, config, lines, follow),
+    }
+}
+
+fn logs_macos(host: &ServiceHost, config: &Config, lines: usize, follow: bool) -> Result<()> {
+    let logs_dir = service_config_dir(config).join("logs");
 
     let stderr_log = logs_dir.join("daemon.stderr.log");
     let stdout_log = logs_dir.join("daemon.stdout.log");
@@ -2145,45 +2616,34 @@ fn logs_macos(config: &Config, lines: usize, follow: bool) -> Result<()> {
         );
     }
     report_empty_capture(&targets, &logs_dir, follow);
-    tail_files(&targets, lines, follow)
+    tail_files(host, &targets, lines, follow)
 }
 
-fn logs_linux(config: &Config, init_system: InitSystem, lines: usize, follow: bool) -> Result<()> {
+fn logs_linux(
+    host: &ServiceHost,
+    config: &Config,
+    init_system: InitSystem,
+    lines: usize,
+    follow: bool,
+) -> Result<()> {
     match init_system {
         InitSystem::Systemd => {
-            let args = linux_journalctl_args(config, lines, follow);
-            let status = Command::new("journalctl")
-                .args(&args)
-                .status()
+            let id = service_identity(config)?;
+            let args = linux_journalctl_args(&id, lines, follow);
+            let status = host
+                .run_status("journalctl", &args)
                 .context("Failed to run journalctl")?;
-            if !status.success() {
+            if !status.success {
                 bail!("journalctl exited with non-zero status");
             }
         }
-        InitSystem::Openrc => {
-            let log_dir = linux_openrc_log_dir(config);
-            let access_log = log_dir.join("access.log");
-            let error_log = log_dir.join("error.log");
-            let targets = if follow {
-                follow_log_targets(&access_log, &error_log)
-            } else {
-                service_log_targets(&access_log, &error_log)
-            };
-            if targets.is_empty() {
-                bail!(
-                    "No log files found at {}. Is the service installed?",
-                    log_dir.display()
-                );
-            }
-            report_empty_capture(&targets, &log_dir, follow);
-            tail_files(&targets, lines, follow)?;
-        }
+        InitSystem::Openrc => bail!(OPENRC_REFUSAL),
         InitSystem::Auto => anyhow::bail!("init system must be resolved before reading logs"),
     }
     Ok(())
 }
 
-fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
+fn logs_windows(host: &ServiceHost, config: &Config, lines: usize, follow: bool) -> Result<()> {
     let logs_dir = config
         .config_path
         .parent()
@@ -2208,7 +2668,7 @@ fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
             if label_each {
                 println!("==> {} <==", path.display());
             }
-            run_get_content(path, lines, false)?;
+            run_get_content(host, path, lines, false)?;
         }
         return Ok(());
     }
@@ -2216,12 +2676,12 @@ fn logs_windows(config: &Config, lines: usize, follow: bool) -> Result<()> {
     // `Get-Content -Wait` blocks on one path, so only the primary stream is followed.
     for path in rest {
         println!("==> {} <==", path.display());
-        run_get_content(path, lines, false)?;
+        run_get_content(host, path, lines, false)?;
     }
     if label_each {
         println!("==> {} <==", primary.display());
     }
-    run_get_content(primary, lines, true)
+    run_get_content(host, primary, lines, true)
 }
 
 fn get_content_command(path: &Path, lines: usize, follow: bool) -> String {
@@ -2230,12 +2690,14 @@ fn get_content_command(path: &Path, lines: usize, follow: bool) -> String {
     format!("Get-Content -LiteralPath '{quoted}' -Encoding UTF8 -Tail {lines}{wait}")
 }
 
-fn run_get_content(path: &Path, lines: usize, follow: bool) -> Result<()> {
-    let status = Command::new("powershell")
-        .args(["-Command", &get_content_command(path, lines, follow)])
-        .status()
+fn run_get_content(host: &ServiceHost, path: &Path, lines: usize, follow: bool) -> Result<()> {
+    let status = host
+        .run_status(
+            "powershell",
+            ["-Command", &get_content_command(path, lines, follow)],
+        )
         .context("Failed to run PowerShell Get-Content")?;
-    if !status.success() {
+    if !status.success {
         bail!("PowerShell Get-Content exited with non-zero status");
     }
     Ok(())
@@ -2272,21 +2734,23 @@ fn windows_task_state_from_exit_code(code: Option<i32>) -> Result<WindowsTaskSta
     }
 }
 
-fn windows_task_state(task_name: &str) -> Result<WindowsTaskState> {
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &windows_task_state_command(task_name),
-        ])
-        .status()
+fn windows_task_state(host: &ServiceHost, task_name: &str) -> Result<WindowsTaskState> {
+    let status = host
+        .run_status(
+            "powershell",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &windows_task_state_command(task_name),
+            ],
+        )
         .context("Failed to query the Windows scheduled task state")?;
-    windows_task_state_from_exit_code(status.code())
+    windows_task_state_from_exit_code(status.code)
 }
 
-fn windows_task_running(task_name: &str) -> Result<Option<bool>> {
-    Ok(match windows_task_state(task_name)? {
+fn windows_task_running(host: &ServiceHost, task_name: &str) -> Result<Option<bool>> {
+    Ok(match windows_task_state(host, task_name)? {
         WindowsTaskState::Running => Some(true),
         WindowsTaskState::Queued | WindowsTaskState::Idle => Some(false),
         WindowsTaskState::Missing => None,
@@ -2303,28 +2767,30 @@ fn windows_task_replaceable_command(task_name: &str) -> String {
     )
 }
 
-fn windows_task_replaceable_from_exit_code(code: Option<i32>) -> Result<()> {
+fn windows_task_replaceable_from_exit_code(code: Option<i32>, task_name: &str) -> Result<()> {
     match code {
         Some(0) => Ok(()),
         Some(6) => bail!(
-            "Cannot safely replace the Windows scheduled task unless it is disabled and the machine has rebooted. Run `schtasks /Change /TN \"ZeroClaw Daemon\" /Disable`, reboot Windows, then run `zeroclaw service install` again; the existing task registration was left unchanged."
+            "Cannot safely replace the Windows scheduled task unless it is disabled and the machine has rebooted. Run `schtasks /Change /TN \"{task_name}\" /Disable`, reboot Windows, then run `zeroclaw service install` again; the existing task registration was left unchanged."
         ),
         Some(code) => bail!("PowerShell task-replacement check exited with status {code}"),
         None => bail!("PowerShell task-replacement check terminated without an exit code"),
     }
 }
 
-fn ensure_windows_task_replaceable(task_name: &str) -> Result<()> {
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &windows_task_replaceable_command(task_name),
-        ])
-        .status()
+fn ensure_windows_task_replaceable(host: &ServiceHost, task_name: &str) -> Result<()> {
+    let status = host
+        .run_status(
+            "powershell",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &windows_task_replaceable_command(task_name),
+            ],
+        )
         .context("Failed to check whether the Windows scheduled task can be replaced")?;
-    windows_task_replaceable_from_exit_code(status.code())
+    windows_task_replaceable_from_exit_code(status.code, task_name)
 }
 
 fn service_log_targets(primary: &Path, secondary: &Path) -> Vec<PathBuf> {
@@ -2371,238 +2837,160 @@ fn report_empty_capture(targets: &[PathBuf], logs_dir: &Path, follow: bool) {
     }
 }
 
+fn tail_args(paths: &[PathBuf], lines: usize, follow: bool) -> Vec<OsString> {
+    let mut args = vec![OsString::from("-n"), OsString::from(lines.to_string())];
+    if follow {
+        args.push(OsString::from("-f"));
+    }
+    args.extend(paths.iter().map(|path| path.as_os_str().to_os_string()));
+    args
+}
+
+#[cfg(test)]
 fn tail_command(paths: &[PathBuf], lines: usize, follow: bool) -> Command {
     let mut command = Command::new("tail");
-    command.arg("-n").arg(lines.to_string());
-    if follow {
-        command.arg("-f");
-    }
-    command.args(paths);
+    command.args(tail_args(paths, lines, follow));
     command
 }
 
-fn tail_files(paths: &[PathBuf], lines: usize, follow: bool) -> Result<()> {
+fn tail_files(host: &ServiceHost, paths: &[PathBuf], lines: usize, follow: bool) -> Result<()> {
     if paths.is_empty() {
         bail!("No log files to tail");
     }
-    let status = tail_command(paths, lines, follow)
-        .status()
+    let status = host
+        .run_status("tail", tail_args(paths, lines, follow))
         .context("Failed to run tail")?;
-    if !status.success() {
+    if !status.success {
         bail!("tail exited with non-zero status");
     }
     Ok(())
 }
 
 pub fn uninstall(config: &Config, init_system: InitSystem) -> Result<()> {
-    if cfg!(target_os = "linux") {
-        let resolved = init_system.resolve()?;
-        ensure_linux_default_install_scope(config, "uninstall")?;
-        stop_linux(config, resolved)?;
-        return uninstall_linux(config, resolved);
-    }
-
-    stop(config, init_system)?;
-
-    if cfg!(target_os = "macos") {
-        let file = macos_service_file()?;
-        if file.exists() {
-            fs::remove_file(&file)
-                .with_context(|| format!("Failed to remove {}", file.display().to_string()))?;
-        }
-        println!("✅ Service uninstalled ({})", file.display().to_string());
-        return Ok(());
-    }
-
-    if cfg!(target_os = "windows") {
-        let task_name = windows_task_name();
-        let _ = run_checked(Command::new("schtasks").args(["/Delete", "/TN", task_name, "/F"]));
-        // Remove the wrapper script. It now lives in the config dir root, but
-        // older installs left it under logs/ — clean up both so an upgrade
-        // doesn't strand the legacy copy.
-        let base_dir = config
-            .config_path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from);
-        for wrapper in [
-            base_dir.join("zeroclaw-daemon.cmd"),
-            base_dir.join("logs").join("zeroclaw-daemon.cmd"),
-        ] {
-            if wrapper.exists() {
-                fs::remove_file(&wrapper).ok();
-            }
-        }
-        println!("✅ Service uninstalled");
-        return Ok(());
-    }
-
-    anyhow::bail!("Service management is supported on macOS and Linux only")
+    let host = ServiceHost::real().context(UNSUPPORTED_SERVICE_OS)?;
+    uninstall_with(&host, config, init_system)
 }
 
-fn uninstall_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    match init_system {
-        InitSystem::Systemd => {
-            let file = linux_service_file(config)?;
-            if file.exists() {
-                fs::remove_file(&file)
-                    .with_context(|| format!("Failed to remove {}", file.display().to_string()))?;
+fn uninstall_with(host: &ServiceHost, config: &Config, init_system: InitSystem) -> Result<()> {
+    let id = service_identity(config)?;
+    let own = probe_ownership(host, &id, init_system)?;
+    if refuse_unless_ours_or_absent(own, &id, "uninstall")? == Ownership::Absent {
+        println!(
+            "ℹ️  No Local Agent service is installed for {}",
+            id.canonical_dir()
+        );
+        return fail_if_only_a_legacy_definition_exists(host, "uninstall");
+    }
+    stop_verified(host, &id)?;
+    // A stop that failed is not a reason to delete the definition under a job that still runs.
+    confirm_stopped(host, &id, "uninstall")?;
+
+    match host.os {
+        HostOs::Macos => {
+            let file = host.macos_service_file(&id.launchd_label())?;
+            // A rejected `bootout` can leave a job registered between runs (no PID), which
+            // `confirm_stopped` accepts; its definition is not removed from under it.
+            require_launchd_unregistered(host, &id, &file)?;
+            // The file is read again after the job was stopped and removed only if it is still
+            // exactly what this build wrote.
+            match probe_plist_on_disk(host, &id) {
+                Ownership::Ours => fs::remove_file(&file)
+                    .with_context(|| format!("Failed to remove {}", file.display()))?,
+                Ownership::Absent => {}
+                other => bail!(
+                    "Left {} in place: it is no longer the verified definition ({other:?}).",
+                    file.display()
+                ),
             }
-            let _ = run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]));
-            println!("✅ Service uninstalled ({})", file.display().to_string());
+            println!("✅ Service uninstalled ({})", file.display());
         }
-        InitSystem::Openrc => {
-            let init_script = Path::new("/etc/init.d/zeroclaw");
-            if init_script.exists() {
-                if let Err(err) =
-                    run_checked(Command::new("rc-update").args(["del", "zeroclaw", "default"]))
-                {
-                    eprintln!(
-                        "⚠️  Warning: Could not remove zeroclaw from OpenRC default runlevel: {err}"
-                    );
+        HostOs::Linux => {
+            let file = host.linux_service_file(&id.systemd_unit())?;
+            // Drop the enablement symlink while the unit still exists; a failure leaves a dangling
+            // link that systemd ignores, so it is not fatal.
+            if let Err(error) =
+                host.run_checked("systemctl", linux_systemd_action_args(&id, "disable"))
+            {
+                eprintln!("⚠️  Could not disable the unit before removing it: {error}");
+            }
+            // As on macOS, the file is removed only if it is still exactly what this build wrote.
+            let removed = match probe_unit_on_disk(host, &id) {
+                Ownership::Ours => {
+                    let text = fs::read_to_string(&file).ok();
+                    fs::remove_file(&file)
+                        .with_context(|| format!("Failed to remove {}", file.display()))?;
+                    text
                 }
-                fs::remove_file(init_script).with_context(|| {
-                    format!("Failed to remove {}", init_script.display().to_string())
-                })?;
+                Ownership::Absent => None,
+                other => bail!(
+                    "Left {} in place: it is no longer the verified definition ({other:?}).",
+                    file.display()
+                ),
+            };
+            if let Err(error) = host.run_checked("systemctl", ["--user", "daemon-reload"]) {
+                // The manager may still hold the unit; with its file gone the next uninstall
+                // could no longer verify it, so the file is put back and the command can be retried.
+                if let Some(text) = removed {
+                    let _ = write_definition(&file, &text);
+                }
+                return Err(error.context(
+                    "systemd rejected the reload; the unit file was restored so uninstall can be retried",
+                ));
             }
-            println!("✅ Service uninstalled (/etc/init.d/zeroclaw)");
+            println!("✅ Service uninstalled ({})", file.display());
         }
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service uninstall"),
+        HostOs::Windows => {
+            host.run_checked(
+                "schtasks",
+                ["/Delete", "/TN", id.windows_task().as_str(), "/F"],
+            )?;
+            // The `zeroclaw-daemon.cmd` wrappers belong to the shared upstream task, not to this
+            // identity's task, and another installation may still run them: they are left alone.
+            println!("✅ Service uninstalled");
+        }
     }
     Ok(())
 }
 
-pub fn homebrew_var_dir_from_exe(exe: &Path) -> Option<PathBuf> {
-    let resolved = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    let exe = resolved.as_path();
-
-    if let Some(cellar) = exe
-        .ancestors()
-        .find(|path| path.file_name().is_some_and(|name| name == "Cellar"))
-    {
-        return cellar
-            .parent()
-            .map(|prefix| prefix.join("var").join("zeroclaw"));
-    }
-
-    let prefix = exe.parent()?.parent()?;
-    prefix
-        .join("Cellar")
-        .is_dir()
-        .then(|| prefix.join("var").join("zeroclaw"))
-}
-
-#[cfg(test)]
-mod homebrew_tests {
-    use super::*;
-
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_cellar_path() {
-        let exe = PathBuf::from("/opt/homebrew/Cellar/zeroclaw/1.2.3/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, Some(PathBuf::from("/opt/homebrew/var/zeroclaw")));
-    }
-
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_intel_cellar_path() {
-        let exe = PathBuf::from("/usr/local/Cellar/zeroclaw/1.0.0/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, Some(PathBuf::from("/usr/local/var/zeroclaw")));
-    }
-
-    #[test]
-    fn homebrew_var_dir_from_exe_ignores_non_homebrew_path() {
-        let exe = PathBuf::from("/home/user/.cargo/bin/zeroclaw");
-        let var_dir = homebrew_var_dir_from_exe(&exe);
-        assert_eq!(var_dir, None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn homebrew_var_dir_from_exe_detects_opt_symlink_layout() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let prefix = temp.path().join("homebrew");
-        let cellar_bin = prefix.join("Cellar/zeroclaw/1.2.3/bin");
-        std::fs::create_dir_all(&cellar_bin).expect("create Cellar binary dir");
-        let cellar_exe = cellar_bin.join("zeroclaw");
-        std::fs::write(&cellar_exe, "").expect("create fake executable");
-
-        let opt_parent = prefix.join("opt");
-        std::fs::create_dir_all(&opt_parent).expect("create opt dir");
-        std::os::unix::fs::symlink(
-            prefix.join("Cellar/zeroclaw/1.2.3"),
-            opt_parent.join("zeroclaw"),
-        )
-        .expect("create opt symlink");
-
-        let expected_prefix = prefix
-            .canonicalize()
-            .expect("canonicalize fake Homebrew prefix");
-        let var_dir = homebrew_var_dir_from_exe(&prefix.join("opt/zeroclaw/bin/zeroclaw"));
-        assert_eq!(var_dir, Some(expected_prefix.join("var/zeroclaw")));
-    }
-}
-
-fn install_macos(config: &Config) -> Result<()> {
-    let file = macos_service_file()?;
+fn install_macos(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
+    let label = id.launchd_label();
+    let file = host.macos_service_file(&label)?;
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
+    let exe = host.exe_path()?;
 
-    // When installed via Homebrew, use the Homebrew var directory for runtime
-    // data so that `brew services start zeroclaw` works out of the box.
-    let homebrew_var_dir = homebrew_var_dir_from_exe(&exe);
-    if let Some(ref var_dir) = homebrew_var_dir {
-        fs::create_dir_all(var_dir).with_context(|| {
-            format!(
-                "Failed to create Homebrew var directory: {}",
-                var_dir.display()
-            )
-        })?;
-    }
-
-    let config_dir = homebrew_var_dir.as_deref().map_or_else(
-        || {
-            config
-                .config_path
-                .parent()
-                .map_or_else(|| PathBuf::from("."), PathBuf::from)
-        },
-        Path::to_path_buf,
-    );
+    let config_dir = PathBuf::from(id.canonical_dir());
     let logs_dir = config_dir.join("logs");
     fs::create_dir_all(&logs_dir)?;
 
-    let plist = render_macos_launch_agent_plist(&exe, &config_dir, homebrew_var_dir.as_deref());
+    let plist = render_macos_launch_agent_plist(&exe, &config_dir, &label);
 
-    fs::write(&file, plist)?;
-    println!("✅ Installed launchd service: {}", file.display());
-    if let Some(ref var_dir) = homebrew_var_dir {
-        println!("   Homebrew var: {}", var_dir.display());
+    // The destination is checked again immediately before the write, narrowing the window in which a
+    // definition created after the first probe could be replaced.
+    refuse_unless_ours_or_absent(probe_plist_on_disk(host, id), id, "replace")?;
+    // A verified job of ours that was installed from another executable path would stay loaded under
+    // the old path and then fail the executable check on every later stop, restart or uninstall, so
+    // it is stopped before its definition is replaced.
+    let previous = fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| identity::plist_executable(&text));
+    if previous.is_some_and(|old| old != exe.to_string_lossy()) {
+        stop_verified(host, id)?;
+        confirm_stopped(host, id, "replace")?;
+        require_launchd_unregistered(host, id, &file)?;
+        println!("ℹ️  Stopped the job installed from the previous executable path");
     }
+    write_definition(&file, &plist)?;
+    println!("✅ Installed launchd service: {}", file.display());
     println!("   Start with: zeroclaw service start");
     Ok(())
 }
 
 /// Renders the macOS LaunchAgent plist; path arguments are XML-escaped before interpolation,
 /// and the caller is responsible for writing the returned XML to the plist path.
-fn render_macos_launch_agent_plist(
-    exe: &Path,
-    config_dir: &Path,
-    homebrew_var_dir: Option<&Path>,
-) -> String {
-    let working_dir_section = if let Some(var_dir) = homebrew_var_dir {
-        format!(
-            r#"  <key>WorkingDirectory</key>
-  <string>{working_dir}</string>
-"#,
-            working_dir = xml_escape(&var_dir.display().to_string()),
-        )
-    } else {
-        String::new()
-    };
-
+fn render_macos_launch_agent_plist(exe: &Path, config_dir: &Path, label: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2622,42 +3010,33 @@ fn render_macos_launch_agent_plist(
   <true/>
   <key>KeepAlive</key>
   <true/>
-{working_dir_section}
 </dict>
 </plist>
 "#,
-        label = SERVICE_LABEL,
+        label = xml_escape(label),
         exe = xml_escape(&exe.display().to_string()),
         config_dir = xml_escape(&config_dir.display().to_string()),
-        working_dir_section = working_dir_section,
     )
 }
 
-fn install_linux(config: &Config, init_system: InitSystem) -> Result<()> {
-    ensure_linux_default_install_scope(config, "install")?;
-
-    match init_system {
-        InitSystem::Systemd => install_linux_systemd(config),
-        InitSystem::Openrc => install_linux_openrc(config),
-        InitSystem::Auto => anyhow::bail!("init system must be resolved before service install"),
-    }
+/// Quotes one systemd command-line word: backslash, double quote and `%` are escaped.
+fn systemd_quote(word: &str) -> String {
+    let escaped = word
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    format!("\"{escaped}\"")
 }
 
-fn install_linux_systemd(config: &Config) -> Result<()> {
-    let file = linux_service_file(config)?;
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
-    let unit = format!(
+fn render_systemd_unit(exe: &Path, id: &ServiceIdentity) -> String {
+    format!(
         "[Unit]\n\
-         Description=ZeroClaw daemon\n\
+         Description=Local Agent daemon\n\
          After=network.target\n\
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={exe} daemon\n\
+         ExecStart={exe} --config-dir {dir} daemon\n\
          Restart=always\n\
          RestartSec=3\n\
          # Ensure HOME is set so headless browsers can create profile/cache dirs.\n\
@@ -2668,634 +3047,67 @@ fn install_linux_systemd(config: &Config) -> Result<()> {
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        exe = exe.display()
-    );
+        exe = systemd_quote(&exe.display().to_string()),
+        dir = systemd_quote(id.canonical_dir()),
+    )
+}
 
-    fs::write(&file, unit)?;
-    let _ = run_checked(Command::new("systemctl").args(["--user", "daemon-reload"]));
-    let _ = run_checked(Command::new("systemctl").args(["--user", "enable", "zeroclaw.service"]));
-    println!(
-        "✅ Installed systemd user service: {}",
-        file.display().to_string()
-    );
+fn install_linux_systemd(host: &ServiceHost, id: &ServiceIdentity) -> Result<()> {
+    let unit_name = id.systemd_unit();
+    let file = host.linux_service_file(&unit_name)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let exe = host.exe_path()?;
+    // systemd shows ExecStart as ` ; `-separated text, so an executable path that carries a `;` could
+    // not be read back and the owner would be locked out of stop and uninstall.
+    identity::reject_unsafe_path_text(&exe.to_string_lossy())?;
+    refuse_unless_ours_or_absent(probe_unit_on_disk(host, id), id, "replace")?;
+    let previous = fs::read_to_string(&file).ok();
+    write_definition(&file, &render_systemd_unit(&exe, id))?;
+    if let Err(error) = host.run_checked("systemctl", ["--user", "daemon-reload"]) {
+        // The manager still holds the old definition. Leaving the new file in place would make
+        // the loaded and on-disk executables differ and lock the owner out of every later action,
+        // so the previous file is put back before reporting the failure.
+        match &previous {
+            Some(text) => {
+                let _ = write_definition(&file, text);
+            }
+            None => {
+                let _ = fs::remove_file(&file);
+            }
+        }
+        return Err(
+            error.context("systemd rejected the reload; the previous unit file was restored")
+        );
+    }
+    host.run_checked("systemctl", ["--user", "enable", unit_name.as_str()])?;
+    println!("✅ Installed systemd user service: {}", file.display());
     println!("   Start with: zeroclaw service start");
-    warn_if_systemd_user_linger_disabled();
+    warn_if_systemd_user_linger_disabled(host);
     Ok(())
 }
 
-/// Check if the current process is running as root (Unix only)
-#[cfg(unix)]
-fn is_root() -> bool {
-    // SAFETY: `getuid()` is a simple system call that returns the real user ID of the calling
-    // process. It is always safe to call as it takes no arguments and returns a scalar value.
-    // This is a well-established pattern in Rust for getting the current user ID.
-    unsafe { libc::getuid() == 0 }
-}
-
-#[cfg(not(unix))]
-fn is_root() -> bool {
-    false
-}
-
-/// Check if the zeroclaw user exists and has expected properties.
-/// Returns Ok if user doesn't exist (OpenRC will handle creation or fail gracefully).
-/// Returns error if user exists but has unexpected properties.
-fn check_zeroclaw_user() -> Result<()> {
-    let output = Command::new("getent").args(["passwd", "zeroclaw"]).output();
-    let is_alpine = Path::new("/etc/alpine-release").exists();
-
-    let (del_cmd, add_cmd) = if is_alpine {
-        (
-            "deluser zeroclaw && delgroup zeroclaw",
-            "addgroup -S zeroclaw && adduser -S -s /sbin/nologin -H -D -G zeroclaw zeroclaw",
-        )
-    } else {
-        ("userdel zeroclaw", "useradd -r -s /sbin/nologin zeroclaw")
-    };
-
-    match output {
-        Ok(output) if output.status.success() => {
-            let passwd_entry = String::from_utf8_lossy(&output.stdout);
-            let parts: Vec<&str> = passwd_entry.split(':').collect();
-            if parts.len() >= 7 {
-                let uid = parts[2];
-                let gid = parts[3];
-                let home = parts[5];
-                let shell = parts[6];
-
-                if uid.parse::<u32>().unwrap_or(999) >= 1000 {
-                    bail!(
-                        "User 'zeroclaw' exists but has unexpected UID {} (expected system UID < 1000).\n\
-                         Recreate with: sudo {} && sudo {}",
-                        uid,
-                        del_cmd,
-                        add_cmd
-                    );
-                }
-
-                if !shell.contains("nologin") && !shell.contains("false") {
-                    bail!(
-                        "User 'zeroclaw' exists but has unexpected shell '{}'.\n\
-                         Expected nologin/false for security. Fix with: sudo {} && sudo {}",
-                        shell,
-                        del_cmd,
-                        add_cmd
-                    );
-                }
-
-                if home != "/var/lib/zeroclaw" && home != "/nonexistent" {
-                    eprintln!(
-                        "⚠️  Warning: zeroclaw user has home directory '{}' (expected /var/lib/zeroclaw or /nonexistent)",
-                        home
-                    );
-                }
-
-                let _ = gid;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn ensure_zeroclaw_user() -> Result<()> {
-    let output = Command::new("getent").args(["passwd", "zeroclaw"]).output();
-    if let Ok(output) = output
-        && output.status.success()
-    {
-        return check_zeroclaw_user();
-    }
-
-    let is_alpine = Path::new("/etc/alpine-release").exists();
-
-    if is_alpine {
-        let group_output = Command::new("getent").args(["group", "zeroclaw"]).output();
-        let group_exists = group_output.map(|o| o.status.success()).unwrap_or(false);
-
-        if !group_exists {
-            let output = Command::new("addgroup")
-                .args(["-S", "zeroclaw"])
-                .output()
-                .context("Failed to create zeroclaw group")?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                bail!("Failed to create zeroclaw group: {}", stderr.trim());
-            }
-            println!("✅ Created system group: zeroclaw");
-        }
-
-        let output = Command::new("adduser")
-            .args([
-                "-S",
-                "-s",
-                "/sbin/nologin",
-                "-H",
-                "-D",
-                "-G",
-                "zeroclaw",
-                "zeroclaw",
-            ])
-            .output()
-            .context("Failed to create zeroclaw user")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("Failed to create zeroclaw user: {}", stderr.trim());
-        }
-    } else {
-        let output = Command::new("useradd")
-            .args(["-r", "-s", "/sbin/nologin", "zeroclaw"])
-            .output()
-            .context("Failed to create zeroclaw user")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("Failed to create zeroclaw user: {}", stderr.trim());
-        }
-    }
-
-    println!("✅ Created system user: zeroclaw");
-    Ok(())
-}
-
-/// Change ownership of a path to zeroclaw:zeroclaw
-#[cfg(unix)]
-fn chown_to_zeroclaw(path: &Path) -> Result<()> {
-    let output = Command::new("chown")
-        .args(["zeroclaw:zeroclaw", &path.to_string_lossy()])
-        .output()
-        .context("Failed to run chown")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "Failed to change ownership of {} to zeroclaw:zeroclaw: {}",
-            path.display().to_string(),
-            stderr.trim(),
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn chown_to_zeroclaw(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn chown_recursive_to_zeroclaw(path: &Path) -> Result<()> {
-    let output = Command::new("chown")
-        .args(["-R", "zeroclaw:zeroclaw", &path.to_string_lossy()])
-        .output()
-        .context("Failed to run recursive chown")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "Failed to recursively change ownership of {} to zeroclaw:zeroclaw: {}",
-            path.display().to_string(),
-            stderr.trim(),
-        );
-    }
-
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn chown_recursive_to_zeroclaw(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-fn copy_dir_recursive(source: &Path, target: &Path) -> Result<()> {
-    fs::create_dir_all(target).with_context(|| {
-        format!(
-            "Failed to create directory {}",
-            target.display().to_string()
-        )
-    })?;
-
-    for entry in fs::read_dir(source)
-        .with_context(|| format!("Failed to read directory {}", source.display().to_string()))?
-    {
-        let entry = entry?;
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .with_context(|| format!("Failed to inspect {}", source_path.display().to_string()))?;
-
-        if file_type.is_dir() {
-            copy_dir_recursive(&source_path, &target_path)?;
-        } else if file_type.is_file() {
-            if target_path.exists() {
-                continue;
-            }
-            fs::copy(&source_path, &target_path).with_context(|| {
-                format!(
-                    "Failed to copy file {} -> {}",
-                    source_path.display().to_string(),
-                    target_path.display()
-                )
-            })?;
-        }
-    }
-
-    Ok(())
-}
-
-fn resolve_invoking_user_config_dir() -> Option<PathBuf> {
-    let sudo_user = std::env::var("SUDO_USER")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && value != "root");
-
-    if let Some(user) = sudo_user
-        && let Ok(output) = Command::new("getent").args(["passwd", &user]).output()
-        && output.status.success()
-    {
-        let entry = String::from_utf8_lossy(&output.stdout);
-        let fields: Vec<&str> = entry.trim().split(':').collect();
-        if fields.len() >= 6 {
-            return Some(PathBuf::from(fields[5]).join(".zeroclaw"));
-        }
-    }
-
-    std::env::var("HOME")
-        .ok()
-        .map(PathBuf::from)
-        .map(|home| home.join(".zeroclaw"))
-}
-
-fn migrate_openrc_runtime_state_if_needed(config_dir: &Path) -> Result<()> {
-    let target_config = config_dir.join("config.toml");
-    if target_config.exists() {
-        println!(
-            "✅ Reusing existing OpenRC config at {}",
-            target_config.display()
-        );
-        return Ok(());
-    }
-
-    let Some(source_dir) = resolve_invoking_user_config_dir() else {
-        return Ok(());
-    };
-
-    let source_config = source_dir.join("config.toml");
-    if !source_config.exists() {
-        return Ok(());
-    }
-
-    copy_dir_recursive(&source_dir, config_dir)?;
-    println!(
-        "✅ Migrated runtime state from {} to {}",
-        source_dir.display().to_string(),
-        config_dir.display()
-    );
-    Ok(())
-}
-
-#[cfg(unix)]
-fn shell_single_quote(raw: &str) -> String {
-    format!("'{}'", raw.replace('\'', "'\"'\"'"))
-}
-
-fn openrc_log_writer_command(exe_path: &Path, stream: &str) -> String {
-    format!(
-        "{} service run-openrc-log-writer {stream}",
-        exe_path.to_string_lossy()
-    )
-}
-
-fn openrc_executable_path_is_safe(exe_path: &Path) -> bool {
-    let raw = exe_path.to_string_lossy();
-    !raw.is_empty()
-        && raw.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'.' | b'-' | b'+')
-        })
-}
-
-#[cfg(unix)]
-fn build_openrc_writability_probe_command(path: &Path, has_runuser: bool) -> (String, Vec<String>) {
-    let probe = format!("test -w {}", shell_single_quote(&path.to_string_lossy()));
-    if has_runuser {
-        (
-            "runuser".to_string(),
-            vec![
-                "-u".to_string(),
-                "zeroclaw".to_string(),
-                "--".to_string(),
-                "sh".to_string(),
-                "-c".to_string(),
-                probe,
-            ],
-        )
-    } else {
-        (
-            "su".to_string(),
-            vec![
-                "-s".to_string(),
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                probe,
-                "zeroclaw".to_string(),
-            ],
-        )
-    }
-}
-
-#[cfg(unix)]
-fn ensure_openrc_runtime_path_writable(path: &Path) -> Result<()> {
-    let has_runuser = which::which("runuser").is_ok();
-    let (program, args) = build_openrc_writability_probe_command(path, has_runuser);
-    let output = Command::new(&program)
-        .args(args.iter().map(String::as_str))
-        .output()
-        .with_context(|| {
-            format!(
-                "Failed to verify OpenRC runtime write access for {}",
-                path.display()
-            )
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let details = if stderr.trim().is_empty() {
-            "write-access probe failed"
-        } else {
-            stderr.trim()
-        };
-        bail!(
-            "OpenRC runtime user 'zeroclaw' cannot write {} ({details}). \
-             Re-run `sudo zeroclaw service install` and ensure ownership is zeroclaw:zeroclaw.",
-            path.display().to_string(),
-        );
-    }
-
-    Ok(())
-}
-
-#[cfg(unix)]
-fn ensure_openrc_runtime_dirs_writable(
-    config_dir: &Path,
-    workspace_dir: &Path,
-    log_dir: &Path,
-) -> Result<()> {
-    for path in [config_dir, workspace_dir, log_dir] {
-        ensure_openrc_runtime_path_writable(path)?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn ensure_openrc_runtime_dirs_writable(
-    _config_dir: &Path,
-    _workspace_dir: &Path,
-    _log_dir: &Path,
-) -> Result<()> {
-    Ok(())
-}
-
-/// Warn if the binary path is in a user home directory
-fn warn_if_binary_in_home(exe_path: &Path) {
-    let path_str = exe_path.to_string_lossy();
-    if path_str.contains("/home/") || path_str.contains(".cargo/bin") {
-        eprintln!(
-            "⚠️  Warning: Binary path '{}' appears to be in a user home directory.\n\
-             For system-wide OpenRC service, consider installing to /usr/local/bin:\n\
-             sudo cp '{}' /usr/local/bin/zeroclaw",
-            exe_path.display().to_string(),
-            exe_path.display()
-        );
-    }
-}
-
-/// Generate OpenRC init script content (pure function for testability)
-fn generate_openrc_script(exe_path: &Path, config_dir: &Path) -> String {
-    let output_logger = openrc_log_writer_command(exe_path, "stdout");
-    let error_logger = openrc_log_writer_command(exe_path, "stderr");
-    format!(
-        r#"#!/sbin/openrc-run
-
-name="zeroclaw"
-description="ZeroClaw daemon"
-
-command="{exe}"
-command_args="--config-dir {config_dir} daemon"
-command_background="yes"
-command_user="zeroclaw:zeroclaw"
-pidfile="/run/${{RC_SVCNAME}}.pid"
-umask 027
-output_logger="{output_logger}"
-error_logger="{error_logger}"
-
-# Provide HOME so headless browsers can create profile/cache directories.
-# Without this, Chromium/Firefox fail with sandbox or profile errors.
-export HOME="/var/lib/zeroclaw"
-
-depend() {{
-    need net
-    after firewall
-}}
-
-start_pre() {{
-    checkpath --directory --owner zeroclaw:zeroclaw --mode 0750 /var/lib/zeroclaw
-}}
-"#,
-        exe = exe_path.display().to_string(),
-        config_dir = config_dir.display().to_string(),
-        output_logger = output_logger,
-        error_logger = error_logger,
-    )
-}
-
-fn resolve_openrc_executable() -> Result<PathBuf> {
-    let preferred = Path::new("/usr/local/bin/zeroclaw");
-    if preferred.exists() {
-        return Ok(preferred.to_path_buf());
-    }
-
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
-    Ok(exe)
-}
-
-fn install_linux_openrc(config: &Config) -> Result<()> {
-    if !is_root() {
-        bail!(
-            "OpenRC service installation requires root privileges.\n\
-             Please run with sudo: sudo zeroclaw service install"
-        );
-    }
-
-    let exe = resolve_openrc_executable()?;
-    if !openrc_executable_path_is_safe(&exe) {
-        bail!(
-            "OpenRC service executable path contains unsupported shell characters: {}. Install ZeroClaw at /usr/local/bin/zeroclaw and retry",
-            exe.display()
-        );
-    }
-    ensure_zeroclaw_user()?;
-    warn_if_binary_in_home(&exe);
-
-    let config_dir = Path::new("/etc/zeroclaw");
-    let workspace_dir = config_dir.join("workspace");
-    let log_dir = Path::new("/var/log/zeroclaw");
-
-    if !config_dir.exists() {
-        fs::create_dir_all(config_dir)
-            .with_context(|| format!("Failed to create {}", config_dir.display().to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(config_dir, fs::Permissions::from_mode(0o755)).with_context(
-                || {
-                    format!(
-                        "Failed to set permissions on {}",
-                        config_dir.display().to_string()
-                    )
-                },
-            )?;
-        }
-        println!("✅ Created directory: {}", config_dir.display().to_string());
-    }
-
-    migrate_openrc_runtime_state_if_needed(config_dir)?;
-
-    if !workspace_dir.exists() {
-        fs::create_dir_all(&workspace_dir)
-            .with_context(|| format!("Failed to create {}", workspace_dir.display().to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&workspace_dir, fs::Permissions::from_mode(0o750)).with_context(
-                || {
-                    format!(
-                        "Failed to set permissions on {}",
-                        workspace_dir.display().to_string()
-                    )
-                },
-            )?;
-        }
-        chown_to_zeroclaw(&workspace_dir)?;
-        println!(
-            "✅ Created directory: {} (owned by zeroclaw:zeroclaw)",
-            workspace_dir.display()
-        );
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&workspace_dir, fs::Permissions::from_mode(0o750)).with_context(
-            || {
-                format!(
-                    "Failed to set permissions on {}",
-                    workspace_dir.display().to_string()
-                )
-            },
-        )?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(config_dir, fs::Permissions::from_mode(0o755)).with_context(|| {
-            format!(
-                "Failed to set permissions on {}",
-                config_dir.display().to_string()
-            )
-        })?;
-        let config_path = config_dir.join("config.toml");
-        if config_path.exists() {
-            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600)).with_context(
-                || {
-                    format!(
-                        "Failed to set permissions on {}",
-                        config_path.display().to_string()
-                    )
-                },
-            )?;
-        }
-        let secret_key_path = config_dir.join(".secret_key");
-        if secret_key_path.exists() {
-            fs::set_permissions(&secret_key_path, fs::Permissions::from_mode(0o600)).with_context(
-                || {
-                    format!(
-                        "Failed to set permissions on {}",
-                        secret_key_path.display().to_string()
-                    )
-                },
-            )?;
-        }
-    }
-
-    chown_recursive_to_zeroclaw(config_dir)?;
-
-    let created_log_dir = !log_dir.exists();
-    if created_log_dir {
-        fs::create_dir_all(log_dir)
-            .with_context(|| format!("Failed to create {}", log_dir.display().to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(log_dir, fs::Permissions::from_mode(0o750)).with_context(|| {
-                format!(
-                    "Failed to set permissions on {}",
-                    log_dir.display().to_string()
-                )
-            })?;
-        }
-    }
-
-    chown_to_zeroclaw(log_dir)?;
-
-    ensure_openrc_runtime_dirs_writable(config_dir, &workspace_dir, log_dir)?;
-
-    if created_log_dir {
-        println!(
-            "✅ Created directory: {} (owned by zeroclaw:zeroclaw)",
-            log_dir.display()
-        );
-    }
-
-    let init_script = generate_openrc_script(&exe, config_dir);
-    let init_path = Path::new("/etc/init.d/zeroclaw");
-    fs::write(init_path, init_script)
-        .with_context(|| format!("Failed to write {}", init_path.display().to_string()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(init_path, fs::Permissions::from_mode(0o755)).with_context(|| {
-            format!(
-                "Failed to set permissions on {}",
-                init_path.display().to_string()
-            )
-        })?;
-    }
-
-    run_checked(Command::new("rc-update").args(["add", "zeroclaw", "default"]))?;
-    println!("✅ Installed OpenRC service: /etc/init.d/zeroclaw");
-    println!("   Config path: /etc/zeroclaw/config.toml");
-    println!("   Start with: sudo zeroclaw service start");
-    let _ = config;
-    Ok(())
-}
-
-fn install_windows(config: &Config) -> Result<()> {
-    let exe = std::env::current_exe().context("Failed to resolve current executable")?;
+fn install_windows(host: &ServiceHost, config: &Config, id: &ServiceIdentity) -> Result<()> {
+    let exe = host.exe_path()?;
     let base_dir = config
         .config_path
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let base_dir = normalize_desktop_config_dir(base_dir)?;
     let logs_dir = base_dir.join("logs");
-    let action = windows_task_action(&exe, &base_dir)?;
-    let task_name = windows_task_name();
-    ensure_windows_task_replaceable(task_name)?;
-    run_checked(Command::new("schtasks").args([
-        "/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &action, "/RL", "LIMITED", "/F",
-    ]))?;
+    // The action carries the exact canonical string the ownership check compares against.
+    let action = windows_task_action(&exe, Path::new(id.canonical_dir()))?;
+    let task_name = id.windows_task();
+    let task_name = task_name.as_str();
+    ensure_windows_task_replaceable(host, task_name)?;
+    host.run_checked(
+        "schtasks",
+        [
+            "/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &action, "/RL", "LIMITED", "/F",
+        ],
+    )?;
 
     println!("✅ Installed Windows scheduled task: {}", task_name);
     println!("   Action: {}", action);
@@ -3329,48 +3141,23 @@ fn windows_task_action(exe: &Path, config_dir: &Path) -> Result<String> {
     Ok(action)
 }
 
-fn macos_service_file() -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    Ok(home
-        .join("Library")
-        .join("LaunchAgents")
-        .join(format!("{SERVICE_LABEL}.plist")))
-}
-
-fn linux_service_file(config: &Config) -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    // `service install` remains default-instance only; named instances can be
-    // managed when operators provide matching units themselves.
-    let _ = config;
-    Ok(home
-        .join(".config")
-        .join("systemd")
-        .join("user")
-        .join("zeroclaw.service"))
-}
-
-fn linux_systemd_unit_file(config: &Config) -> Result<PathBuf> {
-    let home = directories::UserDirs::new()
-        .map(|u| u.home_dir().to_path_buf())
-        .context("Could not find home directory")?;
-    Ok(home
-        .join(".config")
-        .join("systemd")
-        .join("user")
-        .join(linux_systemd_unit(config)))
-}
-
-fn run_checked(command: &mut Command) -> Result<()> {
-    let output = command.output().context("Failed to spawn command")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Command failed: {}", stderr.trim());
+impl ServiceHost {
+    fn macos_service_file(&self, label: &str) -> Result<PathBuf> {
+        Ok(self
+            .home_dir()?
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{label}.plist")))
     }
-    Ok(())
+
+    fn linux_service_file(&self, unit_name: &str) -> Result<PathBuf> {
+        Ok(self
+            .home_dir()?
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join(unit_name))
+    }
 }
 
 pub fn run_capture(command: &mut Command) -> Result<String> {
@@ -3388,18 +3175,6 @@ pub fn xml_escape(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-#[cfg(unix)]
-fn current_loginctl_user_target() -> Option<String> {
-    // SAFETY: getuid() has no preconditions and returns the real UID of the
-    // process. loginctl accepts the numeric UID, which avoids trusting $USER.
-    Some(unsafe { libc::getuid() }.to_string())
-}
-
-#[cfg(not(unix))]
-fn current_loginctl_user_target() -> Option<String> {
-    None
 }
 
 fn parse_loginctl_linger_property(output: &str) -> Option<bool> {
@@ -3420,18 +3195,27 @@ fn parse_loginctl_linger_property(output: &str) -> Option<bool> {
 }
 
 pub(crate) fn systemd_user_linger_status() -> SystemdUserLinger {
-    let Some(user) = current_loginctl_user_target() else {
+    systemd_user_linger_status_with(&SystemRunner, real_uid())
+}
+
+fn systemd_user_linger_status_with(
+    runner: &dyn CommandRunner,
+    uid: Option<u32>,
+) -> SystemdUserLinger {
+    let Some(user) = uid.map(|uid| uid.to_string()) else {
         return SystemdUserLinger::Unknown;
     };
 
-    let output = Command::new("loginctl")
-        .args(["show-user", user.as_str(), "--property=Linger"])
-        .output();
+    let args = [
+        OsString::from("show-user"),
+        OsString::from(user.as_str()),
+        OsString::from("--property=Linger"),
+    ];
 
-    match output {
+    match runner.output("loginctl", &args) {
         Ok(output) => systemd_user_linger_status_from_output(
             user,
-            output.status.success(),
+            output.success,
             &String::from_utf8_lossy(&output.stdout),
         ),
         Err(_) => SystemdUserLinger::Unknown,
@@ -3461,8 +3245,10 @@ fn systemd_linger_hint(user: &str) -> String {
     )
 }
 
-fn warn_if_systemd_user_linger_disabled() {
-    if let SystemdUserLinger::Disabled { user } = systemd_user_linger_status() {
+fn warn_if_systemd_user_linger_disabled(host: &ServiceHost) {
+    if let SystemdUserLinger::Disabled { user } =
+        systemd_user_linger_status_with(host.runner.as_ref(), host.uid)
+    {
         eprintln!("⚠️  {}", systemd_linger_hint(&user));
     }
 }
@@ -3478,7 +3264,7 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/opt/homebrew/bin/zeroclaw"),
             Path::new("/opt/homebrew/var/zeroclaw"),
-            Some(Path::new("/opt/homebrew/var/zeroclaw")),
+            "com.horonomy.local-agent.test",
         );
 
         assert!(!plist.contains(r#"\""#));
@@ -3487,15 +3273,15 @@ mod macos_plist_tests {
             r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
         ));
         assert!(plist.contains(r#"<plist version="1.0">"#));
-        assert!(plist.contains("<key>WorkingDirectory</key>"));
+        assert!(!plist.contains("<key>WorkingDirectory</key>"));
     }
 
     #[test]
-    fn macos_plist_renderer_escapes_paths_and_omits_homebrew_section_when_absent() {
+    fn macos_plist_renderer_escapes_paths() {
         let plist = render_macos_launch_agent_plist(
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw"),
-            None,
+            "com.horonomy.local-agent.test",
         );
 
         assert!(plist.contains("/tmp/Zero&lt;&amp;&gt;&quot;&apos;Claw/bin/zeroclaw"));
@@ -3509,7 +3295,7 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/usr/local/bin/zeroclaw"),
             Path::new("/Users/test/.zeroclaw"),
-            None,
+            "com.horonomy.local-agent.test",
         );
 
         assert!(plist.contains("<string>--config-dir</string>"));
@@ -3527,7 +3313,7 @@ mod macos_plist_tests {
         let plist = render_macos_launch_agent_plist(
             Path::new("/tmp/Zero<&>\"'Claw/bin/zeroclaw"),
             Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw"),
-            Some(Path::new("/tmp/Zero<&>\"'Claw/var/zeroclaw")),
+            "com.horonomy.local-agent.test",
         );
 
         let file = std::env::temp_dir().join(format!(
@@ -4144,106 +3930,6 @@ mod bounded_service_log_tests {
 mod linux_service_tests {
     use super::*;
 
-    fn config_at(path: &str) -> Config {
-        Config {
-            config_path: PathBuf::from(path),
-            ..Config::default()
-        }
-    }
-
-    #[test]
-    fn linux_service_base_derives_named_instance_from_config_dir() {
-        assert_eq!(
-            linux_service_base(&config_at("/home/user/.zeroclaw-p100-104/config.toml")),
-            "zeroclaw-p100-104"
-        );
-        assert_eq!(
-            linux_service_base(&config_at("/home/user/zeroclaw-prod/config.toml")),
-            "zeroclaw-prod"
-        );
-    }
-
-    #[test]
-    fn linux_service_base_falls_back_for_default_and_unrelated_dirs() {
-        assert_eq!(
-            linux_service_base(&config_at("/home/user/.zeroclaw/config.toml")),
-            "zeroclaw"
-        );
-        assert_eq!(
-            linux_service_base(&config_at("/tmp/scratch/config.toml")),
-            "zeroclaw"
-        );
-        assert_eq!(
-            linux_service_base(&config_at("/home/user/.zeroclaw-/config.toml")),
-            "zeroclaw"
-        );
-        assert_eq!(linux_service_base(&config_at("config.toml")), "zeroclaw");
-    }
-
-    #[test]
-    fn linux_service_control_args_use_named_instance() {
-        let config = config_at("/home/user/.zeroclaw-p100-104/config.toml");
-
-        assert_eq!(
-            linux_systemd_action_args(&config, "start"),
-            ["--user", "start", "zeroclaw-p100-104.service"]
-        );
-        assert_eq!(
-            linux_openrc_action_args(&config, "status"),
-            ["zeroclaw-p100-104", "status"]
-        );
-    }
-
-    #[test]
-    fn linux_openrc_log_dir_uses_named_instance() {
-        assert_eq!(
-            linux_openrc_log_dir(&config_at("/home/user/.zeroclaw/config.toml")),
-            PathBuf::from("/var/log/zeroclaw")
-        );
-        assert_eq!(
-            linux_openrc_log_dir(&config_at("/home/user/.zeroclaw-p100-104/config.toml")),
-            PathBuf::from("/var/log/zeroclaw-p100-104")
-        );
-    }
-
-    #[test]
-    fn linux_install_scope_rejects_named_instances() {
-        assert!(
-            ensure_linux_default_install_scope(
-                &config_at("/home/user/.zeroclaw/config.toml"),
-                "install"
-            )
-            .is_ok()
-        );
-
-        let err = ensure_linux_default_install_scope(
-            &config_at("/home/user/.zeroclaw-p100-104/config.toml"),
-            "install",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("only manages the default zeroclaw service"));
-        assert!(err.contains("zeroclaw-p100-104"));
-    }
-
-    #[test]
-    fn linux_journalctl_args_use_named_instance() {
-        let config = config_at("/home/user/.zeroclaw-p100-104/config.toml");
-
-        assert_eq!(
-            linux_journalctl_args(&config, 50, true),
-            [
-                "--user",
-                "-u",
-                "zeroclaw-p100-104.service",
-                "-n",
-                "50",
-                "--no-pager",
-                "-f"
-            ]
-        );
-    }
-
     #[test]
     fn parse_loginctl_linger_property_reads_yes_and_no() {
         assert_eq!(
@@ -4296,15 +3982,6 @@ mod linux_service_tests {
         assert!(hint.contains("may stop after logout"));
         assert!(hint.contains("loginctl enable-linger 1000"));
     }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn linux_service_file_stays_default_for_install_path() {
-        let file =
-            linux_service_file(&config_at("/home/user/.zeroclaw-p100-104/config.toml")).unwrap();
-        let path = file.to_string_lossy();
-        assert!(path.ends_with(".config/systemd/user/zeroclaw.service"));
-    }
 }
 
 #[cfg(test)]
@@ -4336,22 +4013,11 @@ mod service_helper_tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn run_checked_errors_on_non_zero_status() {
-        let err = run_checked(Command::new("sh").args(["-c", "exit 17"]))
+        let err = ServiceHost::real()
+            .unwrap()
+            .run_checked("sh", ["-c", "exit 17"])
             .expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Command failed"));
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn linux_service_file_has_expected_suffix() {
-        let file = linux_service_file(&Config::default()).unwrap();
-        let path = file.to_string_lossy();
-        assert!(path.ends_with(".config/systemd/user/zeroclaw.service"));
-    }
-
-    #[test]
-    fn windows_task_name_is_constant() {
-        assert_eq!(windows_task_name(), "ZeroClaw Daemon");
     }
 
     #[test]
@@ -4389,13 +4055,14 @@ mod service_helper_tests {
         assert!(command.contains("[int]$task.State -eq 1"));
         assert!(!command.contains("Stop-ScheduledTask"));
         assert!(command.ends_with("exit 6"));
-        windows_task_replaceable_from_exit_code(Some(0))
+        windows_task_replaceable_from_exit_code(Some(0), "Local Agent abc")
             .expect("missing or disabled task should be replaceable");
-        let active_error = windows_task_replaceable_from_exit_code(Some(6))
+        let active_error = windows_task_replaceable_from_exit_code(Some(6), "Local Agent abc")
             .expect_err("active task must block reinstall");
         assert!(active_error.to_string().contains("left unchanged"));
-        assert!(windows_task_replaceable_from_exit_code(Some(17)).is_err());
-        assert!(windows_task_replaceable_from_exit_code(None).is_err());
+        assert!(active_error.to_string().contains("Local Agent abc"));
+        assert!(windows_task_replaceable_from_exit_code(Some(17), "Local Agent abc").is_err());
+        assert!(windows_task_replaceable_from_exit_code(None, "Local Agent abc").is_err());
     }
 
     #[test]
@@ -4442,7 +4109,9 @@ mod service_helper_tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn run_checked_errors_on_non_zero_status_windows() {
-        let err = run_checked(Command::new("cmd").args(["/C", "exit /b 17"]))
+        let err = ServiceHost::real()
+            .unwrap()
+            .run_checked("cmd", ["/C", "exit /b 17"])
             .expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Command failed"));
     }
@@ -4477,140 +4146,11 @@ mod service_helper_tests {
         assert_eq!(InitSystem::default(), InitSystem::Auto);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn is_root_matches_system_uid() {
-        // SAFETY: `getuid()` is a simple system call that returns the real user ID of the calling
-        // process. It is always safe to call as it takes no arguments and returns a scalar value.
-        // This test verifies our `is_root()` wrapper returns the same result as the raw syscall.
-        assert_eq!(is_root(), unsafe { libc::getuid() == 0 });
-    }
-
-    #[test]
-    fn generate_openrc_script_contains_required_directives() {
-        use std::path::PathBuf;
-
-        let exe_path = PathBuf::from("/usr/local/bin/zeroclaw");
-        let script = generate_openrc_script(&exe_path, Path::new("/etc/zeroclaw"));
-
-        assert!(script.starts_with("#!/sbin/openrc-run"));
-        assert!(script.contains("name=\"zeroclaw\""));
-        assert!(script.contains("description=\"ZeroClaw daemon\""));
-        assert!(script.contains("command=\"/usr/local/bin/zeroclaw\""));
-        assert!(script.contains("command_args=\"--config-dir /etc/zeroclaw daemon\""));
-        assert!(!script.contains("env ZEROCLAW_CONFIG_DIR"));
-        assert!(!script.contains("env ZEROCLAW_WORKSPACE"));
-        assert!(script.contains("command_background=\"yes\""));
-        assert!(script.contains("command_user=\"zeroclaw:zeroclaw\""));
-        assert!(script.contains("pidfile=\"/run/${RC_SVCNAME}.pid\""));
-        assert!(script.contains("umask 027"));
-        assert!(script.contains(
-            "output_logger=\"/usr/local/bin/zeroclaw service run-openrc-log-writer stdout\""
-        ));
-        assert!(script.contains(
-            "error_logger=\"/usr/local/bin/zeroclaw service run-openrc-log-writer stderr\""
-        ));
-        assert!(!script.contains("output_log="));
-        assert!(!script.contains("error_log="));
-        assert!(script.contains("depend()"));
-        assert!(script.contains("need net"));
-        assert!(script.contains("after firewall"));
-    }
-
-    #[test]
-    fn generate_openrc_script_sets_home_for_browser() {
-        use std::path::PathBuf;
-
-        let exe_path = PathBuf::from("/usr/local/bin/zeroclaw");
-        let script = generate_openrc_script(&exe_path, Path::new("/etc/zeroclaw"));
-
-        assert!(
-            script.contains("export HOME=\"/var/lib/zeroclaw\""),
-            "OpenRC script must set HOME for headless browser support"
-        );
-    }
-
-    #[test]
-    fn generate_openrc_script_creates_home_directory() {
-        use std::path::PathBuf;
-
-        let exe_path = PathBuf::from("/usr/local/bin/zeroclaw");
-        let script = generate_openrc_script(&exe_path, Path::new("/etc/zeroclaw"));
-
-        assert!(
-            script.contains("start_pre()"),
-            "OpenRC script must have start_pre to create HOME dir"
-        );
-        assert!(
-            script.contains("checkpath --directory --owner zeroclaw:zeroclaw"),
-            "start_pre must ensure /var/lib/zeroclaw exists with correct ownership"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn shell_single_quote_escapes_single_quotes() {
-        assert_eq!(
-            shell_single_quote("/tmp/weird'path"),
-            "'/tmp/weird'\"'\"'path'"
-        );
-    }
-
-    #[test]
-    fn openrc_executable_path_rejects_shell_syntax() {
-        assert!(openrc_executable_path_is_safe(Path::new(
-            "/usr/local/bin/zeroclaw"
-        )));
-        assert!(!openrc_executable_path_is_safe(Path::new(
-            "/opt/zero claw/bin/zeroclaw"
-        )));
-        assert!(!openrc_executable_path_is_safe(Path::new(
-            "/opt/$zero/bin/zeroclaw"
-        )));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn openrc_writability_probe_prefers_runuser_when_available() {
-        let (program, args) =
-            build_openrc_writability_probe_command(Path::new("/etc/zeroclaw"), true);
-        assert_eq!(program, "runuser");
-        assert_eq!(
-            args,
-            vec![
-                "-u".to_string(),
-                "zeroclaw".to_string(),
-                "--".to_string(),
-                "sh".to_string(),
-                "-c".to_string(),
-                "test -w '/etc/zeroclaw'".to_string()
-            ]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn openrc_writability_probe_falls_back_to_su() {
-        let (program, args) =
-            build_openrc_writability_probe_command(Path::new("/etc/zeroclaw/workspace"), false);
-        assert_eq!(program, "su");
-        assert_eq!(
-            args,
-            vec![
-                "-s".to_string(),
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "test -w '/etc/zeroclaw/workspace'".to_string(),
-                "zeroclaw".to_string()
-            ]
-        );
-    }
-
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn tail_files_errors_on_missing_file() {
         let missing = PathBuf::from("/tmp/zeroclaw-test-nonexistent-log-file.log");
-        let result = tail_files(&[missing], 10, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[missing], 10, false);
         assert!(result.is_err(), "tail on missing file should fail");
     }
 
@@ -4620,7 +4160,7 @@ mod service_helper_tests {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let log = dir.path().join("test-tail.log");
         fs::write(&log, "line1\nline2\nline3\nline4\nline5\n").unwrap();
-        let result = tail_files(&[log], 3, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[log], 3, false);
         assert!(result.is_ok(), "tail on existing file should succeed");
     }
 
@@ -4632,13 +4172,13 @@ mod service_helper_tests {
         let second = dir.path().join("second.log");
         fs::write(&first, "first\n").unwrap();
         fs::write(&second, "second\n").unwrap();
-        let result = tail_files(&[first, second], 3, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[first, second], 3, false);
         assert!(result.is_ok(), "tail on two existing files should succeed");
     }
 
     #[test]
     fn tail_files_rejects_an_empty_selection() {
-        let result = tail_files(&[], 10, false);
+        let result = tail_files(&ServiceHost::real().unwrap(), &[], 10, false);
         assert!(result.is_err(), "tail with no paths should fail");
     }
 

@@ -23,6 +23,7 @@ pub mod plugin_egress;
 pub mod plugin_key;
 pub mod policy;
 pub mod principal;
+pub mod product_identity;
 pub mod runtime_status;
 pub mod runtime_traits;
 pub mod schema;

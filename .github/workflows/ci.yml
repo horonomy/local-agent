@@ -1963,7 +1963,7 @@ jobs:
 
           # Any change to this workflow re-runs all gated families.
           wf='^\.github/workflows/ci\.yml$'
-          emit docs     "\.mdx?$|^docs/|^\.markdownlint-cli2\.yaml$|^scripts/ci/(check_internal_docs_links(_test)?\.py|docs_quality_gate_test\.py|docs_(quality_gate|links_gate)\.sh)$|${wf}"
+          emit docs     "\.mdx?$|^docs/|^\.markdownlint-cli2\.yaml$|^scripts/ci/(check_internal_docs_links(_test)?\.py|check_docs_navigation\.py|test_docs_gate_mutations\.py|docs_quality_gate_test\.py|docs_(quality_gate|links_gate)\.sh)$|${wf}"
           emit nix      "\.nix$|^flake\.(nix|lock)$|^nix/|${wf}"
           emit nix_hash "(^|/)Cargo\.(toml|lock)$|^nix/hashes\.json$|^scripts/ci/list_git_dep_keys(_test)?\.py$|${wf}"
           # The generated dashboard contract includes schemas owned by the
@@ -2033,6 +2033,10 @@ jobs:
         run: python3 scripts/ci/check_internal_docs_links.py
       - name: Docs link checker unit tests
         run: python3 scripts/ci/check_internal_docs_links_test.py
+      - name: Docs navigation gate (active pages listed in SUMMARY.md)
+        run: python3 scripts/ci/check_docs_navigation.py
+      - name: Docs gate mutation tests (stale command, dead link, URL, CNAME, navigation)
+        run: python3 scripts/ci/test_docs_gate_mutations.py
       # Fails when README/mdBook status text does not name the newest published
       # MVP-x.y release; lists releases through the API, so it needs the token.
       - name: Release status text names the newest release

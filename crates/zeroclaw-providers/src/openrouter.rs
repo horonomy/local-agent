@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
+use zeroclaw_api::product_identity::{PRODUCT_NAME, PRODUCT_REFERER};
 use zeroclaw_api::tool::ToolSpec;
 
 pub struct OpenRouterModelProvider {
@@ -29,6 +30,16 @@ pub struct OpenRouterModelProvider {
 
 /// OpenRouter's public aggregator endpoint.
 pub(crate) const BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+/// Attribution headers OpenRouter shows for the application; they identify Local
+/// Agent, never the upstream ZeroClaw distribution.
+fn identity_headers() -> reqwest::header::HeaderMap {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    headers.insert("HTTP-Referer", HeaderValue::from_static(PRODUCT_REFERER));
+    headers.insert("X-Title", HeaderValue::from_static(PRODUCT_NAME));
+    headers
+}
 
 pub(crate) fn endpoint_url(path: &str) -> String {
     format!("{BASE_URL}/{}", path.trim_start_matches('/'))
@@ -675,8 +686,7 @@ impl ModelProvider for OpenRouterModelProvider {
             .http_client()
             .post(endpoint_url("chat/completions"))
             .header("Authorization", format!("Bearer {credential}"))
-            .header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")
-            .header("X-Title", "ZeroClaw")
+            .headers(identity_headers())
             .header("X-OpenRouter-Categories", "personal-agent,cli-agent")
             .json(&body)
             .send()
@@ -748,8 +758,7 @@ impl ModelProvider for OpenRouterModelProvider {
             .http_client()
             .post(endpoint_url("chat/completions"))
             .header("Authorization", format!("Bearer {credential}"))
-            .header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")
-            .header("X-Title", "ZeroClaw")
+            .headers(identity_headers())
             .header("X-OpenRouter-Categories", "personal-agent,cli-agent")
             .json(&body)
             .send()
@@ -819,8 +828,7 @@ impl ModelProvider for OpenRouterModelProvider {
             .http_client()
             .post(endpoint_url("chat/completions"))
             .header("Authorization", format!("Bearer {credential}"))
-            .header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")
-            .header("X-Title", "ZeroClaw")
+            .headers(identity_headers())
             .header("X-OpenRouter-Categories", "personal-agent,cli-agent")
             .json(&body)
             .send()
@@ -935,8 +943,7 @@ impl ModelProvider for OpenRouterModelProvider {
             let response = match client
                 .post(endpoint_url)
                 .header("Authorization", format!("Bearer {credential}"))
-                .header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")
-                .header("X-Title", "ZeroClaw")
+                .headers(identity_headers())
                 .header("X-OpenRouter-Categories", "personal-agent,cli-agent")
                 .header("Accept", "text/event-stream")
                 .json(&payload)
@@ -1056,8 +1063,7 @@ impl ModelProvider for OpenRouterModelProvider {
             .http_client()
             .post(endpoint_url("chat/completions"))
             .header("Authorization", format!("Bearer {credential}"))
-            .header("HTTP-Referer", "https://github.com/zeroclaw-labs/zeroclaw")
-            .header("X-Title", "ZeroClaw")
+            .headers(identity_headers())
             .header("X-OpenRouter-Categories", "personal-agent,cli-agent")
             .json(&body)
             .send()
@@ -1130,6 +1136,29 @@ impl ::zeroclaw_api::attribution::Attributable for OpenRouterModelProvider {
 mod tests {
     use super::*;
     use crate::traits::{ChatMessage, ModelProvider};
+
+    #[test]
+    fn requests_carry_local_agent_identity_headers() {
+        let request = Client::new()
+            .post("http://127.0.0.1:1/chat/completions")
+            .headers(identity_headers())
+            .build()
+            .expect("request builds");
+        let headers = request.headers();
+        assert_eq!(
+            headers.get("HTTP-Referer").unwrap(),
+            "https://github.com/horonomy/local-agent"
+        );
+        assert_eq!(headers.get("X-Title").unwrap(), "Local Agent");
+    }
+
+    #[test]
+    fn identity_headers_do_not_reference_upstream() {
+        for (_, value) in identity_headers().iter() {
+            let text = value.to_str().unwrap().to_ascii_lowercase();
+            assert!(!text.contains("zeroclaw"), "{text}");
+        }
+    }
 
     #[test]
     fn capabilities_report_vision_support() {

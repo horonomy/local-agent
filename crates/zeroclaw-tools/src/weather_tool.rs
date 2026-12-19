@@ -148,7 +148,7 @@ impl WeatherTool {
         let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(WTTR_TIMEOUT_SECS))
             .connect_timeout(Duration::from_secs(WTTR_CONNECT_TIMEOUT_SECS))
-            .user_agent("zeroclaw-weather/1.0");
+            .user_agent(zeroclaw_api::product_identity::user_agent_for("weather"));
 
         let builder =
             zeroclaw_config::schema::apply_runtime_proxy_to_builder(builder, "tool.weather");

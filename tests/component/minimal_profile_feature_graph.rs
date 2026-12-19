@@ -23,7 +23,12 @@ fn members(features: &toml::Table, name: &str) -> Vec<String> {
 #[test]
 fn minimal_profile_is_exactly_agent_core_and_never_a_default() {
     let features = root_features();
-    assert_eq!(members(&features, "local-agent-minimal"), ["agent-core"]);
+    // `agent-core` plus the runtime's own non-additive marker (0085cd337), which gates the
+    // minimal-only skills-registry refusal. Nothing else may join the profile.
+    assert_eq!(
+        members(&features, "local-agent-minimal"),
+        ["agent-core", "zeroclaw-runtime/local-agent-minimal"]
+    );
     assert_eq!(
         members(&features, "agent-runtime"),
         ["agent-core", "daemon-listeners"],
@@ -151,7 +156,12 @@ fn local_capability_features_pull_no_listener_channel_or_external_tools() {
 #[test]
 fn local_capabilities_stay_out_of_minimal_default_and_installer_rows() {
     let features = root_features();
-    assert_eq!(members(&features, "local-agent-minimal"), ["agent-core"]);
+    // `agent-core` plus the runtime's own non-additive marker (0085cd337), which gates the
+    // minimal-only skills-registry refusal. Nothing else may join the profile.
+    assert_eq!(
+        members(&features, "local-agent-minimal"),
+        ["agent-core", "zeroclaw-runtime/local-agent-minimal"]
+    );
     for capability in ["local-browser", "local-desktop"] {
         for bundle in [
             "default",

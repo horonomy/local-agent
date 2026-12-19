@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-const DOWNLOAD_URL: &str = "https://github.com/zeroclaw-labs/zeroclaw/releases/latest";
+const DOWNLOAD_URL: &str = "https://github.com/horonomy/local-agent/releases";
 
 fn make_executable(path: &Path, contents: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -88,9 +88,15 @@ fn desktop_launch_and_install_reach_the_linux_process_boundary() {
     assert_success(&output, "desktop install-page open");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Opening the ZeroClaw companion app download page"),
+        stdout.contains("Opening the Local Agent releases page"),
         "desktop --install output must say that it opens the page:\n{stdout}"
     );
+    for advertised in [".deb", ".AppImage", ".dmg", "Homebrew", "brew install"] {
+        assert!(
+            !stdout.contains(advertised),
+            "desktop --install must not advertise {advertised}, which releases do not publish:\n{stdout}"
+        );
+    }
     wait_for_file(&url_sentinel);
     assert_eq!(
         std::fs::read_to_string(&url_sentinel).unwrap(),
@@ -104,7 +110,7 @@ fn desktop_launch_and_install_reach_the_linux_process_boundary() {
     assert_success(&output, "desktop help");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("open the download page")
+        stdout.contains("do not publish a companion app package")
             && stdout.contains("does not install anything itself"),
         "desktop help must describe --install truthfully:\n{stdout}"
     );
