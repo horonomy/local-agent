@@ -983,7 +983,10 @@ fn peripheral_help_does_not_advertise_unavailable_flashing() {
         let output = run_zeroclaw(config_dir.path(), args);
         assert!(output.status.success(), "{args:?} failed");
         let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines().filter(|l| l.to_lowercase().contains("peripheral")) {
+        for line in text
+            .lines()
+            .filter(|l| l.to_lowercase().contains("peripheral"))
+        {
             assert!(
                 !line.contains("peripheral flash"),
                 "{args:?} advertises flashing: {line}"

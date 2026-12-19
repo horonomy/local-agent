@@ -2115,7 +2115,11 @@ fn check_cli_tools(items: &mut Vec<DiagItem>) {
                 .unwrap_or_else(|| "unknown version".to_string());
             // A launcher shim (rustup, kubectl) can exit with an error text instead of a
             // version; report that as a warning, not as a healthy tool.
-            if version_info.trim_start().to_ascii_lowercase().starts_with("error") {
+            if version_info
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("error")
+            {
                 items.push(DiagItem::warn(
                     cat,
                     format!(
