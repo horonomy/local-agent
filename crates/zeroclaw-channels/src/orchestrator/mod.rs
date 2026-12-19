@@ -15803,7 +15803,7 @@ pub async fn start_channels_with_authority_and_plugin_webhooks(
             .risk_profile_for_agent(agent_alias)
             .with_context(|| {
                 format!(
-                    "agents.{agent_alias}.risk_profile does not name a configured risk_profiles entry"
+                    "agents.{agent_alias}.risk_profile does not name a configured risk_profiles entry (set one with `zeroclaw config set agents.{agent_alias}.risk_profile <name>`; create it first with `zeroclaw config init risk_profiles.<name>`)"
                 )
             })?
             .clone();
