@@ -938,3 +938,65 @@ fn unavailable_hardware_operations_fail_instead_of_reporting_success() {
         );
     }
 }
+
+#[test]
+fn closed_stdout_pipe_exits_quietly_instead_of_panicking() {
+    // `zeroclaw config list | head -1` closes the read end early. The child may or may not
+    // have written before the pipe closed, so either clean exit or the SIGPIPE status is fine;
+    // a panic (exit 134 with a "panicked at" message) is the regression.
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(config_dir.path().join("config.toml"), "").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
+        .arg("--config-dir")
+        .arg(config_dir.path())
+        .args(["config", "list"])
+        .env_clear()
+        .env("PATH", "/nonexistent-local-agent-test-path")
+        .env("HOME", config_dir.path())
+        .env("LC_ALL", "C")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn zeroclaw");
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("wait for zeroclaw");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("panicked"),
+        "broken pipe must not panic: {stderr}"
+    );
+    assert!(
+        matches!(output.status.code(), Some(0) | Some(141)),
+        "unexpected exit {:?}: {stderr}",
+        output.status.code()
+    );
+}
+
+#[test]
+fn peripheral_help_does_not_advertise_unavailable_flashing() {
+    let config_dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["peripheral", "--help"][..],
+        &["help", "peripheral"][..],
+        &["markdown-help"][..],
+    ] {
+        let output = run_zeroclaw(config_dir.path(), args);
+        assert!(output.status.success(), "{args:?} failed");
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text
+            .lines()
+            .filter(|l| l.to_lowercase().contains("peripheral"))
+        {
+            assert!(
+                !line.contains("peripheral flash"),
+                "{args:?} advertises flashing: {line}"
+            );
+        }
+        if args[0] == "peripheral" || args[0] == "help" {
+            assert!(
+                !text.contains("Add, list, flash"),
+                "{args:?} still describes flashing: {text}"
+            );
+        }
+    }
+}
