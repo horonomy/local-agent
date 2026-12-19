@@ -309,14 +309,12 @@ cli-hardware-long-about =
 cli-peripheral-long-about =
     Manage hardware peripherals.
 
-    Add, list, flash, and configure hardware boards that expose tools to the agent (GPIO, sensors, actuators). Supported boards: nucleo-f401re, rpi-gpio, esp32, arduino-uno.
+    Add, list, and configure hardware boards that expose tools to the agent (GPIO, sensors, actuators). Supported boards: nucleo-f401re, rpi-gpio, esp32, arduino-uno. Firmware flashing is available only in builds that include the `hardware` feature; the local-agent-minimal profile has no hardware support.
 
     Examples:
       zeroclaw peripheral list
       zeroclaw peripheral add nucleo-f401re /dev/ttyACM0
       zeroclaw peripheral add rpi-gpio native
-      zeroclaw peripheral flash --port /dev/cu.usbmodem12345
-      zeroclaw peripheral flash-nucleo
 
 cli-memory-long-about =
     Manage agent memory entries.
@@ -583,7 +581,7 @@ cli-peripherals-add-example = {"  "}Example: zeroclaw peripheral add nucleo-f401
 cli-peripherals-config-hint = Or add to config.toml:
 cli-peripherals-configured = Configured peripherals:
 cli-peripherals-already-configured = Board {$board} at {$path} already configured.
-cli-peripherals-added = Added {$board} at {$path}. Restart daemon to apply.
+cli-peripherals-added = Added {$board} at {$path}. The change applies the next time the agent starts.
 cli-peripherals-flash-needs-hardware = Arduino flash requires the 'hardware' feature.
 cli-peripherals-unoq-needs-hardware = Uno Q setup requires the 'hardware' feature.
 cli-peripherals-nucleo-needs-hardware = Nucleo flash requires the 'hardware' feature.
