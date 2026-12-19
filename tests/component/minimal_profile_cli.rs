@@ -999,3 +999,21 @@ fn peripheral_help_does_not_advertise_unavailable_flashing() {
         );
     }
 }
+
+#[test]
+fn agent_edits_work_when_the_config_directory_path_is_too_long_for_a_daemon_socket() {
+    // `<config dir>/data/daemon.sock` above the sockaddr_un limit cannot host a daemon, so the
+    // offline edit must proceed instead of being refused as a failed daemon coordination.
+    let base = tempfile::tempdir().unwrap();
+    let deep = base.path().join("d".repeat(60)).join("e".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("config.toml"), "").unwrap();
+    let output = run_zeroclaw(&deep, &["agents", "create", "longpath"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed = run_zeroclaw(&deep, &["agents", "list"]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("longpath"));
+}
