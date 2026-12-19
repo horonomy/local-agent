@@ -139,3 +139,15 @@ class ArchiveContainsGeneratedFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileFlags(unittest.TestCase):
+    def test_default_is_the_minimal_profile(self) -> None:
+        self.assertEqual(
+            grd.profile_flags(grd.DEFAULT_FEATURES),
+            ("--no-default-features", "--features", "local-agent-minimal"),
+        )
+
+    def test_a_desktop_capable_build_passes_its_own_feature_list(self) -> None:
+        features = "local-agent-minimal,local-browser,local-desktop"
+        self.assertEqual(grd.profile_flags(features)[-1], features)
