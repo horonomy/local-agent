@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate the SBOM and the third-party licence bundle for the release archive (HORO-2412).
 
-Both cover the `local-agent-minimal` profile only (`--no-default-features --features
-local-agent-minimal`) for one target, not the whole workspace. They are written to
+Both cover one shipped feature list only (default `--no-default-features --features
+local-agent-minimal`; pass `--features` for the desktop-capable build)
+for one target, not the whole workspace. They are written to
 `--out-dir` as `SBOM.cdx.json` (CycloneDX 1.5) and `THIRD_PARTY_LICENSES.md`, the names
 `package_archive.py build --generated-dir` expects.
 
@@ -32,7 +33,11 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE_FLAGS = ("--no-default-features", "--features", "local-agent-minimal")
+DEFAULT_FEATURES = "local-agent-minimal"
+
+
+def profile_flags(features: str) -> tuple[str, ...]:
+    return ("--no-default-features", "--features", features)
 SBOM_NAME = "SBOM.cdx.json"
 LICENCES_NAME = "THIRD_PARTY_LICENSES.md"
 TEMP_STEM = "sbom-release-tmp"
@@ -69,15 +74,15 @@ def _capture(argv: list[str], root: Path) -> str:
     return result.stdout
 
 
-def check_lockfile(root: Path, target: str) -> None:
+def check_lockfile(root: Path, target: str, features: str = DEFAULT_FEATURES) -> None:
     """Lockfile gate: cargo-cyclonedx has no --locked and could otherwise rewrite Cargo.lock."""
-    _capture(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target, *PROFILE_FLAGS], root)
+    _capture(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target, *profile_flags(features)], root)
 
 
-def profile_crates(root: Path, target: str) -> set[tuple[str, str]]:
+def profile_crates(root: Path, target: str, features: str = DEFAULT_FEATURES) -> set[tuple[str, str]]:
     """The (name, version) pairs `cargo tree` resolves for the minimal profile on one target."""
     output = _capture(
-        ["cargo", "tree", "--locked", *PROFILE_FLAGS, "--target", target, "-e", "normal", "--prefix", "none",
+        ["cargo", "tree", "--locked", *profile_flags(features), "--target", target, "-e", "normal", "--prefix", "none",
          "--format", "{p}"],
         root,
     )
@@ -114,10 +119,10 @@ def _workspace_dirs(root: Path) -> list[Path]:
     return [Path(pkg["manifest_path"]).parent for pkg in json.loads(output)["packages"]]
 
 
-def generate(out_dir: Path, target: str, root: Path = ROOT) -> dict[str, str]:
+def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFAULT_FEATURES) -> dict[str, str]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    check_lockfile(root, target)
-    crates = profile_crates(root, target)
+    check_lockfile(root, target, features)
+    crates = profile_crates(root, target, features)
     workspace = _workspace_dirs(root)
     scratch = [directory / f"{TEMP_STEM}.json" for directory in workspace]
     for path in scratch:
@@ -127,7 +132,7 @@ def generate(out_dir: Path, target: str, root: Path = ROOT) -> dict[str, str]:
     try:
         # cyclonedx writes one file per workspace crate; only the root one is the SBOM.
         _run(
-            ["cargo", "cyclonedx", "--format", "json", *PROFILE_FLAGS, "--target", target,
+            ["cargo", "cyclonedx", "--format", "json", *profile_flags(features), "--target", target,
              "--spec-version", "1.5", "--no-build-deps", "--override-filename", TEMP_STEM,
              "--manifest-path", str(root / "Cargo.toml")],
             root,
@@ -138,7 +143,7 @@ def generate(out_dir: Path, target: str, root: Path = ROOT) -> dict[str, str]:
             path.unlink(missing_ok=True)
     try:
         _run(
-            ["cargo", "about", "generate", "--locked", "--fail", "-c", "dist/about.toml", *PROFILE_FLAGS,
+            ["cargo", "about", "generate", "--locked", "--fail", "-c", "dist/about.toml", *profile_flags(features),
              "--target", target, "-o", str(pending), "dist/about.hbs"],
             root,
         )
@@ -157,9 +162,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target", default="aarch64-apple-darwin")
+    parser.add_argument(
+        "--features",
+        default=DEFAULT_FEATURES,
+        help="Cargo feature list of the shipped build (default: the minimal profile)",
+    )
     args = parser.parse_args()
     try:
-        result = generate(args.out_dir.resolve(), args.target)
+        result = generate(args.out_dir.resolve(), args.target, features=args.features)
     except (GenerateError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"generate_release_docs: {error}", file=sys.stderr)
         return 1
