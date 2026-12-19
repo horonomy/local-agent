@@ -371,7 +371,7 @@ cli-update-long-about =
 cli-self-test-long-about =
     Run diagnostic self-tests to verify the Local Agent installation.
 
-    By default, runs the full test suite including network checks (gateway health, memory round-trip). Use --quick to skip network checks for faster offline validation.
+    By default, runs the full test suite including network checks (memory round-trip, and gateway health in builds that include a gateway). Use --quick to skip network checks for faster offline validation.
 
     Examples:
       zeroclaw self-test             # full suite
