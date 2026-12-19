@@ -227,6 +227,10 @@ fn get_version(name: &str, args: &[&str]) -> Option<String> {
         .stderr(std::process::Stdio::piped());
     hide_console(&mut cmd);
     let output = cmd.output().ok()?;
+    // A probe that exits non-zero printed an error, not a version.
+    if !output.status.success() {
+        return None;
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -277,5 +281,18 @@ mod tests {
         assert_eq!(CliCategory::Cloud.to_string(), "Cloud");
         assert_eq!(CliCategory::AiAgent.to_string(), "AI Agent");
         assert_eq!(CliCategory::Productivity.to_string(), "Productivity");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_version_probe_yields_no_version() {
+        assert_eq!(
+            get_version("sh", &["-c", "echo not-a-version; exit 3"]),
+            None
+        );
+        assert_eq!(
+            get_version("sh", &["-c", "echo tool 1.2.3"]),
+            Some("tool 1.2.3".to_string())
+        );
     }
 }
