@@ -119,6 +119,33 @@ Open conditions after RC9, none blocking (owner: Local Agent release session; tr
 
 Not done, needs the founder's separate authorization (owner: founder): the dependency advisory acceptance, the release scope (A, B or both), the promotion merge, the MVP-6.0 tag, publication, the post-release install and the real desktop smoke test.
 
+## Candidate RC10 (macOS arm64, two configurations)
+
+RC9 above is immutable and keeps its own evidence. #173 changed Rust (a progress-ledger lock retry:
+a second run now waits up to 500 ms for the lock before reporting that a run is in progress) and
+the Windows service smoke script, so RC9 evidence is not reused for the code: A and B were rebuilt
+and re-verified. The RC10 code revision is `8b0871a67` (the integration tip after #171, #172 and
+#173). Every result is `LOCAL_EQUIVALENT` unless it names hosted CI.
+
+| Row | Result at `8b0871a67` |
+|---|---|
+| Build and package | A and B: `cargo build --profile dist --locked` for `aarch64-apple-darwin`, `package_archive.py build` and `verify`, `golden_journey.py --case all`, `first_use_journey.py`, `python3 -m unittest discover -s scripts/local_agent`, `check_stale_upstream.py`: all exit 0. No builder home path in the binary. SBOM and licence bundle are byte-identical across two generations. |
+| Identity | A binary `246188801fc9d8362c6eab32d2ade7db1b34deea981ac20086a6ca0d24ec7699`, archive `d5650045d08c7d9627d97f760942e986d489a4e0db3fff5e85429596eee72589`. B binary `77628f79de6bd84ab41bdf632e1b28f6905a84412aa11706cbf1727cecb0f72c`, archive `47b2f7bd7457ddd9e324f128567539702b944565945b52f1564efb18c6620b99`. |
+| MVP6-L1 | PARTIAL: `cargo deny ... check advisories licenses` exits 1 for A and B, only for `chrono` and `chrono-tz` unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0555). Acceptance for this dependency set is NOT_VERIFIED until the founder decides (owner: founder; trigger: the release packet). |
+| Lifecycle | A and B: clean-HOME install and uninstall restores the prefix and bin directory, config is kept, an MVP-5.0 config is read by the candidate and a candidate-written config is read by MVP-5.0; the new installer still refuses the MVP-5.0 archive (recorded). Startup 0.02 to 0.6 s, 17 to 22 MB per light command, no leftover process. |
+| MVP6-Q1 | PARTIAL: Codex QA (reviewer `codex-qa-independent`, fresh HOME) on A and B: `READY_WITH_CONDITIONS`, 0 Critical or High. A reports its local-only row as FAIL on Low wording (the `--help` text for log level mentions a capture layer; generated `markdown-help` keeps two upstream product names; deprecated onboarding and channel help keep inherited setup guidance); B reports the desktop and empty-allowlist rows NOT_VERIFIED. The ledger retry was observed: a lock held for 1 s gives `another run holds this progress ledger` after about 0.5 s with exit 1, and a lock released at 0.22 s lets the run proceed. The long config path fix was re-verified at 194 bytes. |
+| Desktop (B) | Defaults are off (browser automation, desktop control, capture, provider image attachment all `false`). `desktop_smoke.py` exits 1 with `permission_missing` (macOS Accessibility and Screen Recording are not granted to the hosting application), so the real desktop drive and the runtime empty-allowlist denial are NOT_VERIFIED (owner: founder; trigger: the grant, then a rerun). |
+| Hosted CI at `8b0871a67` | Windows Service Smoke, Parallel Runtime Test, Test Windows task-owner recovery, CodeQL, Code Analysis, npm Dependency Review and Validate PR title: success. Security: failure (the hard-coded RUSTSEC-2026-0441 exception for `pin-utils` via `async-imap` passed its 2026-12-06 expiry; extending it or removing `async-imap` is a founder decision). CI Required Gate: failure, only because it aggregates Security. PR Path Labeler, PR Size Labeler and PR Risk Report: `startup_failure` with no jobs; cause not visible from the repository (owner: organisation Actions settings). |
+| Web advisory | #172 cleared the two high npm findings (`ws`, `react-router`). Two moderate findings remain and need a breaking upgrade (separate decision). This supersedes the RC9 note about a `react-router` high advisory. |
+
+Open conditions after RC10, none blocking, are the RC9 list above (Medium: `cron add --channel telegram`
+accepted, `providers list` alias listing, B `markdown-schema` completion; Low: inherited help and
+wording items), plus the new Low wording items listed in the QA row.
+
+Still NOT_VERIFIED: Linux, Windows and Intel macOS on a physical host (hosted x86_64 Linux and Windows build and test jobs pass); live provider inference in a pty; the real desktop drive.
+
+Not done, needs the founder's separate authorization (owner: founder): the dependency advisory decisions (chrono, `pin-utils` exception), the release scope (A, B or both), the promotion merge, the MVP-6.0 tag, publication, the post-release install and the real desktop smoke test.
+
 ## Rules for this page
 
 - A row moves to `PASS` only with the command, the exact commit tested and the
