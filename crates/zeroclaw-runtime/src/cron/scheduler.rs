@@ -3892,6 +3892,8 @@ mod tests {
         assert_eq!(updated.last_status.as_deref(), Some("error"));
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn persist_job_result_delivery_stubbed_succeeds() {
         // Delivery is stubbed (moved to zeroclaw-channels orchestrator).
