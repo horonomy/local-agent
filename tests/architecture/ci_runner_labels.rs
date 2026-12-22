@@ -267,11 +267,45 @@ fn milestone_branches_retain_the_same_quality_gate_triggers() {
         "codeql.yml",
     ] {
         let workflow = fs::read_to_string(root.join(".github/workflows").join(name)).unwrap();
+        // ci.yml adds integration branches to its pull_request trigger only; its push trigger
+        // is the unchanged master/release list that this substring matches.
         assert!(
             workflow.contains("branches: [master, 'release/**']"),
             "{name} must retain master and add milestone release coverage"
         );
     }
+}
+
+/// PRs into `integration/mvp-6.0` must run the real Quality Gate. The branch is named literally,
+/// so another integration branch (`integration/mvp-7.0`) starts no jobs; pushes to it stay
+/// ungated and the master/release triggers are unchanged.
+#[test]
+fn integration_branch_prs_run_the_quality_gate() {
+    let workflow = ci_workflow();
+    let trigger = workflow
+        .split("\njobs:")
+        .next()
+        .expect("ci.yml has a trigger section");
+    let pull_request = trigger
+        .split("  push:")
+        .next()
+        .expect("pull_request precedes push");
+    assert!(
+        pull_request.contains("branches: [master, 'release/**', 'integration/mvp-6.0']"),
+        "pull_request must cover integration/mvp-6.0 as well as master and release"
+    );
+    assert!(
+        !pull_request.contains("integration/**") && !pull_request.contains("mvp-7.0"),
+        "no other integration branch may start the Quality Gate"
+    );
+    let push = trigger
+        .split("  push:")
+        .nth(1)
+        .expect("push trigger exists");
+    assert!(
+        push.contains("branches: [master, 'release/**']") && !push.contains("integration"),
+        "push to integration branches must stay ungated"
+    );
 }
 
 #[test]
