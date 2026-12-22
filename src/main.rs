@@ -9211,7 +9211,44 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
             )
         })
     });
+    cmd = mark_channels_unavailable(cmd);
+    // Without `local-desktop` there is no capture layer to record to, so the help must not name one.
+    #[cfg(not(feature = "local-desktop"))]
+    {
+        cmd = cmd.mut_arg("log_level", |arg| {
+            arg.help(
+                "Lowest severity recorded to the runtime trace. Immutable for the process. \
+                 Precedence: this flag > RUST_LOG env > per-command default",
+            )
+        });
+    }
     scrub_refused_examples(cmd)
+}
+
+/// The minimal profile has no channel runtime, so no channel type can be added: `channel add`
+/// is refused for every type. Its help must say so instead of advertising Telegram and Discord.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_channels_unavailable(cmd: clap::Command) -> clap::Command {
+    const NO_CHANNELS: &str = "The local-agent-minimal profile has no channel runtime, so no \
+        channel type is available and `zeroclaw channel add` is refused.";
+    let cmd = edit_at_path(cmd, &["channel"], &|channel| {
+        channel
+            .about("Inspect communication channels (none are available in this profile)")
+            .long_about(format!(
+                "Inspect communication channels.\n\n{NO_CHANNELS} `channel list` and \
+                 `channel doctor` report what is configured.\n\nExamples:\n  \
+                 zeroclaw channel list\n  zeroclaw channel doctor"
+            ))
+    });
+    edit_at_path(cmd, &["channel", "add"], &|add| {
+        add.about(
+            "[unavailable in the local-agent-minimal profile] Add a new channel configuration",
+        )
+        .long_about(format!("Add a new channel configuration.\n\n{NO_CHANNELS}"))
+        .mut_arg("channel_type", |arg| {
+            arg.help("Channel type (none are available in this profile)")
+        })
+    })
 }
 
 /// clap here is built without its `string` feature, so names and versions must be `'static`.
@@ -9288,7 +9325,50 @@ fn prune_refused(cmd: &clap::Command, prefix: &[&str]) -> clap::Command {
 /// every command it refuses, so a script or document never offers one that cannot run.
 #[cfg(feature = "local-agent-minimal")]
 fn minimal_documented_command(cmd: &clap::Command) -> clap::Command {
-    prune_refused(&mark_minimal_unavailable(cmd.clone()), &[])
+    let cmd = prune_refused(&mark_minimal_unavailable(cmd.clone()), &[]);
+    // The generated reference is built from the compile-time help, which still carries the
+    // upstream product name that the localized live help replaces.
+    let cmd = rename_upstream_product(cmd);
+    // `markdown-schema` is hidden and bails without `schema-export`, but completion generators
+    // list hidden commands, so a build that cannot run it must not offer it.
+    #[cfg(not(feature = "schema-export"))]
+    let cmd = without_subcommands(&cmd, &["markdown-schema"]);
+    cmd
+}
+
+/// `cmd` and every command and option below it with the upstream product name in its help text
+/// replaced by this product's name.
+#[cfg(feature = "local-agent-minimal")]
+fn rename_upstream_product(cmd: clap::Command) -> clap::Command {
+    const UPSTREAM: &str = "ZeroClaw";
+    const PRODUCT: &str = "Local Agent";
+    let about = cmd
+        .get_about()
+        .map(|text| text.to_string().replace(UPSTREAM, PRODUCT));
+    let long_about = cmd
+        .get_long_about()
+        .map(|text| text.to_string().replace(UPSTREAM, PRODUCT));
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    let mut cmd = cmd.mut_args(|arg| {
+        let help = arg.get_help().map(|text| text.to_string());
+        match help {
+            Some(text) if text.contains(UPSTREAM) => arg.help(text.replace(UPSTREAM, PRODUCT)),
+            _ => arg,
+        }
+    });
+    for name in names {
+        cmd = cmd.mut_subcommand(name, rename_upstream_product);
+    }
+    if let Some(text) = about {
+        cmd = cmd.about(text);
+    }
+    if let Some(text) = long_about {
+        cmd = cmd.long_about(text);
+    }
+    cmd
 }
 
 /// The command tree that completions and generated help describe for this build.
@@ -9427,6 +9507,28 @@ fn main() -> Result<()> {
     }
 
     async_main(command)
+}
+
+/// Whether `args` ask for the help of the `help` subcommand itself: `help` is the only command
+/// word and a help flag follows. Global options that take a value are skipped with their value.
+fn asks_for_help_subcommand_help(args: &[std::ffi::OsString]) -> bool {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut help_flag = false;
+    let mut tokens = args
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
+    while let Some(token) = tokens.next() {
+        match token.as_str() {
+            "--config-dir" | "--log-level" => {
+                tokens.next();
+            }
+            "--help" | "-h" => help_flag = true,
+            _ if token.starts_with('-') => {}
+            _ => positionals.push(token),
+        }
+    }
+    help_flag && positionals == ["help"]
 }
 
 /// Explicit runtime construction instead of `#[tokio::main]` so worker
@@ -9969,6 +10071,18 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
 
     if std::env::args_os().len() <= 1 {
         return print_no_command_help(cmd);
+    }
+
+    // clap reads the arguments after `help` as the subcommand to describe and rejects `--help`
+    // there, so `zeroclaw help --help` would fail instead of describing `help` itself.
+    if asks_for_help_subcommand_help(&std::env::args_os().collect::<Vec<_>>()) {
+        let mut cmd = cmd;
+        cmd.build();
+        if let Some(help) = cmd.find_subcommand_mut("help") {
+            help.print_help()?;
+            return Ok(());
+        }
+        return Ok(());
     }
 
     let matches = cmd.get_matches();
@@ -19186,6 +19300,36 @@ mod tests {
         let mut line = String::from("abcdefgh");
         cap_line_utf8_safe(&mut line, 4);
         assert_eq!(line, "abcd");
+    }
+
+    #[test]
+    fn help_subcommand_help_is_detected_only_for_help_alone() {
+        let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
+            list.iter().map(std::ffi::OsString::from).collect()
+        };
+        assert!(asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "--help"
+        ])));
+        assert!(asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "-h"
+        ])));
+        assert!(asks_for_help_subcommand_help(&args(&[
+            "zeroclaw",
+            "--config-dir",
+            "dir",
+            "help",
+            "--help"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&["zeroclaw", "help"])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "--help"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "channel", "--help"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "channel", "--help"
+        ])));
     }
 
     #[test]
