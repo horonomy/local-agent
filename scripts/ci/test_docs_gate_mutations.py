@@ -104,6 +104,21 @@ class Mutation(unittest.TestCase):
         self.files["docs/book/src/local-agent/orphan.md"] = "# Orphan\n"
         self.assert_caught("nav", "local-agent/orphan.md: not linked from SUMMARY.md")
 
+    def drop_active_pages(self) -> None:
+        # Keep SUMMARY.md and the links gate consistent so only the navigation gate can notice.
+        self.files["docs/book/src/SUMMARY.md"] = "- [Home](./introduction.md)\n"
+        del self.files["docs/book/src/local-agent/start.md"]
+        del self.files["docs/book/src/local-agent/upstream.md"]
+
+    def test_missing_active_directory_is_caught(self) -> None:
+        self.drop_active_pages()
+        self.assert_caught("nav", "local-agent/: required active documentation directory is missing")
+
+    def test_empty_active_directory_is_caught(self) -> None:
+        self.drop_active_pages()
+        self.files["docs/book/src/local-agent/.gitkeep"] = ""
+        self.assert_caught("nav", "local-agent/: required active documentation directory is empty of pages")
+
     def test_attribution_in_history_context_is_not_flagged(self) -> None:
         self.files["docs/book/src/local-agent/upstream.md"] += "\nHistory: forked from [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) in 2026.\n"
         self.files["README.md"] = ATTRIBUTION + "Also see [upstream](https://github.com/zeroclaw-labs/zeroclaw).\n"
