@@ -84,8 +84,9 @@ code-signed.
 > the WASM plugin host is not included in this artifact.
 >
 > MVP 4.0 added opt-in browser, desktop-control and capture tools. They are part of the Local
-> Agent distribution: the MVP-4.0 and MVP-5.0 artifacts and the MVP-6.0 candidates are built
-> with `local-agent-minimal,local-browser,local-desktop`. Their config switches default to off
+> Agent distribution: the MVP-4.0 and MVP-5.0 artifacts and the MVP-6.0 B candidates (RC7
+> onward; RC11 onward are B only, the earlier A candidates stay as recorded) are built with
+> `local-agent-minimal,local-browser,local-desktop`. Their config switches default to off
 > and they need a grant in the agent's risk profile. `local-agent-minimal` alone is the base
 > profile without any inbound surface, not the name of what ships. What the tools do, their
 > limits and what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
