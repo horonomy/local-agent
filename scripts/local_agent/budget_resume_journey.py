@@ -12,12 +12,12 @@ tool, so no call is made twice and no iteration is paid for twice.
 from __future__ import annotations
 
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Mapping
 
 import golden_journey as base
+from fixture_dir import fixture_directory
 from autonomy_journey import (
     CR_CALLS,
     CR_FINAL,
@@ -75,7 +75,7 @@ def run_budget_resume(binary: Path, fixture: Path, deadline: float) -> dict[str,
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -165,7 +165,7 @@ def run_concurrent_resume(binary: Path, fixture: Path, deadline: float) -> dict[
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=1, slow_seconds=2.0)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
