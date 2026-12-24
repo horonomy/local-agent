@@ -2,8 +2,8 @@
 """Generate the SBOM and the third-party licence bundle for the release archive (HORO-2412).
 
 Both cover one shipped feature list only (default `--no-default-features --features
-local-agent-minimal`; pass `--features` for the desktop-capable build)
-for one target, not the whole workspace. They are written to
+local-agent-minimal,local-browser,local-desktop`, the Local Agent distribution; pass `--features`
+for another build, such as the `local-agent-minimal` base profile alone) for one target, not the whole workspace. They are written to
 `--out-dir` as `SBOM.cdx.json` (CycloneDX 1.5) and `THIRD_PARTY_LICENSES.md`, the names
 `package_archive.py build --generated-dir` expects.
 
@@ -33,7 +33,9 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_FEATURES = "local-agent-minimal"
+# The feature set the MVP-4.0 and MVP-5.0 archives were built with: the base profile plus the
+# browser and desktop tools. The base profile alone is the verification baseline, not a distribution.
+DEFAULT_FEATURES = "local-agent-minimal,local-browser,local-desktop"
 
 
 def profile_flags(features: str) -> tuple[str, ...]:
@@ -165,7 +167,7 @@ def main() -> int:
     parser.add_argument(
         "--features",
         default=DEFAULT_FEATURES,
-        help="Cargo feature list of the shipped build (default: the minimal profile)",
+        help="Cargo feature list of the shipped build (default: the Local Agent distribution)",
     )
     args = parser.parse_args()
     try:
