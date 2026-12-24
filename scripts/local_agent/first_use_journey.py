@@ -21,14 +21,17 @@ import pty
 import re
 import select
 import signal
-import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import termios
 import time
 from pathlib import Path
+
+# `python3 -I` drops the script directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fixture_dir import discard_fixture, new_fixture  # noqa: E402 - needs the path inserted above
 
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 DOWN = b"\x1b[B"
@@ -148,7 +151,7 @@ def run_cmd(binary: str, env: dict[str, str], cwd: str, cfg: Path, args: list[st
 
 
 def run_journey(binary: str, deadline: float) -> dict:
-    work = Path(tempfile.mkdtemp(prefix="la-first-use-"))
+    work = new_fixture("la-first-use-")
     try:
         home = work / "home"
         home.mkdir()
@@ -299,7 +302,7 @@ def run_journey(binary: str, deadline: float) -> dict:
         )
         return verdict
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        discard_fixture(work)
 
 
 def main() -> int:
