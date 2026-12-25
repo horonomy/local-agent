@@ -40,9 +40,9 @@ def clean_tree() -> dict[str, str]:
 
 class Mutation(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
+        # A fresh, uniquely named fixture tree that is kept after the run so a failure can be
+        # inspected; nothing here removes it.
+        self.root = Path(tempfile.mkdtemp(prefix="local-agent-docs-gate-"))
         self.files = clean_tree()
 
     def materialize(self) -> None:
@@ -103,6 +103,38 @@ class Mutation(unittest.TestCase):
     def test_navigation_omission_is_caught(self) -> None:
         self.files["docs/book/src/local-agent/orphan.md"] = "# Orphan\n"
         self.assert_caught("nav", "local-agent/orphan.md: not linked from SUMMARY.md")
+
+    def drop_active_pages(self) -> None:
+        # Keep SUMMARY.md and the links gate consistent so only the navigation gate can notice.
+        self.files["docs/book/src/SUMMARY.md"] = "- [Home](./introduction.md)\n"
+        del self.files["docs/book/src/local-agent/start.md"]
+        del self.files["docs/book/src/local-agent/upstream.md"]
+
+    def test_missing_active_directory_is_caught(self) -> None:
+        self.drop_active_pages()
+        self.assert_caught("nav", "local-agent/: required active documentation directory is missing")
+
+    def test_empty_active_directory_is_caught(self) -> None:
+        self.drop_active_pages()
+        self.files["docs/book/src/local-agent/.gitkeep"] = ""
+        self.assert_caught("nav", "local-agent/: required active documentation directory is empty of pages")
+
+    def test_directory_named_like_a_page_is_not_a_page(self) -> None:
+        # SUMMARY.md links ./local-agent/archive.md, but archive.md is an empty directory and the
+        # active scope holds no Markdown file, so the navigation gate must still fail.
+        self.drop_active_pages()
+        self.files["docs/book/src/SUMMARY.md"] = "- [Archive](./local-agent/archive.md)\n"
+        self.materialize()
+        (self.root / "docs/book/src/local-agent/archive.md").mkdir(parents=True)
+        nav = subprocess.run(
+            [sys.executable, str(NAV), "--root", str(self.root / "docs/book/src")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(nav.returncode, 1, nav.stdout + nav.stderr)
+        self.assertIn("empty of pages", nav.stdout + nav.stderr)
 
     def test_attribution_in_history_context_is_not_flagged(self) -> None:
         self.files["docs/book/src/local-agent/upstream.md"] += "\nHistory: forked from [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) in 2026.\n"
