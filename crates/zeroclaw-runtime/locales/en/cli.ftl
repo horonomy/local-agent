@@ -1725,3 +1725,9 @@ turn-repeated-success-advisory = The same tool call returned the same successful
 turn-repeated-failure-recovery = The same tool call failed with the same result repeatedly. Change the approach or explain the blocker. One further identical retry is available before this turn stops.
 turn-repeated-failure-exhausted = The recovery retry failed with the same result, so this turn has stopped. Completed tool results have been preserved. You can retry in a new turn.
 turn-repeated-failure-retry-skipped = Skipped an additional identical call in this recovery batch. Only one recovery retry is available.
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = Run diagnostics. Daemon, scheduler and channel freshness checks are unavailable in the local-agent-minimal profile
+cli-minimal-onboard-tunnel-about = [unavailable in the local-agent-minimal profile] Public-internet tunnels are not offered
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = Use 'schema' to dump the full JSON Schema for the config file.
