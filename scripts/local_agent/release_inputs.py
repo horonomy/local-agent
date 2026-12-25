@@ -131,7 +131,28 @@ def check_candidate(
     target: str,
     expected_source_sha: str,
 ) -> dict[str, str]:
-    """Raise PreflightError unless docs, binary evidence and the caller's expectations all agree on profile A."""
+    """Read each input once and check those bytes; see check_candidate_bytes for the rules."""
+    try:
+        docs = {name: (generated_dir / name).read_bytes() for name in DOCUMENTS if (generated_dir / name).is_file()}
+        data = binary.read_bytes() if binary.is_file() else None
+    except OSError as error:
+        raise PreflightError(f"candidate input unreadable: {error}") from error
+    return check_candidate_bytes(generated_dir, build_evidence, data, docs, target, expected_source_sha)
+
+
+def check_candidate_bytes(
+    generated_dir: Path,
+    build_evidence: Path,
+    binary_bytes: bytes | None,
+    documents_bytes: dict[str, bytes],
+    target: str,
+    expected_source_sha: str,
+) -> dict[str, str]:
+    """Raise PreflightError unless docs, binary evidence and the caller's expectations all agree on profile A.
+
+    The documents and the binary are given as the exact bytes the caller will archive, so what is
+    checked is what is packed; the manifest and evidence files are read once here.
+    """
     if SHA1_HEX.fullmatch(expected_source_sha) is None:
         raise PreflightError("expected source sha must be a full 40-character lowercase commit id")
     manifest = _load(generated_dir / MANIFEST_NAME, "docs manifest")
@@ -164,22 +185,22 @@ def check_candidate(
         problems.append(f"docs manifest.documents must list exactly {sorted(DOCUMENTS)}")
     else:
         for name in DOCUMENTS:
-            path = generated_dir / name
-            if not path.is_file():
+            if name not in documents_bytes:
                 problems.append(f"{name} is missing from {generated_dir}")
-            elif sha256_bytes(path.read_bytes()) != documents[name]:
+            elif sha256_bytes(documents_bytes[name]) != documents[name]:
                 problems.append(f"{name} does not match the digest in the docs manifest")
     try:
         binary_digest = _require("build evidence", evidence, "binary_sha256", SHA256_HEX)
-        if not binary.is_file():
-            problems.append(f"binary not found: {binary}")
-        elif sha256_bytes(binary.read_bytes()) != binary_digest:
+        if binary_bytes is None:
+            problems.append("binary not found")
+        elif sha256_bytes(binary_bytes) != binary_digest:
             problems.append("the binary does not match build evidence.binary_sha256")
     except PreflightError as error:
         problems.append(str(error))
     if problems:
         raise PreflightError("candidate preflight failed: " + "; ".join(problems))
     return {"source_sha": expected_source_sha, "target": target, "features": PROFILE_A_FEATURES}
+
 
 
 def main() -> int:

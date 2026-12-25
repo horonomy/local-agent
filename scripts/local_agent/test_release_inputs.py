@@ -201,6 +201,70 @@ class VersionGate(unittest.TestCase):
             self.assertEqual(pa.main(), 1)
 
 
+class SnapshotIntegrity(unittest.TestCase):
+    """What is checked is what is archived: each input is read once and a later change cannot reach the archive."""
+
+    def build_with_mutation(self, candidate: Candidate, version: str, **kwargs: object) -> tuple[dict[str, str], dict[Path, int]]:
+        original = Path.read_bytes
+        watched = {candidate.binary, candidate.docs / "SBOM.cdx.json", candidate.docs / "THIRD_PARTY_LICENSES.md"}
+        reads: dict[Path, int] = {}
+
+        def read_then_change(path: Path) -> bytes:
+            data = original(path)
+            if path in watched:
+                reads[path] = reads.get(path, 0) + 1
+                path.write_bytes(b"CHANGED AFTER THE READ")  # overwrites in place; nothing is deleted
+            return data
+
+        out = Path(tempfile.mkdtemp(prefix="local-agent-snapshot-out-"))
+        with mock.patch.object(Path, "read_bytes", read_then_change):
+            result = pa.build(candidate.binary, version, TARGET, out, generated_dir=candidate.docs, allow_builder_paths=True, **kwargs)
+        return result, reads
+
+    def packed(self, result: dict[str, str], version: str) -> dict[str, bytes]:
+        import tarfile
+
+        stem = pa.archive_stem(version, TARGET)
+        with tarfile.open(result["archive"], "r:gz") as tar:
+            return {name.split("/", 1)[1]: tar.extractfile(name).read() for name in tar.getnames() if name != stem}
+
+    def test_the_candidate_archive_holds_the_checked_bytes_and_returns_their_digest(self) -> None:
+        candidate = Candidate()
+        result, reads = self.build_with_mutation(candidate, "MVP-6.0", build_evidence=candidate.evidence, source_sha=SHA)
+        packed = self.packed(result, "MVP-6.0")
+        self.assertEqual(packed["zeroclaw"], b"binary")
+        self.assertEqual(packed["SBOM.cdx.json"], candidate.sbom)
+        self.assertEqual(packed["THIRD_PARTY_LICENSES.md"], candidate.licences)
+        self.assertEqual(result["binary_sha256"], ri.sha256_bytes(b"binary"))
+        self.assertEqual(pa.verify(Path(result["archive"]))["binary_sha256"], ri.sha256_bytes(b"binary"))
+        self.assertEqual(set(reads.values()), {1}, reads)
+        self.assertEqual(candidate.binary.read_bytes(), b"CHANGED AFTER THE READ")  # the mutation did happen
+
+    def test_the_historical_entry_point_also_packs_one_consistent_snapshot(self) -> None:
+        candidate = Candidate()
+        result, reads = self.build_with_mutation(candidate, "MVP-5.0")
+        packed = self.packed(result, "MVP-5.0")
+        self.assertEqual(packed["zeroclaw"], b"binary")
+        self.assertEqual(packed["SBOM.cdx.json"], candidate.sbom)
+        self.assertEqual(result["binary_sha256"], ri.sha256_bytes(b"binary"))
+        self.assertEqual(set(reads.values()), {1}, reads)
+
+    def test_a_binary_changed_before_the_read_is_still_rejected_by_the_evidence(self) -> None:
+        candidate = Candidate()
+        candidate.binary.write_bytes(b"changed before packing")
+        with self.assertRaises(pa.ArchiveError) as caught:
+            pa.build(candidate.binary, "MVP-6.0", TARGET, Path(tempfile.mkdtemp(prefix="local-agent-snapshot-out-")),
+                     generated_dir=candidate.docs, allow_builder_paths=True, build_evidence=candidate.evidence, source_sha=SHA)
+        self.assertIn("binary does not match", str(caught.exception))
+
+    def test_the_builder_path_scan_runs_on_the_archived_bytes(self) -> None:
+        candidate = Candidate(binary=b"panic at /home/builder/src/x.rs")
+        with self.assertRaises(pa.ArchiveError) as caught:
+            pa.build(candidate.binary, "MVP-5.0", TARGET, Path(tempfile.mkdtemp(prefix="local-agent-snapshot-out-")),
+                     generated_dir=candidate.docs, home=Path("/home/builder"), extra_roots=())
+        self.assertIn("builder's home directory", str(caught.exception))
+
+
 class BuildEvidenceProducer(unittest.TestCase):
     def record(self, state: tuple[str, bool, bytes], features: str = ri.PROFILE_A_FEATURES) -> tuple[Candidate, str]:
         candidate = Candidate()
