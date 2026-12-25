@@ -33,8 +33,9 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# The feature set the MVP-4.0 and MVP-5.0 archives were built with: the base profile plus the
-# browser and desktop tools. The base profile alone is the verification baseline, not a distribution.
+# The MVP-6.0 distribution is profile A, the base profile alone. The MVP-4.0/5.0 archives and the
+# MVP-6.0 RC7-RC10 candidates were built with the deferred B feature set (base profile plus
+# local-browser and local-desktop); pass that list to --features to regenerate their documents.
 DEFAULT_FEATURES = "local-agent-minimal"
 
 
@@ -167,7 +168,7 @@ def main() -> int:
     parser.add_argument(
         "--features",
         default=DEFAULT_FEATURES,
-        help="Cargo feature list of the shipped build (default: the Local Agent distribution)",
+        help="Cargo feature list of the shipped build (default: profile A, the MVP 6.0 distribution)",
     )
     args = parser.parse_args()
     try:

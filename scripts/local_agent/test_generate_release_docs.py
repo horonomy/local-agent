@@ -14,6 +14,11 @@ import package_archive as pa
 ROOT = Path("/build/host/checkout")
 
 
+def retained_dir() -> str:
+    """A fresh fixture directory that is kept after the run (never deleted by the test)."""
+    return tempfile.mkdtemp(prefix="local-agent-release-docs-")
+
+
 def sbom(serial: str, timestamp: str) -> str:
     return json.dumps(
         {
@@ -79,62 +84,62 @@ class FilterToProfile(unittest.TestCase):
 
 class Generate(unittest.TestCase):
     def test_a_missing_tool_is_a_clear_error_and_leaves_no_scratch_files(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "Cargo.toml").write_text("", encoding="utf-8")
-            with (
-                mock.patch.object(grd, "check_lockfile"),
-                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
-                mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
-                mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
-            ):
-                with self.assertRaisesRegex(grd.GenerateError, "not installed"):
-                    grd.generate(root / "out", "aarch64-apple-darwin", root)
-            self.assertEqual(sorted(p.name for p in root.iterdir() if p.name != "out"), ["Cargo.toml"])
+        tmp = retained_dir()
+        root = Path(tmp)
+        (root / "Cargo.toml").write_text("", encoding="utf-8")
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+            mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
+        ):
+            with self.assertRaisesRegex(grd.GenerateError, "not installed"):
+                grd.generate(root / "out", "aarch64-apple-darwin", root)
+        self.assertEqual(sorted(p.name for p in root.iterdir() if p.name != "out"), ["Cargo.toml"])
 
     def test_a_leftover_scratch_file_is_refused_not_overwritten(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            leftover = root / f"{grd.TEMP_STEM}.json"
-            leftover.write_text("keep", encoding="utf-8")
-            with (
-                mock.patch.object(grd, "check_lockfile"),
-                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
-                mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
-            ):
-                with self.assertRaisesRegex(grd.GenerateError, "already exists"):
-                    grd.generate(root / "out", "aarch64-apple-darwin", root)
-            self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
+        tmp = retained_dir()
+        root = Path(tmp)
+        leftover = root / f"{grd.TEMP_STEM}.json"
+        leftover.write_text("keep", encoding="utf-8")
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+        ):
+            with self.assertRaisesRegex(grd.GenerateError, "already exists"):
+                grd.generate(root / "out", "aarch64-apple-darwin", root)
+        self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
 
 
 class ArchiveContainsGeneratedFiles(unittest.TestCase):
     def test_a_build_without_the_generated_files_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root, generated = base / "repo", base / "generated"
-            root.mkdir()
-            generated.mkdir()
-            for name in pa.LICENCE_FILES:
-                (root / name).write_text("x\n", encoding="utf-8")
-            binary = base / "bin"
-            binary.write_bytes(b"\x7fELF")
-            with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
-                pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        tmp = retained_dir()
+        base = Path(tmp)
+        root, generated = base / "repo", base / "generated"
+        root.mkdir()
+        generated.mkdir()
+        for name in pa.LICENCE_FILES:
+            (root / name).write_text("x\n", encoding="utf-8")
+        binary = base / "bin"
+        binary.write_bytes(b"\x7fELF")
+        with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
+            pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
 
     def test_the_generated_files_are_packed_from_the_generated_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root, generated = base / "repo", base / "generated"
-            root.mkdir()
-            generated.mkdir()
-            for name in pa.LICENCE_FILES:
-                (root / name).write_text("x\n", encoding="utf-8")
-            for name in pa.GENERATED_FILES:
-                (generated / name).write_text(f"{name} body\n", encoding="utf-8")
-            binary = base / "bin"
-            binary.write_bytes(b"\x7fELF")
-            built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
-            self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
+        tmp = retained_dir()
+        base = Path(tmp)
+        root, generated = base / "repo", base / "generated"
+        root.mkdir()
+        generated.mkdir()
+        for name in pa.LICENCE_FILES:
+            (root / name).write_text("x\n", encoding="utf-8")
+        for name in pa.GENERATED_FILES:
+            (generated / name).write_text(f"{name} body\n", encoding="utf-8")
+        binary = base / "bin"
+        binary.write_bytes(b"\x7fELF")
+        built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
 
 
 if __name__ == "__main__":
