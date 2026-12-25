@@ -86,23 +86,23 @@ class ExitCodeTests(unittest.TestCase):
         self.assertEqual(rb.exit_code([], False), 1)
 
     def test_partial_launch_failure_cannot_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "zeroclaw"
-            binary.write_bytes(b"x")
-            good = {"ok": True, "cold_start_s": 0.1, "listeners": {},
-                    "samples": [{"agent": 1_000_000, "browser": 0, "other": 0}]}
-            result = rb.measure_variant("m", binary, [good, {"ok": False}], ("m",))
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        binary = Path(tmp) / "zeroclaw"
+        binary.write_bytes(b"x")
+        good = {"ok": True, "cold_start_s": 0.1, "listeners": {},
+                "samples": [{"agent": 1_000_000, "browser": 0, "other": 0}]}
+        result = rb.measure_variant("m", binary, [good, {"ok": False}], ("m",))
         self.assertTrue(all(v.startswith("BLOCKED") for v in result["verdicts"].values()))
         self.assertEqual(rb.exit_code([result], False), 1)
 
     def test_size_needs_an_explicit_shipped_claim(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "zeroclaw"
-            binary.write_bytes(b"x")
-            good = {"ok": True, "cold_start_s": 0.1, "listeners": {},
-                    "samples": [{"agent": 1_000_000, "browser": 0, "other": 0}]}
-            unclaimed = rb.measure_variant("m", binary, [good])
-            claimed = rb.measure_variant("m", binary, [good], ("m",))
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        binary = Path(tmp) / "zeroclaw"
+        binary.write_bytes(b"x")
+        good = {"ok": True, "cold_start_s": 0.1, "listeners": {},
+                "samples": [{"agent": 1_000_000, "browser": 0, "other": 0}]}
+        unclaimed = rb.measure_variant("m", binary, [good])
+        claimed = rb.measure_variant("m", binary, [good], ("m",))
         self.assertTrue(unclaimed["verdicts"]["size"].startswith("BLOCKED"))
         self.assertEqual(claimed["verdicts"]["size"], "PASS")
 
@@ -124,14 +124,14 @@ class DeadAgentTests(unittest.TestCase):
 
 class GuardTests(unittest.TestCase):
     def test_output_directory_must_be_outside_git(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertTrue(rb.outside_git(Path(tmp) / "evidence"))
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        self.assertTrue(rb.outside_git(Path(tmp) / "evidence"))
 
     def test_nested_missing_directory_inside_a_repo_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "init", "-q", tmp], check=True)
-            self.assertFalse(rb.outside_git(Path(tmp)))
-            self.assertFalse(rb.outside_git(Path(tmp) / "evidence" / "a" / "b"))
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        subprocess.run(["git", "init", "-q", tmp], check=True)
+        self.assertFalse(rb.outside_git(Path(tmp)))
+        self.assertFalse(rb.outside_git(Path(tmp) / "evidence" / "a" / "b"))
 
     def test_unknown_git_failure_is_not_treated_as_outside(self):
         failed = subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership")
@@ -141,14 +141,14 @@ class GuardTests(unittest.TestCase):
             self.assertFalse(rb.outside_git(Path(tempfile.gettempdir())))
 
     def test_premise_rejects_unusable_sampling_windows(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "zeroclaw"
-            binary.write_bytes(b"x")
-            out = Path(tmp) / "evidence"
-            with mock.patch.object(rb, "heavy_lock_held", return_value=False):
-                self.assertIsNone(rb.premise_error({"m": binary}, out, 1, 10))
-                for launches, idle in ((0, 10), (1, 0), (1, 25)):
-                    self.assertIsNotNone(rb.premise_error({"m": binary}, out, launches, idle))
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        binary = Path(tmp) / "zeroclaw"
+        binary.write_bytes(b"x")
+        out = Path(tmp) / "evidence"
+        with mock.patch.object(rb, "heavy_lock_held", return_value=False):
+            self.assertIsNone(rb.premise_error({"m": binary}, out, 1, 10))
+            for launches, idle in ((0, 10), (1, 0), (1, 25)):
+                self.assertIsNotNone(rb.premise_error({"m": binary}, out, launches, idle))
 
     def test_noise_detection(self):
         quiet = {"loadavg_1m": 0.2, "cpus": 16, "cargo_processes": 0}
@@ -157,14 +157,14 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(rb.is_noisy({**quiet, "loadavg_1m": 12.0}))
 
     def test_summary_text_has_no_paths(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "zeroclaw"
-            binary.write_bytes(b"x" * 10)
-            launches = [{"ok": True, "cold_start_s": 0.3, "listeners": {},
-                         "samples": [{"agent": 5_000_000, "browser": 0, "other": 0}]}]
-            result = rb.measure_variant("minimal", binary, launches)
-            text = rb.render([result], {"minimal": 0.5},
-                             {"loadavg_1m": 0.1, "cpus": 8, "cargo_processes": 0}, False)
+        tmp = tempfile.mkdtemp(prefix="local-agent-rb-")
+        binary = Path(tmp) / "zeroclaw"
+        binary.write_bytes(b"x" * 10)
+        launches = [{"ok": True, "cold_start_s": 0.3, "listeners": {},
+                     "samples": [{"agent": 5_000_000, "browser": 0, "other": 0}]}]
+        result = rb.measure_variant("minimal", binary, launches)
+        text = rb.render([result], {"minimal": 0.5},
+                         {"loadavg_1m": 0.1, "cpus": 8, "cargo_processes": 0}, False)
         self.assertNotIn(tmp, text)
         self.assertNotIn(str(Path.home()), text)
 
