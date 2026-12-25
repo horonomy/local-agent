@@ -9546,8 +9546,16 @@ fn main() -> Result<()> {
 }
 
 /// Whether `args` ask for the help of the `help` subcommand itself: `help` is the only command
-/// word and a help flag follows. Global options that take a value are skipped with their value.
+/// word and a help flag follows. Known global options are skipped; a value-taking option whose
+/// value is missing, a flag, empty or (for `--log-level`) not a level makes this return false so
+/// clap reports its usual error instead of the help being printed.
 fn asks_for_help_subcommand_help(args: &[std::ffi::OsString]) -> bool {
+    const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
+    let value_ok = |option: &str, value: &str| {
+        !value.is_empty()
+            && !value.starts_with('-')
+            && (option != "--log-level" || LOG_LEVELS.contains(&value))
+    };
     let mut positionals: Vec<String> = Vec::new();
     let mut help_flag = false;
     let mut tokens = args
@@ -9556,11 +9564,21 @@ fn asks_for_help_subcommand_help(args: &[std::ffi::OsString]) -> bool {
         .map(|a| a.to_string_lossy().into_owned());
     while let Some(token) = tokens.next() {
         match token.as_str() {
-            "--config-dir" | "--log-level" => {
-                tokens.next();
-            }
+            "--config-dir" | "--log-level" => match tokens.next() {
+                Some(value) if value_ok(&token, &value) => {}
+                _ => return false,
+            },
             "--help" | "-h" => help_flag = true,
-            _ if token.starts_with('-') => {}
+            "-v" | "--verbose" => {}
+            _ if token.starts_with("--config-dir=") || token.starts_with("--log-level=") => {
+                let (option, value) = token.split_once('=').unwrap_or_default();
+                if !value_ok(option, value) {
+                    return false;
+                }
+            }
+            // The option terminator and any unknown option must reach clap for validation
+            // instead of being swallowed into the exact help form.
+            _ if token.starts_with('-') => return false,
             _ => positionals.push(token),
         }
     }
@@ -19365,6 +19383,54 @@ mod tests {
         ])));
         assert!(!asks_for_help_subcommand_help(&args(&[
             "zeroclaw", "channel", "--help"
+        ])));
+    }
+
+    #[test]
+    fn help_subcommand_help_leaves_unknown_options_and_terminator_to_clap() {
+        let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
+            list.iter().map(std::ffi::OsString::from).collect()
+        };
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "--bogus", "--help"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "-x", "-h"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "help", "--", "--help"
+        ])));
+        assert!(!asks_for_help_subcommand_help(&args(&[
+            "zeroclaw", "--", "help", "--help"
+        ])));
+        // A value-taking global option with a missing, flag-like, empty or invalid value stays
+        // with clap.
+        for bad in [
+            &["zeroclaw", "--config-dir", "--help", "help", "--help"][..],
+            &["zeroclaw", "help", "--help", "--config-dir"][..],
+            &["zeroclaw", "help", "--config-dir", "-h"][..],
+            &["zeroclaw", "--log-level", "--help", "help", "--help"][..],
+            &["zeroclaw", "--log-level", "bogus", "help", "--help"][..],
+            &["zeroclaw", "--log-level=bogus", "help", "--help"][..],
+            &["zeroclaw", "--config-dir=", "help", "--help"][..],
+            &["zeroclaw", "--config-dir", "", "help", "--help"][..],
+        ] {
+            assert!(!asks_for_help_subcommand_help(&args(bad)), "{bad:?}");
+        }
+        // Known global options keep working, including the `=` and verbose forms.
+        assert!(asks_for_help_subcommand_help(&args(&[
+            "zeroclaw",
+            "--config-dir=dir",
+            "--log-level=info",
+            "-v",
+            "help",
+            "--help"
+        ])));
+        assert!(asks_for_help_subcommand_help(&args(&[
+            "zeroclaw",
+            "--verbose",
+            "help",
+            "-h"
         ])));
     }
 
