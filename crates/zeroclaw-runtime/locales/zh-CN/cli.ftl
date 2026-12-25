@@ -1367,3 +1367,9 @@ tool-git-operations-error-docker-runtime-write-unsupported = Git 写入命令在
 
 turn-context-window-exceeded-error = 本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。
 cron-agent-job-failed = 定时任务未能完成，请重试或联系管理员查看日志。
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = 运行诊断。守护进程、调度器和渠道新鲜度检查在 local-agent-minimal 配置档中不可用
+cli-minimal-onboard-tunnel-about = [local-agent-minimal 配置档中不可用] 不提供公共互联网隧道
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = 使用 'schema' 转储配置文件的完整 JSON Schema。

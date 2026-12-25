@@ -1368,3 +1368,9 @@ channel-approval-opt-allow-always = Toujours autoriser
 channel-approval-opt-reject = Rejeter
 channel-approval-opt-reject-with-edit = Rejeter avec modification
 tool-git-operations-error-docker-runtime-write-unsupported = Les commandes d’écriture Git ne sont pas disponibles avec l’environnement d’exécution Docker, car elles ne peuvent pas être confinées à son conteneur.
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = Exécuter des diagnostics. Les vérifications du daemon, du planificateur et des canaux ne sont pas disponibles dans le profil local-agent-minimal
+cli-minimal-onboard-tunnel-about = [indisponible dans le profil local-agent-minimal] Les tunnels vers Internet public ne sont pas proposés
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = Utilisez 'schema' pour.dumping le schéma JSON complet pour le fichier de configuration.
