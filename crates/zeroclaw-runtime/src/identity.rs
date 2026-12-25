@@ -1437,8 +1437,9 @@ mod tests {
             }
         }"#;
 
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("identity.json");
+        // `keep` hands back the path and stops the drop from deleting the directory.
+        let temp = tempfile::tempdir().unwrap().keep();
+        let path = temp.join("identity.json");
         std::fs::write(&path, json).unwrap();
 
         let config = IdentityConfig {
@@ -1447,7 +1448,7 @@ mod tests {
             aieos_inline: None,
         };
 
-        let identity = load_aieos_identity(&config, temp.path()).unwrap().unwrap();
+        let identity = load_aieos_identity(&config, &temp).unwrap().unwrap();
         assert_eq!(
             identity.identity.unwrap().names.unwrap().first.as_deref(),
             Some("Nova")
