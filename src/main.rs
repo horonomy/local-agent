@@ -9185,6 +9185,40 @@ fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
     }
 }
 
+/// Help prose that describes surfaces the minimal profile does not have: the `config schema`
+/// pointer (the command is refused), the daemon/scheduler/channel freshness that `doctor` reports
+/// upstream, and the public tunnel offered by `onboard`. The commands and options themselves
+/// stay as they are.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_minimal_help_wording(mut cmd: clap::Command) -> clap::Command {
+    cmd = edit_at_path(cmd, &["config"], &|config| {
+        let long_about = config
+            .get_long_about()
+            .map(|text| text.to_string().replace(CONFIG_SCHEMA_POINTER, ""));
+        match long_about {
+            Some(text) => config.long_about(text),
+            None => config,
+        }
+    });
+    cmd = edit_at_path(cmd, &["doctor"], &|doctor| {
+        doctor.about(
+            "Run diagnostics. Daemon, scheduler and channel freshness checks are unavailable \
+             in the local-agent-minimal profile",
+        )
+    });
+    edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| {
+        tunnel.about(
+            "[unavailable in the local-agent-minimal profile] Public-internet tunnels are not \
+             offered",
+        )
+    })
+}
+
+/// The sentence in `config --help` that points at the refused `config schema` command.
+#[cfg(feature = "local-agent-minimal")]
+const CONFIG_SCHEMA_POINTER: &str =
+    " Use 'schema' to dump the full JSON Schema for the config file.";
+
 /// Marks the commands the minimal profile refuses so `--help` shows what is
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
@@ -9212,6 +9246,7 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
         })
     });
     cmd = mark_cron_delivery_unavailable(cmd);
+    cmd = mark_minimal_help_wording(cmd);
     scrub_refused_examples(cmd)
 }
 
