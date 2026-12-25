@@ -5161,6 +5161,23 @@ mod tests {
         job.id
     }
 
+    /// `run_due_once` as a test sees it right after a lock was released in the same test. A sibling
+    /// test thread may have forked a child (a cron job's shell, say) that still holds a copy of the
+    /// released lock's open file description until it execs, so the first retry-free attempt can
+    /// report `AnotherRunnerActive` although nobody runs. Retrying briefly rides that window out; a
+    /// genuinely held lock never clears, so the refusal tests keep their strict single call.
+    async fn run_due_once_after_release(config: &Config) -> RunDueOutcome {
+        let mut outcome = run_due_once(config, None).await.unwrap();
+        for _ in 0..100 {
+            if outcome != RunDueOutcome::AnotherRunnerActive {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            outcome = run_due_once(config, None).await.unwrap();
+        }
+        outcome
+    }
+
     #[tokio::test]
     async fn run_due_once_runs_each_overdue_job_once_and_returns() {
         let tmp = TempDir::new().unwrap();
@@ -5181,7 +5198,7 @@ mod tests {
 
         // Its schedule advanced, so a second pass finds nothing overdue.
         assert_eq!(
-            run_due_once(&config, None).await.unwrap(),
+            run_due_once_after_release(&config).await,
             RunDueOutcome::Completed
         );
         assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
@@ -5215,7 +5232,7 @@ mod tests {
 
         drop(holder);
         assert_eq!(
-            run_due_once(&config, None).await.unwrap(),
+            run_due_once_after_release(&config).await,
             RunDueOutcome::Completed
         );
         assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
