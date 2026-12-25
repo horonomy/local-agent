@@ -95,17 +95,21 @@ unchanged.
   channels, daemon listeners, relay and enrollment, embedded web UI, voice wake, tunnels, the `service`
   commands, `update`, `locales fetch`, hardware flashing, and the desktop companion application
   (`zeroclaw desktop`, which needs the gateway).
-- **Not excluded, shipped:** the Agent Loop, tools under the policy gate, memory, MCP over stdio,
-  Skills, browser automation (`browser`), scoped desktop input (`computer_use`), screenshot and
-  recording (`capture`, all off until configured and granted), and diagnostics. The desktop companion
-  application is a different thing from desktop interaction.
+- **Not excluded, shipped (2026-12-24 plan for B; historical for MVP 6.0):** the Agent Loop, tools under
+  the policy gate, memory, MCP over stdio, Skills, browser automation (`browser`), scoped desktop input
+  (`computer_use`), screenshot and recording (`capture`, all off until configured and granted), and
+  diagnostics. The desktop companion application is a different thing from desktop interaction.
+  **For MVP 6.0 (profile A, RC11-A)** the shipped list is the Agent Loop, tools under the policy gate,
+  memory, MCP over stdio, Skills and diagnostics. `browser`, `computer_use` and `capture` come with the
+  B features (`local-browser`, `local-desktop`) and are deferred with B.
 - **Names.** `local-agent-minimal` names profile A, the MVP 6.0 distribution (the base profile in the earlier plan). The `local-agent-minimal-` archive and
   install-directory prefix is the name used since MVP 1.0 and is kept so upgrades and uninstalls keep
   working; it does not describe the contents. The README, the book introduction, Core Capabilities, the
   browser page, the profile page and the default feature set of `generate_release_docs.py` now say so.
 - **Evidence stays honest.** The B results at RC9 and RC10 stand as `LOCAL_EQUIVALENT`. The real desktop
-  drive is still `NOT_VERIFIED` (macOS Accessibility and Screen Recording are not granted to the hosting
-  application; owner: founder; trigger: the grant, then a rerun).
+  drive was `NOT_VERIFIED` at RC10 (macOS Accessibility and Screen Recording were not granted to the
+  hosting application). Since the 2026-12-25 decision it is `DEFERRED` with B (owner: founder; trigger: a
+  later decision to ship B, then the grant and a rerun); MVP 6.0 needs no grant.
 
 ## Final candidate RC6 at `7c246002d` (macOS arm64, `local-agent-minimal`)
 
