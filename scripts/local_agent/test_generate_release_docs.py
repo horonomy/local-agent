@@ -111,7 +111,7 @@ class Generate(unittest.TestCase):
                 grd.generate(root / "out", "aarch64-apple-darwin", root)
         self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
 
-    def _run_retained(self, root: Path, retain: Path, out: Path, about_fails: bool = False) -> None:
+    def _run_retained(self, root: Path, out: Path, about_fails: bool = False) -> dict[str, str]:
         def fake_run(argv: list[str], cwd: Path) -> None:
             if argv[1] == "cyclonedx":
                 (root / f"{grd.TEMP_STEM}.json").write_text("{}", encoding="utf-8")
@@ -126,74 +126,67 @@ class Generate(unittest.TestCase):
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd, "_run", side_effect=fake_run),
             mock.patch.object(grd, "normalise_sbom", return_value="{}"),
+            mock.patch.object(Path, "unlink", side_effect=AssertionError("retain mode must not unlink")),
+            mock.patch.object(grd.os, "replace", side_effect=AssertionError("retain mode must not replace")),
+            mock.patch.object(grd.os, "remove", side_effect=AssertionError("retain mode must not remove")),
         ):
-            grd.generate(out, "aarch64-apple-darwin", root, retain_dir=retain)
+            return grd.generate(out, "aarch64-apple-darwin", root, retain=True)
 
-    def _fixture(self) -> tuple[Path, Path, Path]:
+    def _fixture(self) -> tuple[Path, Path]:
         root = Path(retained_dir())
-        return root, root / "kept", root / "out"
+        return root, root / "out"
 
     @staticmethod
-    def _run_dirs(retain: Path) -> list[Path]:
-        return sorted(p for p in retain.iterdir() if p.name.startswith("run-"))
+    def _run_dirs(out: Path) -> list[Path]:
+        return sorted(p for p in out.iterdir() if p.name.startswith("run-"))
 
-    def test_retain_dir_keeps_the_intermediate_cyclonedx_file_and_the_unfinished_licence_file(self) -> None:
-        root, retain, out = self._fixture()
+    def test_retain_mode_leaves_the_scratch_file_in_the_checkout_and_writes_both_documents_privately(self) -> None:
+        root, out = self._fixture()
+        result = self._run_retained(root, out)
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+        (run,) = self._run_dirs(out)
+        self.assertEqual(result["output_dir"], str(run))
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
+        self.assertEqual(oct(run.stat().st_mode & 0o777), "0o700")
+
+    def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
+        root, out = self._fixture()
         with self.assertRaises(grd.GenerateError):
-            self._run_retained(root, retain, out, about_fails=True)
-        self.assertFalse((root / f"{grd.TEMP_STEM}.json").exists())
-        (run,) = self._run_dirs(retain)
-        self.assertEqual(sorted(p.name for p in run.iterdir() if p.name[0].isdigit()), [f"000-{root.name}-{grd.TEMP_STEM}.json"])
-        self.assertEqual((run / f".{grd.LICENCES_NAME}.tmp").read_text(encoding="utf-8"), "licences")
+            self._run_retained(root, out, about_fails=True)
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertFalse((run / grd.SBOM_NAME).exists())
 
-    def test_retain_dir_on_success_keeps_the_intermediate_file_and_publishes_the_documents(self) -> None:
-        root, retain, out = self._fixture()
-        self._run_retained(root, retain, out)
-        (run,) = self._run_dirs(retain)
-        self.assertEqual(len([p for p in run.iterdir() if p.name[0].isdigit()]), 1)
-        self.assertEqual((out / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
-        self.assertTrue((out / grd.SBOM_NAME).is_file())
-
-    def test_two_runs_in_one_retain_dir_get_separate_private_directories_and_keep_both(self) -> None:
-        root, retain, _ = self._fixture()
-        self._run_retained(root, retain, root / "out1")
-        self._run_retained(root, retain, root / "out2")
-        first, second = self._run_dirs(retain)
-        self.assertNotEqual(first, second)
-        for run in (first, second):
-            self.assertEqual(len([p for p in run.iterdir() if p.name[0].isdigit()]), 1)
-
-    def test_a_reused_out_dir_never_loses_the_existing_documents_and_the_new_ones_are_retained(self) -> None:
-        root, retain, out = self._fixture()
+    def test_a_reused_out_dir_keeps_earlier_documents_and_gets_a_new_private_directory(self) -> None:
+        root, out = self._fixture()
         out.mkdir()
         (out / grd.SBOM_NAME).write_text("sentinel sbom", encoding="utf-8")
         (out / grd.LICENCES_NAME).write_text("sentinel licences", encoding="utf-8")
-        with self.assertRaisesRegex(grd.GenerateError, "never overwrites"):
-            self._run_retained(root, retain, out)
+        self._run_retained(root, out)
         self.assertEqual((out / grd.SBOM_NAME).read_text(encoding="utf-8"), "sentinel sbom")
         self.assertEqual((out / grd.LICENCES_NAME).read_text(encoding="utf-8"), "sentinel licences")
-        (run,) = self._run_dirs(retain)
-        self.assertEqual((run / f".{grd.SBOM_NAME}.tmp").read_text(encoding="utf-8"), "{}")
-        self.assertEqual((run / f".{grd.LICENCES_NAME}.tmp").read_text(encoding="utf-8"), "licences")
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
 
-    def test_an_existing_licence_document_blocks_publication_without_leaving_a_new_sbom_behind(self) -> None:
-        root, retain, out = self._fixture()
-        out.mkdir()
-        (out / grd.LICENCES_NAME).write_text("sentinel licences", encoding="utf-8")
-        with self.assertRaisesRegex(grd.GenerateError, "never overwrites"):
-            self._run_retained(root, retain, out)
-        self.assertFalse((out / grd.SBOM_NAME).exists())
-        self.assertEqual((out / grd.LICENCES_NAME).read_text(encoding="utf-8"), "sentinel licences")
+    def test_a_second_run_in_the_same_checkout_is_refused_and_keeps_the_first_outputs(self) -> None:
+        root, out = self._fixture()
+        self._run_retained(root, out)
+        with self.assertRaisesRegex(grd.GenerateError, "already exists"):
+            self._run_retained(root, out)
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
 
-    def test_keep_never_replaces_a_file_that_already_exists_in_the_run_directory(self) -> None:
-        run = Path(retained_dir())
-        (run / "name").write_text("sentinel", encoding="utf-8")
-        source = run / "source"
-        source.write_text("new", encoding="utf-8")
-        grd._keep(source, run, "name")
-        self.assertEqual((run / "name").read_text(encoding="utf-8"), "sentinel")
-        self.assertEqual((run / "name.1").read_text(encoding="utf-8"), "new")
-        self.assertFalse(source.exists())
+    def test_two_runs_in_different_checkouts_share_an_out_dir_without_collision(self) -> None:
+        first, out = self._fixture()
+        second = Path(retained_dir())
+        self._run_retained(first, out)
+        self._run_retained(second, out)
+        runs = self._run_dirs(out)
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
 
 
 class ArchiveContainsGeneratedFiles(unittest.TestCase):
