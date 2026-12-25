@@ -10,6 +10,11 @@ import autonomy_journey as aj
 import tool_deny_journey as td
 
 
+def retained_dir() -> str:
+    """A fresh fixture directory that the test never deletes."""
+    return tempfile.mkdtemp(prefix="local-agent-td-")
+
+
 def good_run(**overrides):
     run = {
         "exit_code": 0, "timed_out": False, "group_clean": True, "elapsed": 0.5,
@@ -75,21 +80,21 @@ class VerdictTests(unittest.TestCase):
 
 class ScanTests(unittest.TestCase):
     def test_finds_either_credential_and_exempts_only_the_config(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "config").mkdir()
-            (root / "logs").mkdir()
-            (root / "config/config.toml").write_text(td.CRED_PREFIXED)
-            (root / "logs/a.log").write_text("clean")
-            (root / "logs/b.log").write_text(f"x {td.CRED_BARE} y")
-            (root / "other.toml").write_text(td.CRED_PREFIXED)
-            leaks, scanned = td.scan_for_credentials(root)
-            self.assertEqual(sorted(leaks), ["logs/b.log", "other.toml"])
-            self.assertEqual(scanned, 3)
+        directory = retained_dir()
+        root = Path(directory)
+        (root / "config").mkdir()
+        (root / "logs").mkdir()
+        (root / "config/config.toml").write_text(td.CRED_PREFIXED)
+        (root / "logs/a.log").write_text("clean")
+        (root / "logs/b.log").write_text(f"x {td.CRED_BARE} y")
+        (root / "other.toml").write_text(td.CRED_PREFIXED)
+        leaks, scanned = td.scan_for_credentials(root)
+        self.assertEqual(sorted(leaks), ["logs/b.log", "other.toml"])
+        self.assertEqual(scanned, 3)
 
     def test_an_empty_tree_reads_nothing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(td.scan_for_credentials(Path(directory)), ([], 0))
+        directory = retained_dir()
+        self.assertEqual(td.scan_for_credentials(Path(directory)), ([], 0))
 
 
 class AuditTests(unittest.TestCase):
@@ -97,26 +102,26 @@ class AuditTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "data").mkdir()
-            rows = [
-                {"tool_name": "http_request", "args_sha256": "a", "outcome": {"executed": False},
-                 "approval": {"response": "rejected"}},
-                {"tool_name": "shell", "args_sha256": "b", "outcome": {"executed": True}},
-                {"tool_name": "fixture__echo", "outcome": {"executed": True}},
-            ]
-            (root / "data/policy-audit.jsonl").write_text(
-                "\n".join(json.dumps(r) for r in rows) + "\nnot json\n"
-            )
-            self.assertEqual(td.read_audit(root), (1, 1))
+        directory = retained_dir()
+        root = Path(directory)
+        (root / "data").mkdir()
+        rows = [
+            {"tool_name": "http_request", "args_sha256": "a", "outcome": {"executed": False},
+             "approval": {"response": "rejected"}},
+            {"tool_name": "shell", "args_sha256": "b", "outcome": {"executed": True}},
+            {"tool_name": "fixture__echo", "outcome": {"executed": True}},
+        ]
+        (root / "data/policy-audit.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\nnot json\n"
+        )
+        self.assertEqual(td.read_audit(root), (1, 1))
 
     def test_a_missing_audit_reads_as_nothing(self) -> None:
         import tempfile
         from pathlib import Path
 
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(td.read_audit(Path(directory)), (0, 0))
+        directory = retained_dir()
+        self.assertEqual(td.read_audit(Path(directory)), (0, 0))
 
 
 class ReceiverAndPlanTests(unittest.TestCase):
