@@ -143,24 +143,19 @@ if __name__ == "__main__":
 
 class ProfileFlags(unittest.TestCase):
     def test_default_is_the_shipped_feature_set(self) -> None:
-        # The MVP-4.0 and MVP-5.0 archives were built with these three features, so the SBOM and the
-        # licence bundle describe the browser and desktop dependencies of the distribution by default.
+        # MVP 6.0 ships profile A (founder decision of 2026-12-25), so the SBOM and the licence bundle
+        # describe profile A by default. The MVP-4.0 and MVP-5.0 archives used the B feature set.
         self.assertEqual(
             grd.profile_flags(grd.DEFAULT_FEATURES),
-            ("--no-default-features", "--features", "local-agent-minimal,local-browser,local-desktop"),
-        )
-
-    def test_the_default_is_a_superset_of_the_base_profile(self) -> None:
-        self.assertEqual(
-            set(grd.DEFAULT_FEATURES.split(",")),
-            {"local-agent-minimal", "local-browser", "local-desktop"},
-        )
-
-    def test_the_base_profile_alone_is_still_selectable(self) -> None:
-        self.assertEqual(
-            grd.profile_flags("local-agent-minimal"),
             ("--no-default-features", "--features", "local-agent-minimal"),
         )
+
+    def test_the_default_is_exactly_profile_a(self) -> None:
+        self.assertEqual(set(grd.DEFAULT_FEATURES.split(",")), {"local-agent-minimal"})
+
+    def test_the_deferred_b_feature_set_is_still_selectable(self) -> None:
+        b = "local-agent-minimal,local-browser,local-desktop"
+        self.assertEqual(grd.profile_flags(b), ("--no-default-features", "--features", b))
 
     def test_a_build_passes_its_own_feature_list(self) -> None:
         features = "local-agent-minimal,local-browser,local-desktop"
