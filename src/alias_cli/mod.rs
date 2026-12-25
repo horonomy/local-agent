@@ -1091,9 +1091,9 @@ mod tests {
 
     #[test]
     fn provider_alias_keys_lists_created_aliases_per_category() {
-        let temp = tempfile::TempDir::new().unwrap();
+        // `create_entry` only edits the in-memory config, so this path is never written.
         let mut config = Config {
-            config_path: temp.path().join("config.toml"),
+            config_path: std::path::PathBuf::from("/nonexistent-local-agent-test/config.toml"),
             ..Config::default()
         };
         assert!(provider_alias_keys(&config, ProviderCategory::Models).is_empty());
