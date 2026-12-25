@@ -9211,7 +9211,43 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
             )
         })
     });
+    cmd = mark_cron_delivery_unavailable(cmd);
     scrub_refused_examples(cmd)
+}
+
+/// The minimal profile has no channel runtime, so a cron job cannot announce its output anywhere.
+/// The delivery options stay accepted (the runtime still validates and refuses them), but their
+/// help must not offer Telegram, Discord or Slack as destinations.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_cron_delivery_unavailable(cmd: clap::Command) -> clap::Command {
+    const OPTIONS: [(&str, &str); 3] = [
+        (
+            "delivery_channel",
+            "Announce job output to a channel (unavailable in the local-agent-minimal profile: \
+             no channel type can be delivered to)",
+        ),
+        (
+            "delivery_to",
+            "Recipient id for the channel (unavailable in the local-agent-minimal profile)",
+        ),
+        (
+            "delivery_thread",
+            "Thread id for the channel (unavailable in the local-agent-minimal profile)",
+        ),
+    ];
+    let mut cmd = cmd;
+    for name in ["add", "add-at", "add-every", "once", "update"] {
+        cmd = edit_at_path(cmd, &["cron", name], &|sub| {
+            let mut sub = sub;
+            for (id, help) in OPTIONS {
+                if sub.get_arguments().any(|arg| arg.get_id() == id) {
+                    sub = sub.mut_arg(id, |arg| arg.help(help).long_help(None::<&str>));
+                }
+            }
+            sub
+        });
+    }
+    cmd
 }
 
 /// clap here is built without its `string` feature, so names and versions must be `'static`.

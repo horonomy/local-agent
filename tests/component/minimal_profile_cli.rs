@@ -442,6 +442,47 @@ fn channel_help_does_not_offer_bind_telegram() {
     );
 }
 
+/// A fresh config directory that is never removed, so a verification run keeps what it produced.
+fn retained_config_dir(label: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{label}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Cron delivery needs a channel, and this profile has none: the delivery options stay accepted
+/// (the runtime still validates them) but their help must not offer channel types as destinations.
+#[test]
+fn cron_help_does_not_advertise_unsupported_delivery_channels() {
+    let config_dir = retained_config_dir("cron-delivery-help");
+    for sub in ["add", "add-at", "add-every", "once", "update"] {
+        let output = run_zeroclaw(&config_dir, &["cron", sub, "--help"]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "cron {sub} help must work: {text}");
+        let lowered = text.to_lowercase();
+        for channel in ["telegram", "discord", "slack"] {
+            assert!(
+                !lowered.contains(channel),
+                "cron {sub} help advertises {channel}, which this profile cannot deliver to; got: {text}"
+            );
+        }
+        for flag in ["--channel", "--to", "--thread"] {
+            assert!(
+                text.contains(flag),
+                "cron {sub} help must still list {flag}; got: {text}"
+            );
+        }
+        assert!(
+            text.contains("unavailable in the local-agent-minimal profile"),
+            "cron {sub} help must say delivery is unavailable; got: {text}"
+        );
+    }
+}
+
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
 /// any other process there must not read as this product being healthy.
 #[test]

@@ -72,7 +72,7 @@ code-signed.
 > about it is published. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
 > upstream names (`zeroclaw`, `~/.zeroclaw`). Only what is listed under
-> [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 added MCP
+> [What works](#what-works) is claimed; MVP 2.0 added MCP
 > stdio environment hardening, a Skills trust boundary and a compatibility
 > matrix; MVP 3.0 adds a capability policy gate on most agent tool calls (Allow,
 > Ask, Deny; the strictest outcome wins and unknown capabilities are denied) and a
@@ -83,11 +83,13 @@ code-signed.
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> MVP 4.0 added opt-in browser, desktop-control and capture tools. They are compiled into the
-> MVP-4.0 artifact (built with `local-agent-minimal,local-browser,local-desktop`), but their
-> config switches default to off and they need a grant in the agent's risk profile; they are
-> not part of the `local-agent-minimal` source profile. What they do, their limits and
-> what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
+> MVP 4.0 added opt-in browser, desktop-control and capture tools. They are part of the Local
+> Agent distribution: the MVP-4.0 and MVP-5.0 artifacts and the MVP-6.0 B candidates (RC7
+> onward; RC11 onward are B only, the earlier A candidates stay as recorded) are built with
+> `local-agent-minimal,local-browser,local-desktop`. Their config switches default to off
+> and they need a grant in the agent's risk profile. `local-agent-minimal` alone is the base
+> profile without any inbound surface, not the name of what ships. What the tools do, their
+> limits and what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
 
@@ -96,10 +98,11 @@ acts through governed tools, observes the result and remembers. You start every
 interaction yourself from the command line. This project does not offer, document
 or promise an inbound endpoint, a chat-platform listener or remote control.
 
-## What works in MVP 1.0
+## What works
 
-The `local-agent-minimal` build profile
-([profile page](docs/book/src/setup/local-agent-minimal.md)) contains:
+The Local Agent distribution is the `local-agent-minimal` base profile
+([profile page](docs/book/src/setup/local-agent-minimal.md)) built together with the
+`local-browser` and `local-desktop` features. It contains:
 
 - the Agent Loop (plan, act, observe) through `zeroclaw agent`, interactive or
   single-message
@@ -107,6 +110,9 @@ The `local-agent-minimal` build profile
 - agent memory, managed with `zeroclaw memory`
 - MCP servers over stdio, granted per agent
 - Skills (`zeroclaw skills`)
+- opt-in browser automation (`browser`), scoped desktop input (`computer_use`) and
+  screenshot and recording (`capture`), off until configured and granted
+  ([details](docs/book/src/local-agent/browser-computer-use.md))
 - diagnostics and configuration commands (`config`, `doctor`, `status`,
   `self-test`, `auth`, `security`)
 
@@ -123,6 +129,11 @@ commands that install or start a unit are not compiled in or are refused at
 startup. There are **no install or quickstart instructions for them here**, by
 design. The exact list and behavior is in the
 [minimal profile page](docs/book/src/setup/local-agent-minimal.md#what-is-excluded).
+
+Leaving out inbound services does not leave out agent capabilities. The `zeroclaw desktop`
+command, the desktop companion application, needs the gateway and is refused. It is a
+different thing from desktop interaction (`computer_use`, `capture`), which the agent drives
+locally and which is part of the distribution.
 
 ## User journeys
 
@@ -158,12 +169,15 @@ design. The exact list and behavior is in the
 
 ## Install and first run
 
-Build the minimal profile from a checkout:
+Build the distribution from a checkout:
 
 ```sh
 cargo build --release --locked --bin zeroclaw \
-  --no-default-features --features local-agent-minimal
+  --no-default-features --features local-agent-minimal,local-browser,local-desktop
 ```
+
+`--features local-agent-minimal` alone builds the base profile without the browser, desktop
+and capture tools. It is the verification baseline, not a Local Agent distribution.
 
 The binary is `zeroclaw` in your Cargo target directory. Then:
 

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -29,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import golden_journey as base
+from fixture_dir import fixture_directory
 from autonomy_journey import (
     CR_TOOL,
     DENY_BACKOFF_MS,
@@ -226,7 +226,7 @@ def _one_run(
     provider = ScriptedProvider(plan, TOOL_DENY_FINAL)
     server, thread = provider.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
