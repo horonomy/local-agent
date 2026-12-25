@@ -592,6 +592,44 @@ fn installed_language_pack_does_not_restore_the_schema_pointer() {
     );
 }
 
+/// `--help` prints a long description when one exists, and a language pack may supply
+/// `<command>-long-about` with the upstream wording; the minimal-profile note must still win for
+/// `doctor` and `onboard tunnel`. The `status` control proves the pack was actually loaded.
+#[test]
+fn installed_language_pack_long_descriptions_do_not_restore_upstream_help() {
+    let config_dir = retained_config_dir("help-prose-pack-long");
+    std::fs::write(config_dir.join("config.toml"), "locale = \"fr\"\n").unwrap();
+    let pack_dir = config_dir.join("data").join("ftl").join("fr");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+    std::fs::write(
+        pack_dir.join("cli.ftl"),
+        "cli-status-about = CONTROL-PACK-LOADED\n\
+         cli-doctor-long-about =\n    LEGACY-DOCTOR-LONG daemon/scheduler/channel freshness\n\
+         cli-onboard-tunnel-long-about =\n    LEGACY-TUNNEL-LONG expose your gateway\n",
+    )
+    .unwrap();
+    let help = |args: &[&str]| {
+        let output = run_zeroclaw(&config_dir, args);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{args:?} help must work: {text}");
+        text
+    };
+    assert!(
+        help(&["status", "--help"]).contains("CONTROL-PACK-LOADED"),
+        "the language pack was not loaded, so this test proves nothing"
+    );
+    for args in [
+        &["doctor", "--help"][..],
+        &["onboard", "tunnel", "--help"][..],
+    ] {
+        let text = help(args);
+        assert!(
+            !text.contains("LEGACY-"),
+            "{args:?} restored legacy pack prose; got: {text}"
+        );
+    }
+}
+
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
 /// any other process there must not read as this product being healthy.
 #[test]
