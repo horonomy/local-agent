@@ -9188,36 +9188,42 @@ fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
 /// Help prose that describes surfaces the minimal profile does not have: the `config schema`
 /// pointer (the command is refused), the daemon/scheduler/channel freshness that `doctor` reports
 /// upstream, and the public tunnel offered by `onboard`. The commands and options themselves
-/// stay as they are.
+/// stay as they are. The replacement wording comes from the `cli-minimal-*` catalogue keys, so it
+/// follows the active locale and falls back to English like every other CLI string.
 #[cfg(feature = "local-agent-minimal")]
 fn mark_minimal_help_wording(mut cmd: clap::Command) -> clap::Command {
+    let text = |key: &str| zeroclaw_runtime::i18n::get_cli_string(key);
     cmd = edit_at_path(cmd, &["config"], &|config| {
-        let long_about = config
-            .get_long_about()
-            .map(|text| text.to_string().replace(CONFIG_SCHEMA_POINTER, ""));
+        let pointer = text("cli-minimal-config-schema-pointer");
+        let long_about = config.get_long_about().map(|about| {
+            let about = about.to_string();
+            match &pointer {
+                Some(sentence) => about
+                    .replace(&format!(" {sentence}"), "")
+                    .replace(sentence.as_str(), ""),
+                None => about,
+            }
+        });
         match long_about {
-            Some(text) => config.long_about(text),
+            Some(about) => config.long_about(about),
             None => config,
         }
     });
-    cmd = edit_at_path(cmd, &["doctor"], &|doctor| {
-        doctor.about(
-            "Run diagnostics. Daemon, scheduler and channel freshness checks are unavailable \
-             in the local-agent-minimal profile",
-        )
-    });
-    edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| {
-        tunnel.about(
-            "[unavailable in the local-agent-minimal profile] Public-internet tunnels are not \
-             offered",
-        )
+    cmd = edit_at_path(
+        cmd,
+        &["doctor"],
+        &|doctor| match text("cli-minimal-doctor-about") {
+            Some(about) => doctor.about(about),
+            None => doctor,
+        },
+    );
+    edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| match text(
+        "cli-minimal-onboard-tunnel-about",
+    ) {
+        Some(about) => tunnel.about(about),
+        None => tunnel,
     })
 }
-
-/// The sentence in `config --help` that points at the refused `config schema` command.
-#[cfg(feature = "local-agent-minimal")]
-const CONFIG_SCHEMA_POINTER: &str =
-    " Use 'schema' to dump the full JSON Schema for the config file.";
 
 /// Marks the commands the minimal profile refuses so `--help` shows what is
 /// available and what is not, instead of advertising upstream functionality.
