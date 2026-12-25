@@ -16,8 +16,12 @@ the same bytes. Generation fails on a licence outside `dist/about.toml`'s accept
 Local only: it runs `cargo cyclonedx` and `cargo about` against the lockfile and never
 uploads anything. Both tools must already be installed.
 
+With `--retain` it also writes `docs-manifest.json` (commit, target, features, lockfile and document
+digests) beside the documents; `release_inputs.py record-build` writes the matching build evidence and
+`package_archive.py build` refuses an MVP 6.0 or later archive unless the two agree.
+
 Usage:
-  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin]
+  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin] [--features LIST] [--retain]
 """
 
 from __future__ import annotations
