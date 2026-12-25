@@ -9213,14 +9213,16 @@ fn mark_minimal_help_wording(mut cmd: clap::Command) -> clap::Command {
         cmd,
         &["doctor"],
         &|doctor| match text("cli-minimal-doctor-about") {
-            Some(about) => doctor.about(about),
+            // `--help` prefers a long description, which a language pack may supply for the
+            // upstream wording, so the note is the only description left.
+            Some(about) => doctor.about(about).long_about(None::<&str>),
             None => doctor,
         },
     );
     edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| match text(
         "cli-minimal-onboard-tunnel-about",
     ) {
-        Some(about) => tunnel.about(about),
+        Some(about) => tunnel.about(about).long_about(None::<&str>),
         None => tunnel,
     })
 }
