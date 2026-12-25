@@ -484,42 +484,89 @@ fn cron_help_does_not_advertise_unsupported_delivery_channels() {
 }
 
 /// `--help` prose must describe this profile: no `config schema`, no daemon/scheduler/channel
-/// freshness in `doctor`, and no public tunnel offered by `onboard`.
+/// freshness in `doctor`, and no public tunnel offered by `onboard`. The replacement wording is
+/// localized through the CLI catalogue, so every bundled locale is checked, not only English.
 #[test]
 fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
-    let config_dir = retained_config_dir("help-prose");
-    let help = |args: &[&str]| {
-        let output = run_zeroclaw(&config_dir, args);
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(output.status.success(), "{args:?} help must work: {text}");
-        text
-    };
+    // (locale, doctor note, onboard tunnel note) as shipped in that locale's cli.ftl.
+    let locales = [
+        (
+            "en",
+            "unavailable in the local-agent-minimal profile",
+            "Public-internet tunnels are not offered",
+        ),
+        (
+            "es",
+            "no están disponibles en el perfil local-agent-minimal",
+            "No se ofrecen túneles a Internet público",
+        ),
+        (
+            "fr",
+            "ne sont pas disponibles dans le profil local-agent-minimal",
+            "Les tunnels vers Internet public ne sont pas proposés",
+        ),
+        (
+            "ja",
+            "local-agent-minimal プロファイルでは利用できません",
+            "公開インターネットへのトンネルは提供されません",
+        ),
+        (
+            "zh-CN",
+            "在 local-agent-minimal 配置档中不可用",
+            "不提供公共互联网隧道",
+        ),
+    ];
+    for (locale, doctor_note, tunnel_note) in locales {
+        let config_dir = retained_config_dir(&format!("help-prose-{locale}"));
+        std::fs::write(
+            config_dir.join("config.toml"),
+            format!("locale = \"{locale}\"\n"),
+        )
+        .unwrap();
+        let help = |args: &[&str]| {
+            let output = run_zeroclaw(&config_dir, args);
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "[{locale}] {args:?} help must work: {text}"
+            );
+            text
+        };
 
-    let config = help(&["config", "--help"]);
-    assert!(
-        !config.contains("Use 'schema'"),
-        "config help points at the refused schema command; got: {config}"
-    );
-    assert!(
-        config.contains("by dotted path"),
-        "config help must keep its description; got: {config}"
-    );
+        let config = help(&["config", "--help"]);
+        for pointer in ["'schema'", "\u{300c}schema\u{300d}"] {
+            assert!(
+                !config.contains(pointer),
+                "[{locale}] config help points at the refused schema command; got: {config}"
+            );
+        }
 
-    let doctor = help(&["doctor", "--help"]);
-    assert!(
-        !doctor.contains("daemon/scheduler/channel freshness"),
-        "doctor help advertises upstream daemon diagnostics; got: {doctor}"
-    );
-    assert!(
-        doctor.contains("unavailable in the local-agent-minimal profile"),
-        "doctor help must say those checks are unavailable; got: {doctor}"
-    );
+        let doctor = help(&["doctor", "--help"]);
+        assert!(
+            doctor.contains(doctor_note),
+            "[{locale}] doctor help must carry the localized unavailable note; got: {doctor}"
+        );
+        assert!(
+            !doctor.contains("daemon/scheduler/channel freshness"),
+            "[{locale}] doctor help advertises upstream diagnostics; got: {doctor}"
+        );
+        if locale != "en" {
+            assert!(
+                !doctor.contains("Daemon, scheduler and channel freshness"),
+                "[{locale}] doctor help fell back to English; got: {doctor}"
+            );
+        }
 
-    let onboard = help(&["onboard", "--help"]);
-    assert!(
-        !onboard.contains("expose your gateway"),
-        "onboard help offers a public tunnel; got: {onboard}"
-    );
+        let onboard = help(&["onboard", "--help"]);
+        assert!(
+            onboard.contains(tunnel_note),
+            "[{locale}] onboard help must carry the localized tunnel note; got: {onboard}"
+        );
+        assert!(
+            !onboard.contains("expose your gateway"),
+            "[{locale}] onboard help offers a public tunnel; got: {onboard}"
+        );
+    }
 }
 
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
