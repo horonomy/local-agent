@@ -33,6 +33,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import release_inputs
+
 ROOT = Path(__file__).resolve().parents[2]
 # The MVP-6.0 distribution is profile A, the base profile alone. The MVP-4.0/5.0 archives and the
 # MVP-6.0 RC7-RC10 candidates were built with the deferred B feature set (base profile plus
@@ -76,6 +78,13 @@ def _capture(argv: list[str], root: Path) -> str:
     except subprocess.CalledProcessError as error:
         raise GenerateError(f"{' '.join(argv[:3])} failed with exit code {error.returncode}: {error.stderr.strip()[-400:]}") from error
     return result.stdout
+
+
+def source_state(root: Path) -> tuple[str, bool, bytes]:
+    """The checkout's commit, whether any tracked file differs from it (no index lock is taken) and Cargo.lock."""
+    sha = _capture(["git", "--no-optional-locks", "rev-parse", "HEAD"], root).strip()
+    dirty = bool(_capture(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], root).strip())
+    return sha, dirty, (root / "Cargo.lock").read_bytes()
 
 
 def check_lockfile(root: Path, target: str, features: str = DEFAULT_FEATURES) -> None:
@@ -132,13 +141,14 @@ def generate(
 ) -> dict[str, str]:
     """Generate the SBOM and the licence document into out_dir.
 
-    retain=True deletes and replaces nothing: both documents are written (exclusively created) into a fresh
+    retain=True deletes and replaces nothing: both documents and docs-manifest.json are written (exclusively created) into a fresh
     private run directory under out_dir, any partial output stays there on failure, and the intermediate
     CycloneDX files stay in the checkout under their unique scratch names. A later run in the same checkout
     is refused until those files are dealt with by their owner.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     check_lockfile(root, target, features)
+    source_sha, tracked_dirty, lock = source_state(root)
     crates = profile_crates(root, target, features)
     workspace = _workspace_dirs(root)
     scratch = [directory / f"{TEMP_STEM}.json" for directory in workspace]
@@ -181,6 +191,11 @@ def generate(
         name: hashlib.sha256((target_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
     if retain:
+        # Binds the documents to the commit, target, features and lockfile they describe; package_archive
+        # build checks it against the binary's build evidence (release_inputs.check_candidate).
+        manifest = release_inputs.docs_manifest(source_sha, tracked_dirty, target, features, lock, dict(result))
+        with open(target_dir / release_inputs.MANIFEST_NAME, "x", encoding="utf-8") as handle:
+            handle.write(manifest)
         result["output_dir"] = str(target_dir)
     return result
 

@@ -89,6 +89,7 @@ class Generate(unittest.TestCase):
         (root / "Cargo.toml").write_text("", encoding="utf-8")
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
@@ -104,6 +105,7 @@ class Generate(unittest.TestCase):
         leftover.write_text("keep", encoding="utf-8")
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
         ):
@@ -122,6 +124,7 @@ class Generate(unittest.TestCase):
 
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd, "_run", side_effect=fake_run),
@@ -149,6 +152,29 @@ class Generate(unittest.TestCase):
         self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
         self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
         self.assertEqual(oct(run.stat().st_mode & 0o777), "0o700")
+
+    def test_retain_mode_writes_a_manifest_the_candidate_preflight_accepts(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        result = self._run_retained(root, out)
+        run = Path(result["output_dir"])
+        manifest = json.loads((run / ri.MANIFEST_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["features"], ri.PROFILE_A_FEATURES)
+        self.assertEqual(manifest["source_sha"], "c" * 40)
+        self.assertEqual(manifest["documents"], {grd.SBOM_NAME: result[grd.SBOM_NAME], grd.LICENCES_NAME: result[grd.LICENCES_NAME]})
+        binary = root / "zeroclaw"
+        binary.write_bytes(b"binary")
+        evidence = root / "build-evidence.json"
+        evidence.write_text(
+            json.dumps({
+                "schema": 1, "source_sha": "c" * 40, "target": "aarch64-apple-darwin", "features": ri.PROFILE_A_FEATURES,
+                "profile": "dist", "cargo_lock_sha256": ri.sha256_bytes(b"lock"), "tracked_dirty": False,
+                "binary_sha256": ri.sha256_bytes(b"binary"),
+            }),
+            encoding="utf-8",
+        )
+        ri.check_candidate(run, evidence, binary, "aarch64-apple-darwin", "c" * 40)
 
     def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
         root, out = self._fixture()

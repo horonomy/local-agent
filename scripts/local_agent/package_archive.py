@@ -13,8 +13,8 @@ matching checksum file.
 Local only: nothing is uploaded, and the binary is never executed.
 
 Usage:
-  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--target T] [--out-dir DIR]
-                           [--allow-builder-paths]
+  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR --build-evidence FILE
+                           --source-sha SHA [--target T] [--out-dir DIR] [--allow-builder-paths]
   package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
 """
 
@@ -33,6 +33,8 @@ import sys
 import tarfile
 import zlib
 from pathlib import Path
+
+import release_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENCE_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "UPSTREAM.md")
@@ -115,6 +117,8 @@ def build(
     allow_builder_paths: bool = False,
     home: Path | None = None,
     extra_roots: tuple[Path, ...] | None = None,
+    build_evidence: Path | None = None,
+    source_sha: str | None = None,
 ) -> dict[str, str]:
     for label, value in (("version", version), ("target", target)):
         if NAME_PART.fullmatch(value) is None:
@@ -124,6 +128,13 @@ def build(
     hits = 0 if allow_builder_paths else builder_path_hits(binary, home, extra_roots)
     if hits:
         raise ArchiveError(f"the binary embeds the builder's home directory ({hits} times); {REMAP_HINT}")
+    if build_evidence is not None or source_sha is not None:
+        if build_evidence is None or source_sha is None or generated_dir is None:
+            raise ArchiveError("the candidate preflight needs generated_dir, build_evidence and source_sha together")
+        try:
+            release_inputs.check_candidate(generated_dir, build_evidence, binary, target, source_sha)
+        except release_inputs.PreflightError as error:
+            raise ArchiveError(str(error)) from error
     sources = {name: root / name for name in LICENCE_FILES}
     sources.update({name: (generated_dir or root) / name for name in GENERATED_FILES})
     missing = [name for name, path in sources.items() if not path.is_file()]
@@ -231,6 +242,8 @@ def main() -> int:
     build_cmd.add_argument("--target", default=default_target())
     build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
     build_cmd.add_argument("--generated-dir", type=Path, required=True, help="holds SBOM.cdx.json and THIRD_PARTY_LICENSES.md")
+    build_cmd.add_argument("--build-evidence", type=Path, required=True, help="pinned build evidence JSON of the candidate binary")
+    build_cmd.add_argument("--source-sha", required=True, help="the full commit id the candidate must be built from")
     build_cmd.add_argument("--allow-builder-paths", action="store_true", help="accept a binary that embeds the builder's home path")
     verify_cmd = sub.add_parser("verify")
     verify_cmd.add_argument("archive", type=Path)
@@ -241,6 +254,7 @@ def main() -> int:
             build(
                 args.binary, args.version, args.target, args.out_dir,
                 generated_dir=args.generated_dir, allow_builder_paths=args.allow_builder_paths,
+                build_evidence=args.build_evidence, source_sha=args.source_sha,
             )
             if args.command == "build"
             else verify(args.archive, args.checksums)
