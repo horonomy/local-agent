@@ -176,7 +176,17 @@ fn load_cli_strings_from_sources(
 fn disk_override_allowed(key: &str) -> bool {
     // `cli-no-dashboard-in-build` is the CLI-only build's refusal of `desktop`, with the
     // same install guidance.
-    !(key.starts_with("cli-desktop") || key == "cli-no-dashboard-in-build")
+    if key.starts_with("cli-desktop") || key == "cli-no-dashboard-in-build" {
+        return false;
+    }
+    // The minimal-profile help wording is defined by this product, so a pack never replaces it.
+    if key.starts_with("cli-minimal-") {
+        return false;
+    }
+    // The minimal profile strips a sentence of `config --help` by matching the bundled text of
+    // `cli-minimal-config-schema-pointer`; an older pack words that sentence differently and
+    // would keep advertising the refused `config schema`, so the bundled text is used.
+    !(cfg!(feature = "local-agent-minimal") && key == "cli-config-long-about")
 }
 
 fn load_cli_ftl_sources(locale: &str) -> CliFtlSources {
@@ -443,6 +453,22 @@ mod tests {
         assert!(rendered.contains(executable));
         assert!(rendered.contains("config migrate"));
         assert!(!rendered.contains("`zeroclaw config migrate`"));
+    }
+
+    #[test]
+    fn disk_pack_never_replaces_the_minimal_profile_help_wording() {
+        let pack = "cli-minimal-doctor-about = from a pack\n\
+                    cli-config-long-about = Older wording. Run 'schema' to dump everything.\n";
+        let doctor =
+            get_disk_override_cli_string_for_test("fr", pack, "cli-minimal-doctor-about", &[]);
+        assert!(!doctor.contains("from a pack"), "{doctor}");
+        let config =
+            get_disk_override_cli_string_for_test("fr", pack, "cli-config-long-about", &[]);
+        assert_eq!(
+            config.contains("Older wording"),
+            !cfg!(feature = "local-agent-minimal"),
+            "{config}"
+        );
     }
 
     #[test]
