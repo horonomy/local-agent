@@ -1207,8 +1207,8 @@ fn agent_edits_work_when_the_config_directory_path_is_too_long_for_a_daemon_sock
 }
 
 fn stdout_of(args: &[&str]) -> String {
-    let config_dir = tempfile::tempdir().unwrap();
-    let output = run_zeroclaw(config_dir.path(), args);
+    let config_dir = retained_config_dir("help-stdout");
+    let output = run_zeroclaw(&config_dir, args);
     assert!(
         output.status.success(),
         "`zeroclaw {}` must succeed: {}",
