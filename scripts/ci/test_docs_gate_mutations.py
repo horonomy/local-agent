@@ -40,9 +40,9 @@ def clean_tree() -> dict[str, str]:
 
 class Mutation(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
+        # A fresh, uniquely named fixture tree that is kept after the run so a failure can be
+        # inspected; nothing here removes it.
+        self.root = Path(tempfile.mkdtemp(prefix="local-agent-docs-gate-"))
         self.files = clean_tree()
 
     def materialize(self) -> None:
