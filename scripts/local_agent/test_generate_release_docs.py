@@ -111,6 +111,45 @@ class Generate(unittest.TestCase):
                 grd.generate(root / "out", "aarch64-apple-darwin", root)
         self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
 
+    def _generate_with_retention(self, about_fails: bool) -> tuple[Path, Path, Path]:
+        root, retain = Path(retained_dir()), Path(retained_dir()) / "kept"
+        calls: list[str] = []
+
+        def fake_run(argv: list[str], cwd: Path) -> None:
+            calls.append(argv[1])
+            if argv[1] == "cyclonedx":
+                (root / f"{grd.TEMP_STEM}.json").write_text("{}", encoding="utf-8")
+            else:
+                Path(argv[argv.index("-o") + 1]).write_text("licences", encoding="utf-8")
+                if about_fails:
+                    raise grd.GenerateError("cargo about failed")
+
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+            mock.patch.object(grd, "_run", side_effect=fake_run),
+            mock.patch.object(grd, "normalise_sbom", return_value="{}"),
+        ):
+            if about_fails:
+                with self.assertRaises(grd.GenerateError):
+                    grd.generate(root / "out", "aarch64-apple-darwin", root, retain_dir=retain)
+            else:
+                grd.generate(root / "out", "aarch64-apple-darwin", root, retain_dir=retain)
+        return root, retain, root / "out"
+
+    def test_retain_dir_keeps_the_intermediate_cyclonedx_file_and_the_unfinished_licence_file(self) -> None:
+        root, retain, _ = self._generate_with_retention(about_fails=True)
+        self.assertFalse((root / f"{grd.TEMP_STEM}.json").exists())
+        self.assertEqual(sorted(p.name.split("-", 1)[0] for p in retain.iterdir() if p.name[0].isdigit()), ["000"])
+        self.assertEqual((retain / f"{grd.LICENCES_NAME}.tmp").read_text(encoding="utf-8"), "licences")
+
+    def test_retain_dir_on_success_keeps_the_intermediate_file_and_publishes_the_documents(self) -> None:
+        root, retain, out = self._generate_with_retention(about_fails=False)
+        self.assertEqual(len(list(retain.iterdir())), 1)
+        self.assertTrue((out / grd.SBOM_NAME).is_file())
+        self.assertTrue((out / grd.LICENCES_NAME).is_file())
+
 
 class ArchiveContainsGeneratedFiles(unittest.TestCase):
     def test_a_build_without_the_generated_files_is_refused(self) -> None:

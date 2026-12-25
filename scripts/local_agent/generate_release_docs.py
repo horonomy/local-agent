@@ -122,7 +122,30 @@ def _workspace_dirs(root: Path) -> list[Path]:
     return [Path(pkg["manifest_path"]).parent for pkg in json.loads(output)["packages"]]
 
 
-def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFAULT_FEATURES) -> dict[str, str]:
+def _dispose(path: Path, retain_dir: Path | None, label: str) -> None:
+    """Remove a scratch file, or move it into retain_dir (never overwriting) so it stays inspectable."""
+    if retain_dir is None:
+        path.unlink(missing_ok=True)
+        return
+    if not path.exists():
+        return
+    retain_dir.mkdir(parents=True, exist_ok=True)
+    destination = retain_dir / label
+    index = 0
+    while destination.exists():
+        index += 1
+        destination = retain_dir / f"{label}.{index}"
+    os.replace(path, destination)
+
+
+def generate(
+    out_dir: Path,
+    target: str,
+    root: Path = ROOT,
+    features: str = DEFAULT_FEATURES,
+    retain_dir: Path | None = None,
+) -> dict[str, str]:
+    """retain_dir: keep the intermediate CycloneDX files and any unfinished licence file there instead of deleting them."""
     out_dir.mkdir(parents=True, exist_ok=True)
     check_lockfile(root, target, features)
     crates = profile_crates(root, target, features)
@@ -142,8 +165,8 @@ def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFA
         )
         sbom = normalise_sbom((root / f"{TEMP_STEM}.json").read_text(encoding="utf-8"), root, crates)
     finally:
-        for path in scratch:
-            path.unlink(missing_ok=True)
+        for position, path in enumerate(scratch):
+            _dispose(path, retain_dir, f"{position:03d}-{path.parent.name}-{path.name}")
     try:
         _run(
             ["cargo", "about", "generate", "--locked", "--fail", "-c", "dist/about.toml", *profile_flags(features),
@@ -155,7 +178,7 @@ def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFA
         os.replace(out_dir / f".{SBOM_NAME}.tmp", out_dir / SBOM_NAME)
         os.replace(pending, out_dir / LICENCES_NAME)
     finally:
-        pending.unlink(missing_ok=True)
+        _dispose(pending, retain_dir, pending.name.lstrip("."))
     return {
         name: hashlib.sha256((out_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
@@ -170,9 +193,20 @@ def main() -> int:
         default=DEFAULT_FEATURES,
         help="Cargo feature list of the shipped build (default: profile A, the MVP 6.0 distribution)",
     )
+    parser.add_argument(
+        "--retain-dir",
+        type=Path,
+        default=None,
+        help="Move the intermediate CycloneDX files and any unfinished licence file here instead of deleting them",
+    )
     args = parser.parse_args()
     try:
-        result = generate(args.out_dir.resolve(), args.target, features=args.features)
+        result = generate(
+            args.out_dir.resolve(),
+            args.target,
+            features=args.features,
+            retain_dir=args.retain_dir.resolve() if args.retain_dir else None,
+        )
     except (GenerateError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"generate_release_docs: {error}", file=sys.stderr)
         return 1
