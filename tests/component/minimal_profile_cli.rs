@@ -569,6 +569,29 @@ fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
     }
 }
 
+/// A language pack installed under `<config>/data/ftl/<locale>/` can carry an older
+/// `cli-config-long-about` that words the schema pointer differently; the minimal profile must
+/// still not advertise the refused `config schema` command.
+#[test]
+fn installed_language_pack_does_not_restore_the_schema_pointer() {
+    let config_dir = retained_config_dir("help-prose-pack");
+    std::fs::write(config_dir.join("config.toml"), "locale = \"fr\"\n").unwrap();
+    let pack_dir = config_dir.join("data").join("ftl").join("fr");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+    std::fs::write(
+        pack_dir.join("cli.ftl"),
+        "cli-config-long-about =\n    OLD-PACK-MARKER Lancez 'schema' pour tout afficher.\n",
+    )
+    .unwrap();
+    let output = run_zeroclaw(&config_dir, &["config", "--help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "config help must work: {text}");
+    assert!(
+        !text.contains("OLD-PACK-MARKER") && !text.contains("'schema'"),
+        "an installed pack restored the schema pointer; got: {text}"
+    );
+}
+
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
 /// any other process there must not read as this product being healthy.
 #[test]
