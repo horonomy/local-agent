@@ -2017,7 +2017,9 @@ mod tests {
             "local-agent-cron-{label}-{}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        // create_dir, not create_dir_all: a final path that already exists is an error, so a test
+        // can never silently reuse another run's directory.
+        std::fs::create_dir(&dir).unwrap();
         dir
     }
 
