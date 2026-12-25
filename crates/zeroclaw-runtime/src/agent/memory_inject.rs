@@ -1962,8 +1962,9 @@ mod tests {
     /// those two layers cannot silently drift back onto incompatible scales.
     #[tokio::test]
     async fn noop_sqlite_bm25_recall_stays_ranked_through_rerank_injection() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let memory = zeroclaw_memory::SqliteMemory::new("rerank-bm25", tmp.path()).unwrap();
+        // `keep` stops the drop from deleting the directory.
+        let tmp = tempfile::TempDir::new().unwrap().keep();
+        let memory = zeroclaw_memory::SqliteMemory::new("rerank-bm25", &tmp).unwrap();
         assert_eq!(
             memory.embedder_dimensions(),
             0,

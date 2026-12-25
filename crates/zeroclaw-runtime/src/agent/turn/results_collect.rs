@@ -467,8 +467,9 @@ mod tests {
         // promoted to an attachment unless the tool declared it. A shell
         // result from `cat source.txt` that prints one existing PNG path
         // stays verbatim text with zero attachments.
-        let temp = tempfile::tempdir().unwrap();
-        let image = temp.path().join("quoted.png");
+        // `keep` stops the drop from deleting the directory.
+        let temp = tempfile::tempdir().unwrap().keep();
+        let image = temp.join("quoted.png");
         std::fs::write(&image, [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']).unwrap();
         let output = format!("source example: {}", image.display());
 
