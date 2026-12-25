@@ -227,7 +227,7 @@ class ArchiveContainsGeneratedFiles(unittest.TestCase):
         binary = base / "bin"
         binary.write_bytes(b"\x7fELF")
         with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
-            pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+            pa.build(binary, "MVP-5.9", "aarch64-apple-darwin", base / "out", root, generated)
 
     def test_the_generated_files_are_packed_from_the_generated_directory(self) -> None:
         tmp = retained_dir()
@@ -241,7 +241,7 @@ class ArchiveContainsGeneratedFiles(unittest.TestCase):
             (generated / name).write_text(f"{name} body\n", encoding="utf-8")
         binary = base / "bin"
         binary.write_bytes(b"\x7fELF")
-        built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        built = pa.build(binary, "MVP-5.9", "aarch64-apple-darwin", base / "out", root, generated)
         self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
 
 

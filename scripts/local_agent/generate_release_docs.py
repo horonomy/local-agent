@@ -80,11 +80,7 @@ def _capture(argv: list[str], root: Path) -> str:
     return result.stdout
 
 
-def source_state(root: Path) -> tuple[str, bool, bytes]:
-    """The checkout's commit, whether any tracked file differs from it (no index lock is taken) and Cargo.lock."""
-    sha = _capture(["git", "--no-optional-locks", "rev-parse", "HEAD"], root).strip()
-    dirty = bool(_capture(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], root).strip())
-    return sha, dirty, (root / "Cargo.lock").read_bytes()
+source_state = release_inputs.source_state
 
 
 def check_lockfile(root: Path, target: str, features: str = DEFAULT_FEATURES) -> None:

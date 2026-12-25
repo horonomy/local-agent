@@ -13,8 +13,10 @@ matching checksum file.
 Local only: nothing is uploaded, and the binary is never executed.
 
 Usage:
-  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR --build-evidence FILE
-                           --source-sha SHA [--target T] [--out-dir DIR] [--allow-builder-paths]
+  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--build-evidence FILE
+                           --source-sha SHA] [--target T] [--out-dir DIR] [--allow-builder-paths]
+
+MVP 6.0 and later need --build-evidence and --source-sha (see release_inputs.py); MVP 1.0 to 5.x do not.
   package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
 """
 
@@ -128,9 +130,11 @@ def build(
     hits = 0 if allow_builder_paths else builder_path_hits(binary, home, extra_roots)
     if hits:
         raise ArchiveError(f"the binary embeds the builder's home directory ({hits} times); {REMAP_HINT}")
-    if build_evidence is not None or source_sha is not None:
+    if release_inputs.preflight_required(version) or build_evidence is not None or source_sha is not None:
         if build_evidence is None or source_sha is None or generated_dir is None:
-            raise ArchiveError("the candidate preflight needs generated_dir, build_evidence and source_sha together")
+            raise ArchiveError(
+                f"{version} needs the candidate preflight: pass generated_dir, build_evidence and source_sha together"
+            )
         try:
             release_inputs.check_candidate(generated_dir, build_evidence, binary, target, source_sha)
         except release_inputs.PreflightError as error:
@@ -242,8 +246,8 @@ def main() -> int:
     build_cmd.add_argument("--target", default=default_target())
     build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
     build_cmd.add_argument("--generated-dir", type=Path, required=True, help="holds SBOM.cdx.json and THIRD_PARTY_LICENSES.md")
-    build_cmd.add_argument("--build-evidence", type=Path, required=True, help="pinned build evidence JSON of the candidate binary")
-    build_cmd.add_argument("--source-sha", required=True, help="the full commit id the candidate must be built from")
+    build_cmd.add_argument("--build-evidence", type=Path, help="build evidence JSON of the candidate binary (required except for MVP 1.0 to 5.x)")
+    build_cmd.add_argument("--source-sha", help="the full commit id the candidate must be built from (required except for MVP 1.0 to 5.x)")
     build_cmd.add_argument("--allow-builder-paths", action="store_true", help="accept a binary that embeds the builder's home path")
     verify_cmd = sub.add_parser("verify")
     verify_cmd.add_argument("archive", type=Path)

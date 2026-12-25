@@ -17,9 +17,13 @@ Build evidence (JSON, written by the candidate build):
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 PROFILE_A_FEATURES = "local-agent-minimal"
@@ -29,10 +33,57 @@ SCHEMA = 1
 SHA1_HEX = re.compile(r"[0-9a-f]{40}")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 DOCUMENTS = ("SBOM.cdx.json", "THIRD_PARTY_LICENSES.md")
+BUILD_EVIDENCE_NAME = "build-evidence.json"
+# Earlier archives (MVP 1.0 to 5.x) were packaged before the preflight existed and stay supported without it.
+HISTORICAL_VERSION = re.compile(r"MVP-[1-5]\.\d+")
 
 
 class PreflightError(Exception):
     pass
+
+
+def preflight_required(version: str) -> bool:
+    """MVP 6.0 and every later or unrecognised version needs the preflight; only MVP 1.0 to 5.x skip it."""
+    return HISTORICAL_VERSION.fullmatch(version) is None
+
+
+def _git(root: Path, *args: str) -> str:
+    try:
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=root, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise PreflightError(f"git {args[0]} failed in {root}: {error}") from error
+
+
+def source_state(root: Path) -> tuple[str, bool, bytes]:
+    """The checkout's commit, whether any tracked file differs from it (no index lock is taken) and Cargo.lock."""
+    sha = _git(root, "rev-parse", "HEAD").strip()
+    dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no").strip())
+    return sha, dirty, (root / "Cargo.lock").read_bytes()
+
+
+def build_evidence(root: Path, binary: Path, target: str, features: str, profile: str = RELEASE_PROFILE) -> str:
+    """The evidence text the candidate build step records about the binary it just produced.
+
+    It states the recipe inputs of that build (checkout commit and lockfile, target, features, profile) and the
+    digest of the binary; it does not prove the compiler flags, so the build step must pass the flags it used.
+    """
+    sha, dirty, lock = source_state(root)
+    return json.dumps(
+        {
+            "schema": SCHEMA,
+            "source_sha": sha,
+            "tracked_dirty": dirty,
+            "target": target,
+            "features": features,
+            "profile": profile,
+            "cargo_lock_sha256": sha256_bytes(lock),
+            "binary_sha256": sha256_bytes(binary.read_bytes()),
+        },
+        indent=2,
+        sort_keys=True,
+    ) + "\n"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -129,3 +180,30 @@ def check_candidate(
     if problems:
         raise PreflightError("candidate preflight failed: " + "; ".join(problems))
     return {"source_sha": expected_source_sha, "target": target, "features": PROFILE_A_FEATURES}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    record = sub.add_parser("record-build", help="write build evidence for the binary just built, into a fresh private directory")
+    record.add_argument("--binary", type=Path, required=True)
+    record.add_argument("--target", required=True)
+    record.add_argument("--features", default=PROFILE_A_FEATURES, help="the feature list the build used")
+    record.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="the checkout the binary was built from")
+    record.add_argument("--out-dir", type=Path, required=True, help="a fresh private evidence-* directory is created under it")
+    args = parser.parse_args()
+    try:
+        text = build_evidence(args.root, args.binary, args.target, args.features)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        run = Path(tempfile.mkdtemp(prefix="evidence-", dir=args.out_dir))
+        with open(run / BUILD_EVIDENCE_NAME, "x", encoding="utf-8") as handle:
+            handle.write(text)
+    except (PreflightError, OSError) as error:
+        print(f"release_inputs: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps({"build_evidence": str(run / BUILD_EVIDENCE_NAME)}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

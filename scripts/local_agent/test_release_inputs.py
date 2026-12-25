@@ -9,6 +9,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import package_archive as pa
 import release_inputs as ri
@@ -163,6 +164,88 @@ class PackagerWiring(unittest.TestCase):
         with self.assertRaises(pa.ArchiveError):
             pa.build(candidate.binary, "MVP-6.0", TARGET, Path(tempfile.mkdtemp(prefix="local-agent-preflight-out-")),
                      generated_dir=candidate.docs, allow_builder_paths=True, build_evidence=candidate.evidence)
+
+
+class VersionGate(unittest.TestCase):
+    def plain_build(self, version: str) -> dict[str, str]:
+        candidate = Candidate()
+        return pa.build(
+            candidate.binary, version, TARGET, Path(tempfile.mkdtemp(prefix="local-agent-preflight-out-")),
+            generated_dir=candidate.docs, allow_builder_paths=True,
+        )
+
+    def test_mvp_6_0_without_the_evidence_is_refused_by_the_library_entry(self) -> None:
+        with self.assertRaises(pa.ArchiveError) as caught:
+            self.plain_build("MVP-6.0")
+        self.assertIn("needs the candidate preflight", str(caught.exception))
+
+    def test_later_and_unrecognised_versions_are_refused_without_the_evidence(self) -> None:
+        for version in ("MVP-6.1", "MVP-7.0", "MVP-10.0", "candidate"):
+            with self.subTest(version=version), self.assertRaises(pa.ArchiveError):
+                self.plain_build(version)
+
+    def test_the_supported_earlier_versions_still_package_without_the_evidence(self) -> None:
+        for version in ("MVP-1.0", "MVP-4.0", "MVP-5.0", "MVP-5.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.plain_build(version)["binary_sha256"], ri.sha256_bytes(b"binary"))
+
+    def test_the_cli_accepts_an_earlier_version_without_the_flags_and_refuses_mvp_6_0(self) -> None:
+        candidate = Candidate()
+        out = tempfile.mkdtemp(prefix="local-agent-preflight-out-")
+        base = ["package_archive.py", "build", "--binary", str(candidate.binary), "--target", TARGET, "--out-dir", out,
+                "--generated-dir", str(candidate.docs), "--allow-builder-paths"]
+        with mock.patch.object(pa.sys, "argv", [*base, "--version", "MVP-5.0"]), mock.patch("builtins.print"):
+            self.assertEqual(pa.main(), 0)
+        with mock.patch.object(pa.sys, "argv", [*base, "--version", "MVP-6.0"]), mock.patch("builtins.print"), \
+                mock.patch.object(pa.sys, "stderr"):
+            self.assertEqual(pa.main(), 1)
+
+
+class BuildEvidenceProducer(unittest.TestCase):
+    def record(self, state: tuple[str, bool, bytes], features: str = ri.PROFILE_A_FEATURES) -> tuple[Candidate, str]:
+        candidate = Candidate()
+        with mock.patch.object(ri, "source_state", return_value=state):
+            text = ri.build_evidence(candidate.root, candidate.binary, TARGET, features)
+        candidate.evidence.write_text(text, encoding="utf-8")
+        return candidate, text
+
+    def test_the_producer_output_is_what_the_consumer_accepts(self) -> None:
+        candidate, text = self.record((SHA, False, LOCK))
+        document = json.loads(text)
+        self.assertEqual(document["binary_sha256"], ri.sha256_bytes(b"binary"))
+        self.assertEqual(document["profile"], "dist")
+        self.assertEqual(candidate.check(), {"source_sha": SHA, "target": TARGET, "features": "local-agent-minimal"})
+
+    def test_a_dirty_tree_is_recorded_and_then_refused(self) -> None:
+        candidate, _ = self.record((SHA, True, LOCK))
+        with self.assertRaises(ri.PreflightError):
+            candidate.check()
+
+    def test_b_features_are_recorded_honestly_and_then_refused(self) -> None:
+        candidate, _ = self.record((SHA, False, LOCK), "local-agent-minimal,local-browser,local-desktop")
+        with self.assertRaises(ri.PreflightError):
+            candidate.check()
+
+    def test_the_command_writes_one_new_private_file_per_run_and_never_overwrites(self) -> None:
+        candidate = Candidate()
+        out = Path(tempfile.mkdtemp(prefix="local-agent-preflight-evidence-"))
+        argv = ["release_inputs.py", "record-build", "--binary", str(candidate.binary), "--target", TARGET, "--out-dir", str(out),
+                "--root", str(candidate.root)]
+        paths = []
+        for _ in range(2):
+            with mock.patch.object(ri.sys, "argv", argv), mock.patch.object(ri, "source_state", return_value=(SHA, False, LOCK)), \
+                    mock.patch("builtins.print") as printed:
+                self.assertEqual(ri.main(), 0)
+            paths.append(Path(json.loads(printed.call_args.args[0])["build_evidence"]))
+        self.assertNotEqual(paths[0], paths[1])
+        self.assertTrue(all(path.is_file() and oct(path.parent.stat().st_mode & 0o777) == "0o700" for path in paths))
+
+    def test_the_command_fails_when_the_checkout_cannot_be_read(self) -> None:
+        candidate = Candidate()
+        argv = ["release_inputs.py", "record-build", "--binary", str(candidate.binary), "--target", TARGET,
+                "--out-dir", str(candidate.root / "evidence"), "--root", str(candidate.root)]
+        with mock.patch.object(ri.sys, "argv", argv), mock.patch.object(ri.sys, "stderr"):
+            self.assertEqual(ri.main(), 1)
 
 
 if __name__ == "__main__":
