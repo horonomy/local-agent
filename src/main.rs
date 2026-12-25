@@ -9545,44 +9545,62 @@ fn main() -> Result<()> {
     async_main(command)
 }
 
-/// Whether `args` ask for the help of the `help` subcommand itself: `help` is the only command
-/// word and a help flag follows. Known global options are skipped; a value-taking option whose
-/// value is missing, a flag, empty or (for `--log-level`) not a level makes this return false so
-/// clap reports its usual error instead of the help being printed.
+/// Whether `args` ask for the help of the `help` subcommand itself: the command word `help` is
+/// followed by a help flag. Known global options may appear before or after it, each at most once
+/// with a non-blank value (clap rejects repeats and `main` rejects a blank `--config-dir`). A help
+/// flag before `help` is the root help, and anything else (unknown options, `--`, a missing,
+/// flag-like or invalid option value) returns false so clap validates the input as usual.
 fn asks_for_help_subcommand_help(args: &[std::ffi::OsString]) -> bool {
     const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
     let value_ok = |option: &str, value: &str| {
-        !value.is_empty()
+        !value.trim().is_empty()
             && !value.starts_with('-')
             && (option != "--log-level" || LOG_LEVELS.contains(&value))
     };
-    let mut positionals: Vec<String> = Vec::new();
-    let mut help_flag = false;
+    let (mut help_word, mut help_flag) = (false, false);
+    let (mut config_dir, mut log_level, mut verbose) = (false, false, false);
     let mut tokens = args
         .iter()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());
     while let Some(token) = tokens.next() {
-        match token.as_str() {
-            "--config-dir" | "--log-level" => match tokens.next() {
-                Some(value) if value_ok(&token, &value) => {}
-                _ => return false,
-            },
-            "--help" | "-h" => help_flag = true,
-            "-v" | "--verbose" => {}
-            _ if token.starts_with("--config-dir=") || token.starts_with("--log-level=") => {
-                let (option, value) = token.split_once('=').unwrap_or_default();
-                if !value_ok(option, value) {
+        let (option, inline) = match token.split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, Some(value.to_string())),
+            _ => (token.as_str(), None),
+        };
+        match option {
+            "--config-dir" | "--log-level" => {
+                let seen = if option == "--config-dir" {
+                    &mut config_dir
+                } else {
+                    &mut log_level
+                };
+                let Some(value) = inline.or_else(|| tokens.next()) else {
+                    return false;
+                };
+                if std::mem::replace(seen, true) || !value_ok(option, &value) {
                     return false;
                 }
             }
-            // The option terminator and any unknown option must reach clap for validation
-            // instead of being swallowed into the exact help form.
-            _ if token.starts_with('-') => return false,
-            _ => positionals.push(token),
+            "-v" | "--verbose" if inline.is_none() => {
+                if std::mem::replace(&mut verbose, true) {
+                    return false;
+                }
+            }
+            "--help" | "-h" if inline.is_none() => {
+                if !help_word || std::mem::replace(&mut help_flag, true) {
+                    return false;
+                }
+            }
+            "help" if !token.starts_with('-') => {
+                if std::mem::replace(&mut help_word, true) {
+                    return false;
+                }
+            }
+            _ => return false,
         }
     }
-    help_flag && positionals == ["help"]
+    help_word && help_flag
 }
 
 /// Explicit runtime construction instead of `#[tokio::main]` so worker
@@ -19414,6 +19432,34 @@ mod tests {
             &["zeroclaw", "--log-level=bogus", "help", "--help"][..],
             &["zeroclaw", "--config-dir=", "help", "--help"][..],
             &["zeroclaw", "--config-dir", "", "help", "--help"][..],
+        ] {
+            assert!(!asks_for_help_subcommand_help(&args(bad)), "{bad:?}");
+        }
+        // A help flag before `help` is the root help; repeated singleton globals and a blank
+        // `--config-dir` are rejected by clap or `main`, so none of them may print help here.
+        for bad in [
+            &["zeroclaw", "--help", "help"][..],
+            &["zeroclaw", "-h", "help"][..],
+            &[
+                "zeroclaw",
+                "--config-dir",
+                "a",
+                "--config-dir",
+                "b",
+                "help",
+                "--help",
+            ][..],
+            &[
+                "zeroclaw",
+                "--log-level",
+                "info",
+                "--log-level=warn",
+                "help",
+                "--help",
+            ][..],
+            &["zeroclaw", "-v", "--verbose", "help", "--help"][..],
+            &["zeroclaw", "--config-dir", " ", "help", "--help"][..],
+            &["zeroclaw", "--config-dir=  ", "help", "--help"][..],
         ] {
             assert!(!asks_for_help_subcommand_help(&args(bad)), "{bad:?}");
         }
