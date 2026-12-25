@@ -119,6 +119,23 @@ class Mutation(unittest.TestCase):
         self.files["docs/book/src/local-agent/.gitkeep"] = ""
         self.assert_caught("nav", "local-agent/: required active documentation directory is empty of pages")
 
+    def test_directory_named_like_a_page_is_not_a_page(self) -> None:
+        # SUMMARY.md links ./local-agent/archive.md, but archive.md is an empty directory and the
+        # active scope holds no Markdown file, so the navigation gate must still fail.
+        self.drop_active_pages()
+        self.files["docs/book/src/SUMMARY.md"] = "- [Archive](./local-agent/archive.md)\n"
+        self.materialize()
+        (self.root / "docs/book/src/local-agent/archive.md").mkdir(parents=True)
+        nav = subprocess.run(
+            [sys.executable, str(NAV), "--root", str(self.root / "docs/book/src")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(nav.returncode, 1, nav.stdout + nav.stderr)
+        self.assertIn("empty of pages", nav.stdout + nav.stderr)
+
     def test_attribution_in_history_context_is_not_flagged(self) -> None:
         self.files["docs/book/src/local-agent/upstream.md"] += "\nHistory: forked from [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) in 2026.\n"
         self.files["README.md"] = ATTRIBUTION + "Also see [upstream](https://github.com/zeroclaw-labs/zeroclaw).\n"

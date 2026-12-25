@@ -32,7 +32,8 @@ def navigation_findings(src: Path) -> list[str]:
     linked = linked_pages(src)
     findings = []
     for directory in ACTIVE_DIRS:
-        pages = sorted((src / directory).rglob("*.md"))
+        # A directory named like a page is not a page: count regular files only.
+        pages = sorted(page for page in (src / directory).rglob("*.md") if page.is_file())
         if not pages:
             reason = "is empty of pages" if (src / directory).is_dir() else "is missing"
             findings.append(
