@@ -2003,9 +2003,28 @@ mod tests {
     }
 
     async fn test_config(tmp: &TempDir) -> Config {
+        test_config_at(tmp.path()).await
+    }
+
+    /// A fresh, uniquely named directory that nothing removes, not even after a failure, so the
+    /// inputs of a failing run-due case stay available for inspection.
+    fn retained_test_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "local-agent-cron-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn test_config_at(root: &std::path::Path) -> Config {
         let mut config = Config {
-            data_dir: tmp.path().join("data"),
-            config_path: tmp.path().join("config.toml"),
+            data_dir: root.join("data"),
+            config_path: root.join("config.toml"),
             ..Config::default()
         };
         config.risk_profiles.insert(
@@ -5180,8 +5199,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_due_once_runs_each_overdue_job_once_and_returns() {
-        let tmp = TempDir::new().unwrap();
-        let config = test_config(&tmp).await;
+        let config = test_config_at(&retained_test_dir("run-due-once")).await;
         let job_id = overdue_echo_job(&config, "run-due-marker");
 
         let outcome = run_due_once(&config, None).await.unwrap();
@@ -5206,8 +5224,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_one_run_due_runner_is_admitted_at_a_time() {
-        let tmp = TempDir::new().unwrap();
-        let config = test_config(&tmp).await;
+        let config = test_config_at(&retained_test_dir("run-due-lock")).await;
         let job_id = overdue_echo_job(&config, "exclusive-marker");
 
         // Another runner holds the lock.
