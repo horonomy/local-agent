@@ -144,29 +144,27 @@ class McpFixtureTests(unittest.TestCase):
         )
 
     def test_runner_timeout_kills_and_reaps_child(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            marker = Path(temp_dir) / "child.pid"
-            child_code = (
-                "import os, time; "
-                "open(os.environ['FIXTURE_TEST_MARKER'], 'w').write(str(os.getpid())); "
-                "time.sleep(30)"
+        # A fresh directory that the test never deletes, so the child's pid marker stays as evidence.
+        temp_dir = tempfile.mkdtemp(prefix="local-agent-mcp-")
+        marker = Path(temp_dir) / "child.pid"
+        child_code = (
+            "import os, time; "
+            "open(os.environ['FIXTURE_TEST_MARKER'], 'w').write(str(os.getpid())); "
+            "time.sleep(30)"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            subprocess.run(
+                [sys.executable, "-c", child_code],
+                env={**os.environ, "FIXTURE_TEST_MARKER": str(marker)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=1,
+                check=False,
             )
-            try:
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    subprocess.run(
-                        [sys.executable, "-c", child_code],
-                        env={**os.environ, "FIXTURE_TEST_MARKER": str(marker)},
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        timeout=1,
-                        check=False,
-                    )
-                self.assertTrue(marker.exists())
-                child_pid = int(marker.read_text())
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(child_pid, 0)
-            finally:
-                marker.unlink(missing_ok=True)
+        self.assertTrue(marker.exists())
+        child_pid = int(marker.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
 
     def test_overlong_unterminated_input_fails_closed_without_waiting_for_newline(
         self,
