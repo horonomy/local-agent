@@ -483,6 +483,45 @@ fn cron_help_does_not_advertise_unsupported_delivery_channels() {
     }
 }
 
+/// `--help` prose must describe this profile: no `config schema`, no daemon/scheduler/channel
+/// freshness in `doctor`, and no public tunnel offered by `onboard`.
+#[test]
+fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
+    let config_dir = retained_config_dir("help-prose");
+    let help = |args: &[&str]| {
+        let output = run_zeroclaw(&config_dir, args);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{args:?} help must work: {text}");
+        text
+    };
+
+    let config = help(&["config", "--help"]);
+    assert!(
+        !config.contains("Use 'schema'"),
+        "config help points at the refused schema command; got: {config}"
+    );
+    assert!(
+        config.contains("by dotted path"),
+        "config help must keep its description; got: {config}"
+    );
+
+    let doctor = help(&["doctor", "--help"]);
+    assert!(
+        !doctor.contains("daemon/scheduler/channel freshness"),
+        "doctor help advertises upstream daemon diagnostics; got: {doctor}"
+    );
+    assert!(
+        doctor.contains("unavailable in the local-agent-minimal profile"),
+        "doctor help must say those checks are unavailable; got: {doctor}"
+    );
+
+    let onboard = help(&["onboard", "--help"]);
+    assert!(
+        !onboard.contains("expose your gateway"),
+        "onboard help offers a public tunnel; got: {onboard}"
+    );
+}
+
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
 /// any other process there must not read as this product being healthy.
 #[test]
