@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -122,20 +123,31 @@ def _workspace_dirs(root: Path) -> list[Path]:
     return [Path(pkg["manifest_path"]).parent for pkg in json.loads(output)["packages"]]
 
 
-def _dispose(path: Path, retain_dir: Path | None, label: str) -> None:
-    """Remove a scratch file, or move it into retain_dir (never overwriting) so it stays inspectable."""
-    if retain_dir is None:
-        path.unlink(missing_ok=True)
-        return
+def _keep(path: Path, run_dir: Path, label: str) -> None:
+    """Move path into the private run directory under a name that cannot overwrite anything.
+
+    os.link fails if the destination exists, so an earlier retained file is never replaced.
+    """
     if not path.exists():
         return
-    retain_dir.mkdir(parents=True, exist_ok=True)
-    destination = retain_dir / label
+    destination = run_dir / label
     index = 0
-    while destination.exists():
-        index += 1
-        destination = retain_dir / f"{label}.{index}"
-    os.replace(path, destination)
+    while True:
+        try:
+            os.link(path, destination)
+            break
+        except FileExistsError:
+            index += 1
+            destination = run_dir / f"{label}.{index}"
+    path.unlink()
+
+
+def _publish_new(source: Path, final: Path) -> None:
+    """Publish source as final without ever replacing an existing file (hard link fails if it exists)."""
+    try:
+        os.link(source, final)
+    except FileExistsError as error:
+        raise GenerateError(f"{final} already exists; retain mode never overwrites it") from error
 
 
 def generate(
@@ -145,8 +157,16 @@ def generate(
     features: str = DEFAULT_FEATURES,
     retain_dir: Path | None = None,
 ) -> dict[str, str]:
-    """retain_dir: keep the intermediate CycloneDX files and any unfinished licence file there instead of deleting them."""
+    """retain_dir: keep the intermediate CycloneDX files and any unfinished licence file there instead of deleting them.
+
+    Retain mode works in an exclusively created private run directory under retain_dir, never overwrites
+    an existing retained file, and refuses to replace documents that already exist in out_dir.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
+    run_dir: Path | None = None
+    if retain_dir is not None:
+        retain_dir.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=retain_dir))
     check_lockfile(root, target, features)
     crates = profile_crates(root, target, features)
     workspace = _workspace_dirs(root)
@@ -154,7 +174,8 @@ def generate(
     for path in scratch:
         if path.exists():
             raise GenerateError(f"{path} already exists; remove it and retry")
-    pending = out_dir / f".{LICENCES_NAME}.tmp"
+    pending = (run_dir or out_dir) / f".{LICENCES_NAME}.tmp"
+    sbom_tmp = (run_dir or out_dir) / f".{SBOM_NAME}.tmp"
     try:
         # cyclonedx writes one file per workspace crate; only the root one is the SBOM.
         _run(
@@ -166,19 +187,32 @@ def generate(
         sbom = normalise_sbom((root / f"{TEMP_STEM}.json").read_text(encoding="utf-8"), root, crates)
     finally:
         for position, path in enumerate(scratch):
-            _dispose(path, retain_dir, f"{position:03d}-{path.parent.name}-{path.name}")
+            if run_dir is None:
+                path.unlink(missing_ok=True)
+            else:
+                _keep(path, run_dir, f"{position:03d}-{path.parent.name}-{path.name}")
     try:
         _run(
             ["cargo", "about", "generate", "--locked", "--fail", "-c", "dist/about.toml", *profile_flags(features),
              "--target", target, "-o", str(pending), "dist/about.hbs"],
             root,
         )
-        # Both documents are replaced together, so a failure never leaves a new one beside a stale one.
-        (out_dir / f".{SBOM_NAME}.tmp").write_text(sbom, encoding="utf-8")
-        os.replace(out_dir / f".{SBOM_NAME}.tmp", out_dir / SBOM_NAME)
-        os.replace(pending, out_dir / LICENCES_NAME)
+        sbom_tmp.write_text(sbom, encoding="utf-8")
+        if run_dir is None:
+            # Both documents are replaced together, so a failure never leaves a new one beside a stale one.
+            os.replace(sbom_tmp, out_dir / SBOM_NAME)
+            os.replace(pending, out_dir / LICENCES_NAME)
+        else:
+            _publish_new(sbom_tmp, out_dir / SBOM_NAME)
+            try:
+                _publish_new(pending, out_dir / LICENCES_NAME)
+            except GenerateError:
+                (out_dir / SBOM_NAME).unlink()  # our own just-created link; the content stays in run_dir
+                raise
     finally:
-        _dispose(pending, retain_dir, pending.name.lstrip("."))
+        if run_dir is None:
+            pending.unlink(missing_ok=True)
+            sbom_tmp.unlink(missing_ok=True)
     return {
         name: hashlib.sha256((out_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
