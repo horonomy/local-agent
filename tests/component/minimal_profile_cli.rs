@@ -1058,3 +1058,83 @@ fn agent_edits_work_when_the_config_directory_path_is_too_long_for_a_daemon_sock
     let listed = run_zeroclaw(&deep, &["agents", "list"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("longpath"));
 }
+
+fn stdout_of(args: &[&str]) -> String {
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = run_zeroclaw(config_dir.path(), args);
+    assert!(
+        output.status.success(),
+        "`zeroclaw {}` must succeed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8 stdout")
+}
+
+#[test]
+fn channel_help_does_not_advertise_channel_types_the_profile_cannot_add() {
+    for args in [
+        &["channel", "--help"][..],
+        &["channel", "add", "--help"][..],
+    ] {
+        let help = stdout_of(args).to_lowercase();
+        assert!(
+            help.contains("no channel runtime"),
+            "`zeroclaw {}` must say the profile has no channel runtime:\n{help}",
+            args.join(" ")
+        );
+        for channel_type in [
+            "telegram", "discord", "slack", "whatsapp", "imessage", "email",
+        ] {
+            assert!(
+                !help.contains(channel_type),
+                "`zeroclaw {}` must not mention `{channel_type}`:\n{help}",
+                args.join(" ")
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_markdown_help_does_not_name_the_upstream_product() {
+    let markdown = stdout_of(&["markdown-help"]);
+    assert!(
+        !markdown.contains("ZeroClaw"),
+        "markdown-help must name this product, not the upstream one"
+    );
+    assert!(markdown.contains("Local Agent"));
+}
+
+#[cfg(not(feature = "schema-export"))]
+#[test]
+fn completions_do_not_offer_markdown_schema_without_schema_export() {
+    for shell in ["zsh", "bash", "fish"] {
+        let script = stdout_of(&["completions", shell]);
+        assert!(
+            !script.contains("markdown-schema"),
+            "{shell} completions must not offer a command this build cannot run"
+        );
+    }
+}
+
+#[cfg(not(feature = "local-desktop"))]
+#[test]
+fn help_does_not_name_a_capture_layer_without_local_desktop() {
+    let help = stdout_of(&["--help"]).to_lowercase();
+    assert!(
+        !help.contains("capture layer"),
+        "a build without local-desktop has no capture layer:\n{help}"
+    );
+}
+
+#[test]
+fn help_subcommand_describes_itself() {
+    for args in [&["help", "--help"][..], &["help", "-h"][..]] {
+        let help = stdout_of(args);
+        assert!(
+            help.contains("Usage: zeroclaw help"),
+            "`zeroclaw {}` must describe the help command:\n{help}",
+            args.join(" ")
+        );
+    }
+}
