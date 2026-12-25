@@ -9185,6 +9185,48 @@ fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
     }
 }
 
+/// Help prose that describes surfaces the minimal profile does not have: the `config schema`
+/// pointer (the command is refused), the daemon/scheduler/channel freshness that `doctor` reports
+/// upstream, and the public tunnel offered by `onboard`. The commands and options themselves
+/// stay as they are. The replacement wording comes from the `cli-minimal-*` catalogue keys, so it
+/// follows the active locale and falls back to English like every other CLI string.
+#[cfg(feature = "local-agent-minimal")]
+fn mark_minimal_help_wording(mut cmd: clap::Command) -> clap::Command {
+    let text = |key: &str| zeroclaw_runtime::i18n::get_cli_string(key);
+    cmd = edit_at_path(cmd, &["config"], &|config| {
+        let pointer = text("cli-minimal-config-schema-pointer");
+        let long_about = config.get_long_about().map(|about| {
+            let about = about.to_string();
+            match &pointer {
+                Some(sentence) => about
+                    .replace(&format!(" {sentence}"), "")
+                    .replace(sentence.as_str(), ""),
+                None => about,
+            }
+        });
+        match long_about {
+            Some(about) => config.long_about(about),
+            None => config,
+        }
+    });
+    cmd = edit_at_path(
+        cmd,
+        &["doctor"],
+        &|doctor| match text("cli-minimal-doctor-about") {
+            // `--help` prefers a long description, which a language pack may supply for the
+            // upstream wording, so the note is the only description left.
+            Some(about) => doctor.about(about).long_about(None::<&str>),
+            None => doctor,
+        },
+    );
+    edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| match text(
+        "cli-minimal-onboard-tunnel-about",
+    ) {
+        Some(about) => tunnel.about(about).long_about(None::<&str>),
+        None => tunnel,
+    })
+}
+
 /// Marks the commands the minimal profile refuses so `--help` shows what is
 /// available and what is not, instead of advertising upstream functionality.
 #[cfg(feature = "local-agent-minimal")]
@@ -9223,6 +9265,7 @@ fn mark_minimal_unavailable(mut cmd: clap::Command) -> clap::Command {
         });
     }
     cmd = mark_cron_delivery_unavailable(cmd);
+    cmd = mark_minimal_help_wording(cmd);
     scrub_refused_examples(cmd)
 }
 
