@@ -47,8 +47,8 @@ class CatalogueTests(unittest.TestCase):
             self.assertNotIn("pass", item["status"].lower())
 
     def test_missing_citation_is_detected(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertTrue(cat.find_problems(Path(directory)))
+        directory = tempfile.mkdtemp(prefix="local-agent-journeys-")
+        self.assertTrue(cat.find_problems(Path(directory)))
 
     def test_unregistered_golden_case_and_missing_script_are_detected(self) -> None:
         base = next(j for j in cat.JOURNEYS if j.id == "MVP5-H7")

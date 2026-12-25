@@ -36,8 +36,8 @@ class CatalogueTests(unittest.TestCase):
                 self.assertIn("no CI job", journey.ci_gap)
 
     def test_missing_citation_is_detected(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertTrue(cat.find_problems(Path(directory)))
+        directory = tempfile.mkdtemp(prefix="local-agent-journeys-")
+        self.assertTrue(cat.find_problems(Path(directory)))
 
     def test_defined_not_run_needs_owner_action_and_no_tests(self) -> None:
         base = next(j for j in cat.JOURNEYS if j.classification == cat.DEFINED_NOT_RUN)
