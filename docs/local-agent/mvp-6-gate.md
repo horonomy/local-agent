@@ -72,18 +72,25 @@ the one-distribution rule in the section below for MVP 6.0.
 - **Unchanged.** Release, tag, publication and promotion need the founder's separate approval; #163 stays
   a draft.
 
-## Release scope and capability baseline
+## Release scope and capability baseline (2026-12-24; distribution choice historical)
 
 Decided by the owner's clarification of 2026-12-24 (recorded on HORO-2412). It restates the
 existing product positioning; it is not a new direction. Local Agent keeps the capability baseline
 of MVP 0.0 to 5.0: a smaller archive is not a smaller product.
 
-- **One distribution** (superseded for MVP 6.0 by the 2026-12-25 decision above; kept as history). B, `--no-default-features --features local-agent-minimal,local-browser,local-desktop`,
-  the feature set the MVP-4.0 and MVP-5.0 archives were built with. From RC11 on, candidates are
-  built and verified for B only.
-- **A is the base profile, not a distribution.** `local-agent-minimal` alone remains the verification
-  baseline for the no-inbound-surface claims. No release candidate is prepared for it. The RC6 to RC10
-  evidence for A stays as recorded.
+The two distribution bullets below ("One distribution" and "A is the base profile") record the
+2026-12-24 plan and are **historical**: for MVP 6.0 the 2026-12-25 decision above makes A the shipped
+distribution and defers B. The excluded-functionality, shipped-capability and evidence bullets are
+unchanged.
+
+- **One distribution** (2026-12-24 plan, superseded for MVP 6.0 by the 2026-12-25 decision above; kept as
+  history). B, `--no-default-features --features local-agent-minimal,local-browser,local-desktop`,
+  was the feature set the MVP-4.0 and MVP-5.0 archives were built with. That plan was that, from RC11 on,
+  candidates would be built and verified for B only.
+- **A as the base profile (2026-12-24 plan, superseded for MVP 6.0; kept as history).** `local-agent-minimal`
+  alone was the verification baseline for the no-inbound-surface claims and no release candidate was to be
+  prepared for it. For MVP 6.0, A is the shipped distribution (RC11-A). The RC6 to RC10 evidence for A
+  stays as recorded.
 - **Intentionally excluded upstream functionality, unchanged:** the gateway, ACP bridge, messaging
   channels, daemon listeners, relay and enrollment, embedded web UI, voice wake, tunnels, the `service`
   commands, `update`, `locales fetch`, hardware flashing, and the desktop companion application
@@ -92,7 +99,7 @@ of MVP 0.0 to 5.0: a smaller archive is not a smaller product.
   Skills, browser automation (`browser`), scoped desktop input (`computer_use`), screenshot and
   recording (`capture`, all off until configured and granted), and diagnostics. The desktop companion
   application is a different thing from desktop interaction.
-- **Names.** `local-agent-minimal` names the base profile. The `local-agent-minimal-` archive and
+- **Names.** `local-agent-minimal` names profile A, the MVP 6.0 distribution (the base profile in the earlier plan). The `local-agent-minimal-` archive and
   install-directory prefix is the name used since MVP 1.0 and is kept so upgrades and uninstalls keep
   working; it does not describe the contents. The README, the book introduction, Core Capabilities, the
   browser page, the profile page and the default feature set of `generate_release_docs.py` now say so.
