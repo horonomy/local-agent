@@ -33,8 +33,9 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 chardetng = "0.1"
 console = "0.16"
-# croner replaces the cron crate: cron 0.15-0.17 and chrono-tz depend on chrono, which is
-# unmaintained (RUSTSEC-2026-0543/0555). The jiff feature keeps chrono out of the schedule path.
+# croner replaces the cron crate: cron (every version) and chrono-tz depend on chrono, which is
+# unmaintained. This removes chrono-tz (RUSTSEC-2026-0555) and the cron dependency; chrono itself
+# (RUSTSEC-2026-0543) is still used across the workspace and is removed by later slices.
 croner = { version = "5.1", default-features = false, features = ["std", "jiff"] }
 jiff = "1"
 # Raw-mode terminal secret input (cli_input::SecretInput). Blocking
