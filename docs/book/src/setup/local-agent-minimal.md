@@ -5,13 +5,12 @@ the Agent Loop (plan, act, observe), memory, tools, MCP and CLI chat only. It is
 profile selected by Local Agent MVP 1.0 (HORO-2381) and the one ADR-0001 refers to
 as the composed validation profile.
 
-This page describes the `local-agent-minimal` feature, the base profile: no inbound surface.
-It is not the name of what ships. The Local Agent distribution is this profile built together
-with `local-browser` and `local-desktop` (the feature set of the MVP-4.0 and MVP-5.0 artifacts),
-which add the opt-in `browser`, `computer_use` and `capture` tools and no inbound surface; see
-[Browser, desktop control and capture](../local-agent/browser-computer-use.md). A statement on
-this page that something is "not in this profile" means the base profile; check the pages named
-above for the distribution. The archive and install-directory prefix `local-agent-minimal-` is the
+This page describes the `local-agent-minimal` feature, profile A: no inbound surface. For MVP 6.0
+it is the shipped distribution (RC11-A). The B feature set builds this profile together with
+`local-browser` and `local-desktop` (the feature set of the MVP-4.0 and MVP-5.0 artifacts), which
+add the opt-in `browser`, `computer_use` and `capture` tools and no inbound surface; B is deferred
+to a later release, see [Browser, desktop control and capture](../local-agent/browser-computer-use.md).
+A statement on this page that something is "not in this profile" means profile A. The archive and install-directory prefix `local-agent-minimal-` is the
 name used since MVP 1.0 and is kept so upgrades and uninstalls keep working.
 
 ## Build and run
