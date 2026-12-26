@@ -208,6 +208,60 @@ class Generate(unittest.TestCase):
     def test_retain_mode_refuses_a_manifest_when_the_lockfile_changed_during_generation(self) -> None:
         self._assert_drift_refused(("c" * 40, False, b"other lock"), "changed during generation")
 
+    def _consume(self, root: Path, run: Path) -> dict[str, str]:
+        """Run the packager's candidate preflight on a generator run directory, with consistent build evidence."""
+        import release_inputs as ri
+
+        binary = root / "zeroclaw"
+        binary.write_bytes(b"binary")
+        evidence = root / "build-evidence.json"
+        evidence.write_text(
+            json.dumps({
+                "schema": 1, "source_sha": "c" * 40, "target": "aarch64-apple-darwin", "features": ri.PROFILE_A_FEATURES,
+                "profile": "dist", "cargo_lock_sha256": ri.sha256_bytes(b"lock"), "tracked_dirty": False,
+                "binary_sha256": ri.sha256_bytes(b"binary"),
+            }),
+            encoding="utf-8",
+        )
+        return ri.check_candidate(run, evidence, binary, "aarch64-apple-darwin", "c" * 40)
+
+    def test_the_output_of_a_failed_licence_step_is_refused_by_the_candidate_preflight(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(root, out, about_fails=True)
+        (run,) = self._run_dirs(out)
+        with self.assertRaisesRegex(ri.PreflightError, "manifest"):
+            self._consume(root, run)
+
+    def test_the_documents_kept_after_source_drift_are_refused_by_the_candidate_preflight(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(root, out, states=[("c" * 40, False, b"lock"), ("d" * 40, False, b"lock")])
+        (run,) = self._run_dirs(out)
+        self.assertTrue((run / grd.SBOM_NAME).is_file() and (run / grd.LICENCES_NAME).is_file())
+        with self.assertRaisesRegex(ri.PreflightError, "manifest"):
+            self._consume(root, run)
+
+    def test_only_the_complete_run_is_consumable_when_a_failed_run_shares_the_out_dir(self) -> None:
+        import release_inputs as ri
+
+        failed_root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(failed_root, out, about_fails=True)
+        (failed_run,) = self._run_dirs(out)
+        good_root = Path(retained_dir())
+        good = self._run_retained(good_root, out)
+        good_run = Path(good["output_dir"])
+        self.assertNotEqual(good_run, failed_run)
+        self.assertEqual(self._consume(good_root, good_run)["source_sha"], "c" * 40)
+        with self.assertRaises(ri.PreflightError):
+            self._consume(failed_root, failed_run)
+        self.assertFalse((failed_run / ri.MANIFEST_NAME).exists())
+
     def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
         root, out = self._fixture()
         with self.assertRaises(grd.GenerateError):
