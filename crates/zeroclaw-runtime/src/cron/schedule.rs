@@ -496,4 +496,152 @@ mod tests {
             assert_ne!(next_local, next_utc);
         }
     }
+    /// Frozen next-run vectors captured from the `cron` 0.15 + `chrono-tz` implementation.
+    /// They pin schedule semantics (weekday numbering, DOM+DOW AND, DST gap/overlap, strictly
+    /// after `from`) so that replacing the cron library keeps behavior. Named zones only: the
+    /// system-local zone would make them host-dependent.
+    #[test]
+    fn golden_next_run_vectors() {
+        let vectors: &[(&str, &str, &str, &str)] = &[
+            (
+                "0 9 * * 1-5",
+                "America/New_York",
+                "2026-02-16T14:00:00Z",
+                "2026-02-17T14:00:00Z",
+            ),
+            (
+                "0 9 * * 1-5",
+                "America/New_York",
+                "2026-02-16T13:59:59Z",
+                "2026-02-16T14:00:00Z",
+            ),
+            (
+                "30 2 * * *",
+                "America/New_York",
+                "2026-03-07T12:00:00Z",
+                "2026-03-09T06:30:00Z",
+            ),
+            (
+                "30 1 * * *",
+                "America/New_York",
+                "2026-10-31T12:00:00Z",
+                "2026-11-01T05:30:00Z",
+            ),
+            (
+                "30 1 * * *",
+                "America/New_York",
+                "2026-11-01T05:30:00Z",
+                "2026-11-02T06:30:00Z",
+            ),
+            (
+                "0 0 13 * 5",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2026-02-13T05:00:00Z",
+            ),
+            (
+                "0 0 1 * 0",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2026-02-01T05:00:00Z",
+            ),
+            (
+                "0 0 0 * * 1",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2026-02-01T05:00:00Z",
+            ),
+            (
+                "0 0 0 * * 7",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2026-02-07T05:00:00Z",
+            ),
+            (
+                "0 0 0 * * 1-7",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2026-02-01T05:00:00Z",
+            ),
+            (
+                "0 0 9 1 6 * 2028",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2028-06-01T13:00:00Z",
+            ),
+            (
+                "0 0 9 29 2 * 2028",
+                "America/New_York",
+                "2026-02-01T00:00:00Z",
+                "2028-02-29T14:00:00Z",
+            ),
+            (
+                "*/15 * * * *",
+                "America/New_York",
+                "2026-02-16T14:07:00Z",
+                "2026-02-16T14:15:00Z",
+            ),
+            (
+                "0 */6 * * *",
+                "America/New_York",
+                "2026-02-16T14:00:00Z",
+                "2026-02-16T17:00:00Z",
+            ),
+            (
+                "0 0 9 ? * MON-FRI",
+                "America/New_York",
+                "2026-02-14T00:00:00Z",
+                "2026-02-16T14:00:00Z",
+            ),
+            (
+                "0 9 * * mon,wed,fri",
+                "America/New_York",
+                "2026-02-16T15:00:00Z",
+                "2026-02-18T14:00:00Z",
+            ),
+            (
+                "0 9 * * 5-0",
+                "America/New_York",
+                "2026-02-16T15:00:00Z",
+                "2026-02-20T14:00:00Z",
+            ),
+            (
+                "0 0 1 1 *",
+                "America/New_York",
+                "2026-12-31T12:00:00Z",
+                "2027-01-01T05:00:00Z",
+            ),
+            (
+                "*/10 * * * * *",
+                "America/New_York",
+                "2026-02-16T14:00:05Z",
+                "2026-02-16T14:00:10Z",
+            ),
+            (
+                "0 9 * * *",
+                "Asia/Kolkata",
+                "2026-02-16T00:00:00Z",
+                "2026-02-16T03:30:00Z",
+            ),
+            (
+                "0 0 31 * *",
+                "UTC",
+                "2026-04-01T00:00:00Z",
+                "2026-05-31T00:00:00Z",
+            ),
+        ];
+        for (expr, tz, from, expected) in vectors {
+            let from: DateTime<Utc> = from.parse().unwrap();
+            let schedule = Schedule::Cron {
+                expr: (*expr).into(),
+                tz: Some((*tz).into()),
+            };
+            let next = next_run_for_schedule(&schedule, from).unwrap();
+            assert_eq!(
+                next,
+                expected.parse::<DateTime<Utc>>().unwrap(),
+                "expr {expr:?} tz {tz} from {from}"
+            );
+        }
+    }
 }
