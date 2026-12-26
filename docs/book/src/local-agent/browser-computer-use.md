@@ -1,6 +1,6 @@
 # Browser, desktop control and capture
 
-These are opt-in Local Agent capabilities, shipped since MVP 4.0. They are part of the Local Agent distribution, which is built with `local-agent-minimal,local-browser,local-desktop` (the MVP-4.0 and MVP-5.0 artifacts and the MVP-6.0 B candidates from RC7; RC11 onward are B only). They are separate Cargo features from the `local-agent-minimal` base profile and are not in the upstream default build. They are disabled until configured and granted. Only `computer_use` and `capture` on macOS have been exercised against a real window; nothing has been run against a real browser session (see [Not verified](#not-verified)).
+These are opt-in Local Agent capabilities, shipped since MVP 4.0 in the B feature set `local-agent-minimal,local-browser,local-desktop` (the MVP-4.0 and MVP-5.0 artifacts and the MVP-6.0 B candidates RC7 to RC10). For MVP 6.0 they are deferred: the shipped distribution is profile A (`local-agent-minimal`, RC11-A) and does not include them, and B can still be built from source. They are separate Cargo features from the `local-agent-minimal` base profile and are not in the upstream default build. They are disabled until configured and granted. Only `computer_use` and `capture` on macOS have been exercised against a real window; nothing has been run against a real browser session (see [Not verified](#not-verified)).
 
 | Capability | Tool | Build feature | Config section |
 |---|---|---|---|

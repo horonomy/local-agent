@@ -1,6 +1,6 @@
 # Core Capabilities
 
-What the Local Agent distribution contains: the `local-agent-minimal` base profile built with `local-browser` and `local-desktop`. Each item is backed by [Minimal runtime profile](../setup/local-agent-minimal.md) or by the source it names.
+What the MVP 6.0 Local Agent distribution contains: the `local-agent-minimal` profile (A). The rows for browser automation, scoped desktop input and screenshot and recording describe the deferred B feature set (`local-browser`, `local-desktop`) and are not in MVP 6.0. Each item is backed by [Minimal runtime profile](../setup/local-agent-minimal.md) or by the source it names.
 
 | Capability | What you get |
 | --- | --- |

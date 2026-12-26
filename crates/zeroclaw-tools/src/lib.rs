@@ -41,6 +41,7 @@ mod computer_use_macos;
 pub mod content_search;
 pub mod data_management;
 pub mod discord_search;
+#[cfg(feature = "email-tools")]
 pub mod email_imap;
 #[cfg(feature = "tools-external")]
 pub mod email_read;
