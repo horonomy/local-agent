@@ -113,7 +113,9 @@ class Generate(unittest.TestCase):
                 grd.generate(root / "out", "aarch64-apple-darwin", root)
         self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
 
-    def _run_retained(self, root: Path, out: Path, about_fails: bool = False) -> dict[str, str]:
+    def _run_retained(
+        self, root: Path, out: Path, about_fails: bool = False, states: list[tuple[str, bool, bytes]] | None = None
+    ) -> dict[str, str]:
         def fake_run(argv: list[str], cwd: Path) -> None:
             if argv[1] == "cyclonedx":
                 (root / f"{grd.TEMP_STEM}.json").write_text("{}", encoding="utf-8")
@@ -122,9 +124,10 @@ class Generate(unittest.TestCase):
                 if about_fails:
                     raise grd.GenerateError("cargo about failed")
 
+        source_patch = {"side_effect": states} if states else {"return_value": ("c" * 40, False, b"lock")}
         with (
             mock.patch.object(grd, "check_lockfile"),
-            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
+            mock.patch.object(grd, "source_state", **source_patch),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd, "_run", side_effect=fake_run),
@@ -175,6 +178,35 @@ class Generate(unittest.TestCase):
             encoding="utf-8",
         )
         ri.check_candidate(run, evidence, binary, "aarch64-apple-darwin", "c" * 40)
+
+    def test_retain_mode_writes_the_manifest_when_the_source_state_is_unchanged_after_generation(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        same = ("c" * 40, False, b"lock")
+        result = self._run_retained(root, out, states=[same, same])
+        self.assertTrue((Path(result["output_dir"]) / ri.MANIFEST_NAME).is_file())
+
+    def _assert_drift_refused(self, after: tuple[str, bool, bytes], what: str) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaisesRegex(grd.GenerateError, what):
+            self._run_retained(root, out, states=[("c" * 40, False, b"lock"), after])
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
+        self.assertFalse((run / ri.MANIFEST_NAME).exists())
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+
+    def test_retain_mode_refuses_a_manifest_when_the_commit_changed_during_generation(self) -> None:
+        self._assert_drift_refused(("d" * 40, False, b"lock"), "changed during generation")
+
+    def test_retain_mode_refuses_a_manifest_when_the_tree_became_dirty_during_generation(self) -> None:
+        self._assert_drift_refused(("c" * 40, True, b"lock"), "changed during generation")
+
+    def test_retain_mode_refuses_a_manifest_when_the_lockfile_changed_during_generation(self) -> None:
+        self._assert_drift_refused(("c" * 40, False, b"other lock"), "changed during generation")
 
     def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
         root, out = self._fixture()
