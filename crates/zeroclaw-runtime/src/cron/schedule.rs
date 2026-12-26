@@ -15,6 +15,8 @@ pub fn parse_normalized_expression(normalized: &str) -> Result<croner::Cron> {
         .seconds(Seconds::Required)
         .dom_and_dow(true)
         .alternative_weekdays(true)
+        // cron 0.15 accepted `0/15` (start at 0, step 15); keep stored expressions valid.
+        .sloppy_ranges(true)
         .build()
         .parse(normalized)
         .map_err(anyhow::Error::from)
@@ -672,6 +674,19 @@ mod tests {
                 "UTC",
                 "2026-04-01T00:00:00Z",
                 "2026-05-31T00:00:00Z",
+            ),
+            // Single-value steps (`start/step`) keep their cron 0.15 meaning.
+            (
+                "0/15 * * * *",
+                "America/New_York",
+                "2026-02-16T14:07:00Z",
+                "2026-02-16T14:15:00Z",
+            ),
+            (
+                "0 0/5 * * * *",
+                "America/New_York",
+                "2026-02-16T14:07:00Z",
+                "2026-02-16T14:10:00Z",
             ),
         ];
         let mut mismatches = Vec::new();

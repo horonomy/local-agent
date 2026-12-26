@@ -37,7 +37,8 @@ console = "0.16"
 # unmaintained. This removes chrono-tz (RUSTSEC-2026-0555) and the cron dependency; chrono itself
 # (RUSTSEC-2026-0543) is still used across the workspace and is removed by later slices.
 croner = { version = "5.1", default-features = false, features = ["std", "jiff"] }
-jiff = "1"
+# The embedded zone database keeps named zones independent of the host (chrono-tz embedded one).
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 # Raw-mode terminal secret input (cli_input::SecretInput). Blocking
 # `event::read()` only — no EventStream, so default features suffice.
 crossterm = "0.29"
