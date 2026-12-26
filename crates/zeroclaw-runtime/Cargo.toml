@@ -31,10 +31,12 @@ cap-std = "4"
 cap-fs-ext = "4"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
-chrono-tz = "0.10"
 chardetng = "0.1"
 console = "0.16"
-cron = "0.15"
+# croner replaces the cron crate: cron 0.15-0.17 and chrono-tz depend on chrono, which is
+# unmaintained (RUSTSEC-2026-0543/0555). The jiff feature keeps chrono out of the schedule path.
+croner = { version = "5.1", default-features = false, features = ["std", "jiff"] }
+jiff = "1"
 # Raw-mode terminal secret input (cli_input::SecretInput). Blocking
 # `event::read()` only — no EventStream, so default features suffice.
 crossterm = "0.29"

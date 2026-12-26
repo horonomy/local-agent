@@ -1,47 +1,89 @@
 use crate::cron::Schedule;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use cron::Schedule as CronExprSchedule;
-use std::str::FromStr;
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use croner::parser::{CronParser, Seconds};
+use jiff::tz::TimeZone as JiffTimeZone;
+use jiff::{Timestamp, ZonedDateTime};
+
+/// Parse a normalized (6- or 7-field, cron-crate weekday numbering) expression.
+///
+/// Quartz weekday mode matches the numbering `normalize_expression` produces
+/// (1 = Sunday .. 7 = Saturday), and `dom_and_dow` keeps the cron crate's rule that a
+/// day-of-month and a day-of-week field must both match.
+pub fn parse_normalized_expression(normalized: &str) -> Result<croner::Cron> {
+    CronParser::builder()
+        .seconds(Seconds::Required)
+        .dom_and_dow(true)
+        .alternative_weekdays(true)
+        .build()
+        .parse(normalized)
+        .map_err(anyhow::Error::from)
+}
+
+/// First occurrence strictly after `from`, evaluated in UTC (used by schedules that carry no zone).
+pub fn next_occurrence_utc(cron: &croner::Cron, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let nanos = from.timestamp_nanos_opt()?;
+    let start = Timestamp::from_nanosecond(i128::from(nanos))
+        .ok()?
+        .to_zoned_datetime(JiffTimeZone::UTC);
+    let next = cron.find_next_occurrence(&start, false).ok()?;
+    let next_nanos = i64::try_from(next.timestamp().as_nanosecond()).ok()?;
+    Some(Utc.timestamp_nanos(next_nanos))
+}
+
+/// RFC 3339 text of `at` shifted to the IANA zone `tz`, or `None` for an unknown zone.
+/// jiff only supplies the zone's UTC offset at that instant; chrono formats the text so the
+/// output stays byte-identical to the previous `with_timezone(..).to_rfc3339()`.
+pub fn rfc3339_in_zone(tz: &str, at: DateTime<Utc>) -> Option<String> {
+    let zone = JiffTimeZone::get(tz).ok()?;
+    let nanos = at.timestamp_nanos_opt()?;
+    let timestamp = Timestamp::from_nanosecond(i128::from(nanos)).ok()?;
+    let offset = chrono::FixedOffset::east_opt(zone.to_offset(timestamp).seconds())?;
+    Some(at.with_timezone(&offset).to_rfc3339())
+}
+
+fn next_cron_occurrence(
+    expr: &str,
+    normalized: &str,
+    tz: Option<&str>,
+    from: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    let cron = parse_normalized_expression(normalized)
+        .with_context(|| format!("Invalid cron expression: {expr}"))?;
+    let zone = match tz {
+        Some(name) => JiffTimeZone::get(name)
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("Invalid IANA timezone: {name}"))?,
+        // Default to OS local timezone so schedules match user
+        // expectations instead of always using UTC.
+        None => JiffTimeZone::system(),
+    };
+    let nanos = from
+        .timestamp_nanos_opt()
+        .context("schedule start is outside the supported time range")?;
+    let start: ZonedDateTime = Timestamp::from_nanosecond(i128::from(nanos))
+        .context("schedule start is outside the supported time range")?
+        .to_zoned_datetime(zone);
+    let next = cron.find_next_occurrence(&start, false).map_err(|_| {
+        ::zeroclaw_log::record!(
+            WARN,
+            ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Fail)
+                .with_outcome(::zeroclaw_log::EventOutcome::Failure)
+                .with_attrs(::serde_json::json!({"expr": expr})),
+            "cron schedule: no future occurrence for expression"
+        );
+        anyhow::Error::msg(format!("No future occurrence for expression: {expr}"))
+    })?;
+    let next_nanos = i64::try_from(next.timestamp().as_nanosecond())
+        .context("next occurrence is outside the supported time range")?;
+    Ok(Utc.timestamp_nanos(next_nanos))
+}
 
 pub fn next_run_for_schedule(schedule: &Schedule, from: DateTime<Utc>) -> Result<DateTime<Utc>> {
     match schedule {
         Schedule::Cron { expr, tz } => {
             let normalized = normalize_expression(expr)?;
-            let cron = CronExprSchedule::from_str(&normalized)
-                .with_context(|| format!("Invalid cron expression: {expr}"))?;
-
-            if let Some(tz_name) = tz {
-                let timezone = chrono_tz::Tz::from_str(tz_name)
-                    .with_context(|| format!("Invalid IANA timezone: {tz_name}"))?;
-                let localized_from = from.with_timezone(&timezone);
-                let next_local = cron.after(&localized_from).next().ok_or_else(|| {
-                    ::zeroclaw_log::record!(
-                        WARN,
-                        ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Fail)
-                            .with_outcome(::zeroclaw_log::EventOutcome::Failure)
-                            .with_attrs(::serde_json::json!({"expr": expr})),
-                        "cron schedule: no future occurrence for expression"
-                    );
-                    anyhow::Error::msg(format!("No future occurrence for expression: {expr}"))
-                })?;
-                Ok(next_local.with_timezone(&Utc))
-            } else {
-                // Default to OS local timezone so schedules match user
-                // expectations instead of always using UTC.
-                let local_from = from.with_timezone(&chrono::Local);
-                let next_local = cron.after(&local_from).next().ok_or_else(|| {
-                    ::zeroclaw_log::record!(
-                        WARN,
-                        ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Fail)
-                            .with_outcome(::zeroclaw_log::EventOutcome::Failure)
-                            .with_attrs(::serde_json::json!({"expr": expr})),
-                        "cron schedule: no future occurrence for expression"
-                    );
-                    anyhow::Error::msg(format!("No future occurrence for expression: {expr}"))
-                })?;
-                Ok(next_local.with_timezone(&Utc))
-            }
+            next_cron_occurrence(expr, &normalized, tz.as_deref(), from)
         }
         Schedule::At { at } => Ok(*at),
         Schedule::Every { every_ms } => {
@@ -515,11 +557,13 @@ mod tests {
                 "2026-02-16T13:59:59Z",
                 "2026-02-16T14:00:00Z",
             ),
+            // DST gap (02:30 does not exist on 2026-03-08). The cron crate skipped the whole
+            // day; croner runs a fixed-time job once, at the end of the gap (03:00 EDT).
             (
                 "30 2 * * *",
                 "America/New_York",
                 "2026-03-07T12:00:00Z",
-                "2026-03-09T06:30:00Z",
+                "2026-03-08T07:00:00Z",
             ),
             (
                 "30 1 * * *",
@@ -630,6 +674,7 @@ mod tests {
                 "2026-05-31T00:00:00Z",
             ),
         ];
+        let mut mismatches = Vec::new();
         for (expr, tz, from, expected) in vectors {
             let from: DateTime<Utc> = from.parse().unwrap();
             let schedule = Schedule::Cron {
@@ -637,11 +682,13 @@ mod tests {
                 tz: Some((*tz).into()),
             };
             let next = next_run_for_schedule(&schedule, from).unwrap();
-            assert_eq!(
-                next,
-                expected.parse::<DateTime<Utc>>().unwrap(),
-                "expr {expr:?} tz {tz} from {from}"
-            );
+            let expected: DateTime<Utc> = expected.parse().unwrap();
+            if next != expected {
+                mismatches.push(format!(
+                    "expr {expr:?} tz {tz} from {from}: got {next}, expected {expected}"
+                ));
+            }
         }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 }
