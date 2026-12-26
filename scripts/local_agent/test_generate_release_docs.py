@@ -14,6 +14,11 @@ import package_archive as pa
 ROOT = Path("/build/host/checkout")
 
 
+def retained_dir() -> str:
+    """A fresh fixture directory that is kept after the run (never deleted by the test)."""
+    return tempfile.mkdtemp(prefix="local-agent-release-docs-")
+
+
 def sbom(serial: str, timestamp: str) -> str:
     return json.dumps(
         {
@@ -79,62 +84,139 @@ class FilterToProfile(unittest.TestCase):
 
 class Generate(unittest.TestCase):
     def test_a_missing_tool_is_a_clear_error_and_leaves_no_scratch_files(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "Cargo.toml").write_text("", encoding="utf-8")
-            with (
-                mock.patch.object(grd, "check_lockfile"),
-                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
-                mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
-                mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
-            ):
-                with self.assertRaisesRegex(grd.GenerateError, "not installed"):
-                    grd.generate(root / "out", "aarch64-apple-darwin", root)
-            self.assertEqual(sorted(p.name for p in root.iterdir() if p.name != "out"), ["Cargo.toml"])
+        tmp = retained_dir()
+        root = Path(tmp)
+        (root / "Cargo.toml").write_text("", encoding="utf-8")
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+            mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
+        ):
+            with self.assertRaisesRegex(grd.GenerateError, "not installed"):
+                grd.generate(root / "out", "aarch64-apple-darwin", root)
+        self.assertEqual(sorted(p.name for p in root.iterdir() if p.name != "out"), ["Cargo.toml"])
 
     def test_a_leftover_scratch_file_is_refused_not_overwritten(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            leftover = root / f"{grd.TEMP_STEM}.json"
-            leftover.write_text("keep", encoding="utf-8")
-            with (
-                mock.patch.object(grd, "check_lockfile"),
-                mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
-                mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
-            ):
-                with self.assertRaisesRegex(grd.GenerateError, "already exists"):
-                    grd.generate(root / "out", "aarch64-apple-darwin", root)
-            self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
+        tmp = retained_dir()
+        root = Path(tmp)
+        leftover = root / f"{grd.TEMP_STEM}.json"
+        leftover.write_text("keep", encoding="utf-8")
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+        ):
+            with self.assertRaisesRegex(grd.GenerateError, "already exists"):
+                grd.generate(root / "out", "aarch64-apple-darwin", root)
+        self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
+
+    def _run_retained(self, root: Path, out: Path, about_fails: bool = False) -> dict[str, str]:
+        def fake_run(argv: list[str], cwd: Path) -> None:
+            if argv[1] == "cyclonedx":
+                (root / f"{grd.TEMP_STEM}.json").write_text("{}", encoding="utf-8")
+            else:
+                Path(argv[argv.index("-o") + 1]).write_text("licences", encoding="utf-8")
+                if about_fails:
+                    raise grd.GenerateError("cargo about failed")
+
+        with (
+            mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
+            mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
+            mock.patch.object(grd, "_run", side_effect=fake_run),
+            mock.patch.object(grd, "normalise_sbom", return_value="{}"),
+            mock.patch.object(Path, "unlink", side_effect=AssertionError("retain mode must not unlink")),
+            mock.patch.object(grd.os, "replace", side_effect=AssertionError("retain mode must not replace")),
+            mock.patch.object(grd.os, "remove", side_effect=AssertionError("retain mode must not remove")),
+        ):
+            return grd.generate(out, "aarch64-apple-darwin", root, retain=True)
+
+    def _fixture(self) -> tuple[Path, Path]:
+        root = Path(retained_dir())
+        return root, root / "out"
+
+    @staticmethod
+    def _run_dirs(out: Path) -> list[Path]:
+        return sorted(p for p in out.iterdir() if p.name.startswith("run-"))
+
+    def test_retain_mode_leaves_the_scratch_file_in_the_checkout_and_writes_both_documents_privately(self) -> None:
+        root, out = self._fixture()
+        result = self._run_retained(root, out)
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+        (run,) = self._run_dirs(out)
+        self.assertEqual(result["output_dir"], str(run))
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
+        self.assertEqual(oct(run.stat().st_mode & 0o777), "0o700")
+
+    def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
+        root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(root, out, about_fails=True)
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertFalse((run / grd.SBOM_NAME).exists())
+
+    def test_a_reused_out_dir_keeps_earlier_documents_and_gets_a_new_private_directory(self) -> None:
+        root, out = self._fixture()
+        out.mkdir()
+        (out / grd.SBOM_NAME).write_text("sentinel sbom", encoding="utf-8")
+        (out / grd.LICENCES_NAME).write_text("sentinel licences", encoding="utf-8")
+        self._run_retained(root, out)
+        self.assertEqual((out / grd.SBOM_NAME).read_text(encoding="utf-8"), "sentinel sbom")
+        self.assertEqual((out / grd.LICENCES_NAME).read_text(encoding="utf-8"), "sentinel licences")
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+
+    def test_a_second_run_in_the_same_checkout_is_refused_and_keeps_the_first_outputs(self) -> None:
+        root, out = self._fixture()
+        self._run_retained(root, out)
+        with self.assertRaisesRegex(grd.GenerateError, "already exists"):
+            self._run_retained(root, out)
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+
+    def test_two_runs_in_different_checkouts_share_an_out_dir_without_collision(self) -> None:
+        first, out = self._fixture()
+        second = Path(retained_dir())
+        self._run_retained(first, out)
+        self._run_retained(second, out)
+        runs = self._run_dirs(out)
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
 
 
 class ArchiveContainsGeneratedFiles(unittest.TestCase):
     def test_a_build_without_the_generated_files_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root, generated = base / "repo", base / "generated"
-            root.mkdir()
-            generated.mkdir()
-            for name in pa.LICENCE_FILES:
-                (root / name).write_text("x\n", encoding="utf-8")
-            binary = base / "bin"
-            binary.write_bytes(b"\x7fELF")
-            with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
-                pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        tmp = retained_dir()
+        base = Path(tmp)
+        root, generated = base / "repo", base / "generated"
+        root.mkdir()
+        generated.mkdir()
+        for name in pa.LICENCE_FILES:
+            (root / name).write_text("x\n", encoding="utf-8")
+        binary = base / "bin"
+        binary.write_bytes(b"\x7fELF")
+        with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
+            pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
 
     def test_the_generated_files_are_packed_from_the_generated_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root, generated = base / "repo", base / "generated"
-            root.mkdir()
-            generated.mkdir()
-            for name in pa.LICENCE_FILES:
-                (root / name).write_text("x\n", encoding="utf-8")
-            for name in pa.GENERATED_FILES:
-                (generated / name).write_text(f"{name} body\n", encoding="utf-8")
-            binary = base / "bin"
-            binary.write_bytes(b"\x7fELF")
-            built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
-            self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
+        tmp = retained_dir()
+        base = Path(tmp)
+        root, generated = base / "repo", base / "generated"
+        root.mkdir()
+        generated.mkdir()
+        for name in pa.LICENCE_FILES:
+            (root / name).write_text("x\n", encoding="utf-8")
+        for name in pa.GENERATED_FILES:
+            (generated / name).write_text(f"{name} body\n", encoding="utf-8")
+        binary = base / "bin"
+        binary.write_bytes(b"\x7fELF")
+        built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
 
 
 if __name__ == "__main__":
@@ -143,24 +225,19 @@ if __name__ == "__main__":
 
 class ProfileFlags(unittest.TestCase):
     def test_default_is_the_shipped_feature_set(self) -> None:
-        # The MVP-4.0 and MVP-5.0 archives were built with these three features, so the SBOM and the
-        # licence bundle describe the browser and desktop dependencies of the distribution by default.
+        # MVP 6.0 ships profile A (founder decision of 2026-12-25), so the SBOM and the licence bundle
+        # describe profile A by default. The MVP-4.0 and MVP-5.0 archives used the B feature set.
         self.assertEqual(
             grd.profile_flags(grd.DEFAULT_FEATURES),
-            ("--no-default-features", "--features", "local-agent-minimal,local-browser,local-desktop"),
-        )
-
-    def test_the_default_is_a_superset_of_the_base_profile(self) -> None:
-        self.assertEqual(
-            set(grd.DEFAULT_FEATURES.split(",")),
-            {"local-agent-minimal", "local-browser", "local-desktop"},
-        )
-
-    def test_the_base_profile_alone_is_still_selectable(self) -> None:
-        self.assertEqual(
-            grd.profile_flags("local-agent-minimal"),
             ("--no-default-features", "--features", "local-agent-minimal"),
         )
+
+    def test_the_default_is_exactly_profile_a(self) -> None:
+        self.assertEqual(set(grd.DEFAULT_FEATURES.split(",")), {"local-agent-minimal"})
+
+    def test_the_deferred_b_feature_set_is_still_selectable(self) -> None:
+        b = "local-agent-minimal,local-browser,local-desktop"
+        self.assertEqual(grd.profile_flags(b), ("--no-default-features", "--features", b))
 
     def test_a_build_passes_its_own_feature_list(self) -> None:
         features = "local-agent-minimal,local-browser,local-desktop"
