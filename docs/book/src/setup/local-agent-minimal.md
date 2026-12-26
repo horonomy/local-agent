@@ -5,6 +5,14 @@ the Agent Loop (plan, act, observe), memory, tools, MCP and CLI chat only. It is
 profile selected by Local Agent MVP 1.0 (HORO-2381) and the one ADR-0001 refers to
 as the composed validation profile.
 
+This page describes the `local-agent-minimal` feature, profile A: no inbound surface. For MVP 6.0
+it is the shipped distribution (RC11-A). The B feature set builds this profile together with
+`local-browser` and `local-desktop` (the feature set of the MVP-4.0 and MVP-5.0 artifacts), which
+add the opt-in `browser`, `computer_use` and `capture` tools and no inbound surface; B is deferred
+to a later release, see [Browser, desktop control and capture](../local-agent/browser-computer-use.md).
+A statement on this page that something is "not in this profile" means profile A. The archive and install-directory prefix `local-agent-minimal-` is the
+name used since MVP 1.0 and is kept so upgrades and uninstalls keep working.
+
 ## Build and run
 
 ```sh
@@ -25,8 +33,12 @@ fails at compile time, so `--all-features` on the root crate intentionally does 
 | --- | --- |
 | `daemon-listeners`, `gateway`, `embedded-web`, `acp-bridge` | Not compiled in. Combining any of them with the profile is a `compile_error!`. The mTLS WebSocket server (`rpc::wss`) and the daemon and relay command bodies exist only with `daemon-listeners`. |
 | Every `channel-*` feature and the bundles `default-channels`, `channels-full` | Not compiled in. Adding one by hand is a `compile_error!`; a feature-graph test fails if a new `channel-*` feature is missing from the guard. A config that names a channel the build does not compile is refused (see below). |
-| `daemon`, `relay`, `gateway`, `acp`, `channel start` and the `service` commands that start or install a unit | Refused at startup, before config is loaded or any state is written. `service stop`, `uninstall`, `status` and `logs` stay available to remove a unit installed by a standard build. |
-| `zeroclaw update` | Never replaces this binary with a standard release archive, with or without `--standard`. |
+| `daemon`, `relay`, `gateway`, `acp`, `desktop` (the desktop companion application, not the `computer_use` tool), `channel start`, every `service` subcommand and `channel bind-telegram` | Refused at startup, before config is loaded or any state is written, and before any service manager is contacted: service-manager unit names are host-wide, so even `stop` or `uninstall` could act on another product's unit. `status` reports that the profile has no background service. |
+| `security issue-client-cert`, `revoke-client-cert`, `list-client-certs`, `enroll-paircode`, `relay-rotate-node-id`; `sop pending`, `logs`, `approve`, `deny`; `config docs` | Refused with the same startup refusal. They only provision clients for, or send requests to, a relay, WSS listener, daemon or gateway that this profile does not include. `security status` and the local `sop` verbs (`list`, `validate`, `show`, `graph`, `delete`, `rename`) stay available. |
+| `oidc login`, `oidc token` | Refused with the same startup refusal. They only obtain an access token for the RPC listener this profile does not include. Standard and other separately authorised builds keep them. |
+| `config schema` | Refused with the same startup refusal. The schema dump is a docs-pipeline tool built with `schema-export`; use `config list` to see every setting. Standard builds keep it. |
+| `hardware` (every subcommand), `peripheral flash`, `peripheral flash-nucleo`, `peripheral setup-uno-q` | Refused with the same startup refusal before any config is created. `hardware` is marked unavailable in the top-level `--help`; the `peripheral` verbs are hidden from nested help, and none of them is offered by shell completions. They need the `hardware` feature, which this profile does not include. Standard builds keep them. |
+| `zeroclaw update` (including `--check`) | Refused in this profile; it never replaces this binary with a standard release archive, with or without `--standard`. |
 | `[wss]`, `[relay]`, `[enroll]`, `[a2a.server]`, a tunnel provider | A config that enables one is refused instead of silently ignored. |
 
 `config`, `doctor`, `status`, `self-test`, `auth`, `memory`, `skills` and `security`
@@ -77,7 +89,7 @@ so a hostname lookup can still happen; no connection to a non-loopback address c
 
 Not covered here: the model catalog lookups (the `openai` family's `list_models()` always
 fetches models.dev, and `models refresh --all` is not probed), `auth login`, `auth paste-redirect` and
-`auth refresh` (public OAuth endpoints, ungated), update checks, the tool
+`auth refresh` (public OAuth endpoints, ungated), the tool
 sandbox's own DNS allowance, LLM-invoked network tools such as `web_fetch`
 (policy-gated: denied unless the agent's `allowed_tools` names it; once named it runs
 without a prompt under the default `auto_approve` list), the `model_switch` catalog fallback and the open-skills

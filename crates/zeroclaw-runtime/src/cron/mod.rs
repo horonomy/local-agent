@@ -182,6 +182,21 @@ pub fn validate_delivery_config(delivery: Option<&DeliveryConfig>) -> Result<()>
         bail!("unsupported delivery mode: {}", delivery.mode);
     }
 
+    // The minimal profile has no channel runtime (it refuses `channel add` and
+    // `channel start` for the same reason), so an announce job could never be
+    // delivered. Refuse it at add time instead of accepting a dangling reference
+    // that only fails, with a warning, when the job runs.
+    #[cfg(feature = "local-agent-minimal")]
+    bail!(
+        "cron announce delivery is not available in the local-agent-minimal profile, which has no channel runtime"
+    );
+
+    #[cfg(not(feature = "local-agent-minimal"))]
+    validate_announce_target(delivery)
+}
+
+#[cfg(not(feature = "local-agent-minimal"))]
+fn validate_announce_target(delivery: &DeliveryConfig) -> Result<()> {
     let channel = delivery.channel.as_deref().map(str::trim);
     if channel.filter(|value| !value.is_empty()).is_none() {
         bail!("delivery.channel is required for announce mode");
@@ -611,6 +626,38 @@ mod validate_delivery_tests {
     use super::*;
     use crate::cron::types::DeliveryConfig;
 
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_profile_refuses_announce_delivery_at_add_time() {
+        let delivery = DeliveryConfig {
+            mode: "announce".into(),
+            channel: Some("telegram".into()),
+            to: Some("123456".into()),
+            thread_id: None,
+            best_effort: true,
+        };
+        let err = validate_delivery_config(Some(&delivery)).expect_err("announce must be refused");
+        assert!(
+            err.to_string().contains("local-agent-minimal"),
+            "unexpected refusal text: {err}"
+        );
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_profile_still_accepts_no_delivery_and_none_mode() {
+        validate_delivery_config(None).expect("no delivery config is valid");
+        let none = DeliveryConfig {
+            mode: "none".into(),
+            channel: None,
+            to: None,
+            thread_id: None,
+            best_effort: true,
+        };
+        validate_delivery_config(Some(&none)).expect("mode none is valid");
+    }
+
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[test]
     fn validate_delivery_accepts_webhook_with_thread_id() {
         let delivery = DeliveryConfig {
@@ -623,6 +670,7 @@ mod validate_delivery_tests {
         validate_delivery_config(Some(&delivery)).expect("webhook with thread_id must validate");
     }
 
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[test]
     fn validate_delivery_accepts_webhook_without_thread_id() {
         let delivery = DeliveryConfig {

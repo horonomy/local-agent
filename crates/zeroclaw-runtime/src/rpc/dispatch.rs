@@ -29485,6 +29485,8 @@ mod tests {
         );
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn cron_trigger_rpc_reports_degraded_status_and_broadcasts() {
         crate::cron::scheduler::register_delivery_fn(Box::new(

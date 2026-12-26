@@ -11,12 +11,11 @@ pub fn handle_command(cmd: crate::HardwareCommands, _config: &Config) -> Result<
     #[cfg(not(feature = "hardware"))]
     {
         let _ = &cmd;
-        println!(
-            "{}",
-            get_required_cli_string("cli-hardware-feature-required")
-        );
-        println!("{}", get_required_cli_string("cli-hardware-feature-build"));
-        Ok(())
+        anyhow::bail!(
+            "{}\n{}",
+            get_required_cli_string("cli-hardware-feature-required"),
+            get_required_cli_string("cli-hardware-feature-build")
+        )
     }
 
     #[cfg(all(

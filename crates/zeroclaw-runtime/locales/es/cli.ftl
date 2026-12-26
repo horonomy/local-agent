@@ -1,4 +1,4 @@
-cli-about = El asistente de IA más rápido y pequeño.
+cli-about = Local Agent: un asistente de IA local.
 cli-no-command-provided = No se proporcionó ningún comando.
 cli-try-quickstart = Prueba `zeroclaw quickstart` para crear tu primer agente.
 cli-quickstart-about = Crea tu primer agente de principio a fin
@@ -44,11 +44,11 @@ cli-auth-about = Gestiona los perfiles de autenticación de suscripción del pro
 cli-hardware-about = Descubre e inspecciona hardware USB
 cli-peripheral-about = Gestiona los periféricos de hardware
 cli-memory-about = Gestiona las entradas de memoria del agente
-cli-config-about = Gestiona la configuración de ZeroClaw
-cli-update-about = Comprueba y aplica las actualizaciones de ZeroClaw
+cli-config-about = Gestiona la configuración de Local Agent
+cli-update-about = Comprueba y aplica las actualizaciones
 cli-self-test-about = Ejecuta autopruebas de diagnóstico
 cli-completions-about = Genera scripts de autocompletado del shell
-cli-desktop-about = Inicia la aplicación de escritorio complementaria, o abre su página de descarga
+cli-desktop-about = Inicia la aplicación de escritorio complementaria si está instalada
 cli-config-schema-about = Vuelca el esquema JSON de configuración completo en stdout
 cli-config-list-about = Lista todas las propiedades de configuración con los valores actuales
 cli-config-get-about = Obtiene el valor de una propiedad de configuración
@@ -120,9 +120,13 @@ cli-skills-removed-global = { "  " }{$status} La skill '{$name}' se eliminó del
 cli-skills-install-tier-official = Instalando {$name} v{$version} — Oficial (mantenida por zeroclaw-labs)
 cli-skills-install-tier-community =
     Instalando {$name} v{$version} — Envío de la comunidad
-    Esta skill no está auditada por ZeroClaw. Revisa el contenido de la skill
+    Esta skill no está auditada por Local Agent. Revisa el contenido de la skill
     y ejecuta `zeroclaw skills audit {$name}` antes de otorgar cualquier
     permiso o ejecutarla en producción.
+cli-skills-install-tier-configured-registry = Instalando {$name} v{$version} — listada como oficial por el registro de skills que configuraste (no verificada por Local Agent)
+cli-skills-install-registry-not-configured =
+    Local Agent no incluye un registro de skills predeterminado, por lo que no descargará skills de un registro que no elegiste.
+    Define `skills.registry_url` con un registro de tu confianza, o instala desde una ruta local o una URL de git.
 cli-skills-add-scaffolded = Skill {$target} estructurada en {$dir}
 cli-skills-bundle-add-prompt =
     Para crear el skill-bundle '{$alias}' con el directorio '{$dir}', ejecuta:
@@ -193,7 +197,7 @@ cli-peripheral-flash-about = Flashea el firmware de ZeroClaw a una placa Arduino
 cli-sop-list-about = Lista los SOP cargados
 cli-sop-validate-about = Valida las definiciones de SOP
 cli-sop-show-about = Muestra los detalles de un SOP
-cli-migrate-openclaw-about = Importa memoria de un espacio de trabajo OpenClaw a este espacio de trabajo ZeroClaw
+cli-migrate-openclaw-about = Importa memoria de un espacio de trabajo OpenClaw a este espacio de trabajo Local Agent
 cli-migrate-openclaw-qdrant-unsupported = Qdrant no es compatible actualmente como destino de migración de OpenClaw. Establece memory.backend en sqlite, lucid o markdown y vuelve a intentarlo.
 cli-agent-long-about =
     Inicia el bucle del agente de IA.
@@ -201,10 +205,8 @@ cli-agent-long-about =
     Lanza una sesión de chat interactiva con el proveedor de IA configurado. Usa --message para consultas de una sola vez sin entrar en modo interactivo.
 
     Ejemplos:
-    zeroclaw agent                              # sesión interactiva
-    zeroclaw agent -m "Summarize today's logs"  # mensaje único
-    zeroclaw agent -p anthropic --model claude-sonnet-4-20250514
-    zeroclaw agent --peripheral nucleo-f401re:/dev/ttyACM0
+    zeroclaw agent -a <agent>                              # sesión interactiva
+    zeroclaw agent -a <agent> -m "Summarize today's logs"  # mensaje único
 cli-gateway-long-about =
     Gestiona el servidor de gateway (webhooks, websockets).
 
@@ -297,7 +299,7 @@ cli-memory-long-about =
     zeroclaw memory get KEY
     zeroclaw memory clear --category conversation --yes
 cli-config-long-about =
-    Gestiona la configuración de ZeroClaw.
+    Gestiona la configuración de Local Agent.
 
     Visualiza, establece o inicializa propiedades de configuración mediante una ruta con puntos. Usa 'schema' para volcar el esquema JSON completo del archivo de configuración.
 
@@ -319,7 +321,7 @@ cli-config-long-about =
 
     El autocompletado de la ruta de propiedades se incluye automáticamente en `zeroclaw completions <shell>`.
 cli-update-long-about =
-    Comprueba y aplica actualizaciones de ZeroClaw.
+    Comprueba y aplica actualizaciones.
 
     De forma predeterminada, descarga e instala la última versión con un pipeline de 6 fases: verificación previa, descarga, copia de seguridad, validación, intercambio y prueba de humo. Reversión automática en caso de fallo.
 
@@ -333,7 +335,7 @@ cli-update-long-about =
     zeroclaw update --force              # instalar sin confirmación
     zeroclaw update --version 0.6.0      # instalar versión específica
 cli-self-test-long-about =
-    Ejecuta autodiagnósticos para verificar la instalación de ZeroClaw.
+    Ejecuta autodiagnósticos para verificar la instalación de Local Agent.
 
     De forma predeterminada, ejecuta la suite de pruebas completa, incluidas las comprobaciones de red (estado del gateway, ida y vuelta de memoria). Usa --quick para omitir las comprobaciones de red y validar más rápido sin conexión.
 
@@ -360,15 +362,15 @@ cli-completions-long-about =
     zeroclaw completions zsh > ~/.zfunc/_zeroclaw
     zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 cli-desktop-long-about =
-    Lanza la aplicación de escritorio complementaria de ZeroClaw.
+    Lanza la aplicación de escritorio complementaria si está instalada.
 
     La aplicación complementaria es una aplicación ligera de barra de menú / bandeja del sistema que se conecta al mismo gateway que la CLI. Proporciona acceso rápido al panel, monitoreo de estado y emparejamiento de dispositivos.
 
-    Usa --install para abrir la página de descarga para tu plataforma. No instala nada por sí mismo.
+    Las versiones de Local Agent no publican un paquete de la aplicación complementaria. Usa --install para abrir la página de versiones, que lista solo las compilaciones disponibles. No instala nada por sí mismo.
 
     Ejemplos:
     zeroclaw desktop              # lanzar la aplicación complementaria
-    zeroclaw desktop --install    # abrir la página de descarga
+    zeroclaw desktop --install    # mostrar la página de versiones
 channel-needs-quickstart-reply = Este agente aún no está completamente configurado. El operador debe ejecutar Quickstart antes de que pueda responder.
 channel-whatsapp-web-feature-missing-warning = ⚠ WhatsApp Web está configurado pero la característica 'whatsapp-web' no está compilada.
 channel-whatsapp-web-feature-missing-build = Compila/ejecuta con: cargo build --features whatsapp-web
@@ -594,7 +596,7 @@ cli-quickstart-summary-not-yet-named = aún sin nombre
 cli-quickstart-summary-provider-fresh = {$name} (alias: {$alias}, modelo: {$model})
 cli-quickstart-summary-use-existing = usar existente {$reference}
 cli-quickstart-summary-preset-fresh = preset: {$name}
-cli-quickstart-summary-channels-none = ninguno (chatea solo con `zeroclaw agent`)
+cli-quickstart-summary-channels-none = ninguno (chatea solo con `zeroclaw agent -a <name>`)
 cli-quickstart-summary-agent = alias: {$alias}, prompt del sistema: {$chars} caracteres, {$files} archivo(s) de personalidad
 cli-quickstart-summary-peer-groups-none = ninguno — los canales no aceptan pares
 cli-quickstart-channel-remove-row = {"  "}{$reference} (quitar)
@@ -762,7 +764,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: inactivo, porque plugin
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: inactivo, porque plugins.auto_discover está desactivado.
 cli-quickstart-plugins-ready-not-installed = {$name}: no instalado.
 cli-quickstart-plugins-ready-not-a-tool = {$name}: instalado, pero no proporciona ninguna herramienta.
-cli-quickstart-plugins-ready-does-not-load = {$name}: instalado, pero no se carga en este host, así que ZeroClaw lo omite al iniciar. Consulta el motivo con: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: instalado, pero no se carga en este host, así que Local Agent lo omite al iniciar. Consulta el motivo con: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: inactivo, porque se alcanzó el límite de plugins.max_active_instances ({$max}).
 cli-quickstart-plugins-ready-unknown = {$name}: estado no disponible: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: instalado, pero no se puede usar porque su entrada de configuración no cumple el esquema de ajustes del complemento: {$error}
@@ -788,7 +790,7 @@ cli-quickstart-complete = Quickstart completado. Se creó el agente `{$alias}`.
 cli-next-steps = Siguientes pasos:
 cli-agent-not-created = Tu agente no fue creado — y no se cambió nada en el disco.
 cli-onboard-deprecated = `zeroclaw onboard` está obsoleto — usa `zeroclaw quickstart`.
-cli-otp-initialized = Secreto OTP inicializado para ZeroClaw.
+cli-otp-initialized = Secreto OTP inicializado para Local Agent.
 cli-otp-enrollment-uri = URI de inscripción: {$uri}
 cli-otp-received = {"  "}✓ OTP recibido
 cli-secret-captured = {"  "}● Valor capturado — pulse Enter para guardar
@@ -813,8 +815,8 @@ cli-pairing-rotate-no-code = La solicitud de rotación terminó sin devolver un 
 cli-pairing-check-enabled = Comprueba si el emparejamiento está habilitado y solicita un código para el nuevo dispositivo:
 cli-pairing-inspect = Para inspeccionar el gateway en ejecución:
 cli-gateway-running-q = {"   "}¿Está el gateway en ejecución? Inícialo con:
-cli-status-title = 🦀 Estado de ZeroClaw
-cli-security-status-title = Estado de seguridad de ZeroClaw
+cli-status-title = 🦀 Estado de Local Agent
+cli-security-status-title = Estado de seguridad de Local Agent
 cli-security-status-source = Origen:      {$v}
 cli-security-status-agent = Agente:       {$v}
 cli-security-status-agent-enabled = Agente habilitado: {$enabled}
@@ -847,10 +849,9 @@ cli-status-service-stopped = 🔴 Servicio:       detenido
 cli-status-channels = Canales:
 cli-status-cli-always = {"  "}CLI:      ✅ siempre
 cli-status-peripherals = Periféricos:
-cli-desktop-download = Abriendo la página de descargas de la aplicación complementaria ZeroClaw:
-cli-desktop-homebrew = O instálala con Homebrew (próximamente):
-cli-desktop-linux-pkg = {"  "}La página ofrece archivos .deb y .AppImage para tu arquitectura.
-cli-desktop-launching = Iniciando la aplicación complementaria de ZeroClaw...
+cli-desktop-download = Abriendo la página de versiones de Local Agent (no publica la aplicación complementaria):
+cli-desktop-linux-pkg = {"  "}Las versiones solo publican archivos CLI (.tar.gz) por destino; no hay instalador ni paquete de escritorio.
+cli-desktop-launching = Iniciando la aplicación complementaria...
 cli-status-version = Versión:     {$v}
 cli-status-workspace = Espacio de trabajo:   {$v}
 cli-status-config = Configuración:      {$v}
@@ -895,7 +896,7 @@ cli-status-word-not-configured = no configurado
 cli-status-channel-configured = ✅ {$status}
 cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 configurado, no compilado
-cli-desktop-not-installed = La aplicación complementaria de ZeroClaw no está instalada.
+cli-desktop-not-installed = La aplicación complementaria no está instalada.
 cli-desktop-blurb1 = La aplicación complementaria es una ligera app de la barra de menú que
 cli-desktop-blurb2 = se conecta a la misma puerta de enlace que la CLI.
 cli-config-all-configured = Todas las secciones ya están configuradas.
@@ -1037,7 +1038,7 @@ cli-warn-crypto-provider = Advertencia: No se pudo instalar el proveedor de cifr
 cli-error-label = {"   "}Error: {$err}
 cli-warn-cost-usage = {"  "}⚠ No se pudo cargar el uso de costos: {$err}
 cli-warn-cost-tracker = {"  "}⚠ No se pudo inicializar el rastreador de costos: {$err}
-cli-desktop-download-at = {"  "}Descárgala en: {$url}
+cli-desktop-download-at = {"  "}Las versiones de Local Agent no la publican. Compilaciones disponibles: {$url}
 cli-config-legend = Leyenda: 💉 anulado por entorno  🔒 secreto
 cli-config-secret-set = {$path} está establecido (secreto cifrado — valor no mostrado)
 cli-config-secret-unset = {$path} no está establecido (secreto cifrado)
@@ -1109,7 +1110,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (configurado, no compilado)
 cli-channels-build-hint = {"  "}Compila desde el código fuente con `./install.sh --source --preset full`, `--features channels-full` o la característica `channel-*` específica.
 cli-channels-start-hint = Para iniciar canales: zeroclaw channel start
 cli-channels-doctor-hint = Para comprobar el estado:    zeroclaw channel doctor
-cli-channels-configure-hint = Para configurar:      zeroclaw config set channels.<name>.<field>=<value>
+cli-channels-configure-hint = Para configurar:      zeroclaw config set channels.<name>.<alias>.<field> <value>
 cli-models-set-ok = Modelo predeterminado establecido en "{ $model }" en { $provider }.
 cli-models-status-current = Modelo predeterminado: { $model } (proveedor: { $provider })
 cli-models-status-none = No hay ningún modelo predeterminado configurado.
@@ -1364,3 +1365,9 @@ channel-approval-opt-allow-always = Permitir siempre
 channel-approval-opt-reject = Rechazar
 channel-approval-opt-reject-with-edit = Rechazar con edición
 tool-git-operations-error-docker-runtime-write-unsupported = Los comandos de escritura de Git no están disponibles con el entorno de ejecución Docker porque no pueden confinarse a su contenedor.
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = Ejecuta diagnósticos. Las comprobaciones de daemon, programador y canal no están disponibles en el perfil local-agent-minimal
+cli-minimal-onboard-tunnel-about = [no disponible en el perfil local-agent-minimal] No se ofrecen túneles a Internet público
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = Usa 'schema' para volcar el esquema JSON completo del archivo de configuración.

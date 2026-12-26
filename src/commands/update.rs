@@ -118,11 +118,12 @@ fn cli_only_needs_standard_message() -> String {
     #[cfg(not(feature = "agent-core"))]
     {
         format!(
-            "This is a CLI-only build, and releases publish only the standard build. The \
-             standard build adds the dashboard and web gateway, which start with the daemon, \
-             by default on {address} with pairing required.\n\
-             To switch to the standard build, run: zeroclaw update --standard\n\
-             To stay CLI-only, re-run the installer: install.sh --cli-only"
+            "This is a CLI-only build. A build that adds the dashboard and web gateway, which \
+             start with the daemon, by default on {address} with pairing required, is not always \
+             published.\n\
+             The Local Agent releases page lists the builds that are available: \
+             https://github.com/horonomy/local-agent/releases\n\
+             To stay CLI-only, keep using this build."
         )
     }
 }
@@ -1726,6 +1727,7 @@ mod tests {
 
     /// A release with this host's standard archive among other assets, and the
     /// URL `find_asset_url` should select for it.
+    #[cfg(not(feature = "local-agent-minimal"))]
     fn release_with_this_standard_archive() -> (serde_json::Value, String) {
         let target = current_target_triple().expect("supported test platform");
         let ext = if target.contains("windows") {
@@ -1750,8 +1752,12 @@ mod tests {
         assert_eq!(find_asset_url(&release, false), None);
 
         let message = no_release_archive_message(false);
-        assert!(message.contains("zeroclaw update --standard"), "{message}");
-        assert!(message.contains("install.sh --cli-only"), "{message}");
+        assert!(
+            message.contains("https://github.com/horonomy/local-agent/releases"),
+            "{message}"
+        );
+        assert!(!message.contains("zeroclaw-labs"), "{message}");
+        assert!(!message.contains("install.sh"), "{message}");
         let gateway = zeroclaw_config::schema::GatewayConfig::default();
         let address = format!("{}:{}", gateway.host, gateway.port);
         assert!(message.contains(&address), "{message}");

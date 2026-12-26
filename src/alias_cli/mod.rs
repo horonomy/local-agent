@@ -361,6 +361,15 @@ pub(crate) enum AgentMutationRoute {
     Offline(zeroclaw_runtime::live_config_authority::ConfigOwnershipGuard),
 }
 
+/// A daemon socket path longer than the platform's `sockaddr_un` limit (104 bytes on macOS,
+/// 108 on Linux) can neither be bound nor connected, so no daemon can own that config
+/// directory. `connect` reports it as `InvalidInput`; treat it like a missing daemon instead of
+/// refusing every offline agent edit for users with a deep config directory.
+#[cfg(feature = "agent-core")]
+fn is_socket_path_too_long(source: &std::io::Error) -> bool {
+    source.kind() == std::io::ErrorKind::InvalidInput
+}
+
 #[cfg(feature = "agent-core")]
 pub(crate) async fn route_agent_mutation(
     config: &mut Config,
@@ -373,7 +382,7 @@ pub(crate) async fn route_agent_mutation(
             if matches!(
                 source.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
+            ) || is_socket_path_too_long(&source) =>
         {
             let ownership =
                 zeroclaw_runtime::live_config_authority::ConfigOwnershipGuard::acquire(
@@ -909,6 +918,35 @@ fn warn_agent_owned_state() {
 
 // ── providers ─────────────────────────────────────────────────────────────────
 
+/// Every configured provider alias in `category`, as `<category>.<family>.<alias>`, sorted.
+///
+/// Read from the typed provider tables: the families are struct fields rather than a map,
+/// so a generic map-key lookup under `providers.<category>` finds none of them.
+fn provider_alias_keys(config: &Config, category: ProviderCategory) -> Vec<String> {
+    let mut keys: Vec<String> = match category {
+        ProviderCategory::Models => config
+            .providers
+            .models
+            .iter_entries()
+            .map(|(family, alias, _)| format!("models.{family}.{alias}"))
+            .collect(),
+        ProviderCategory::Tts => config
+            .providers
+            .tts
+            .iter_entries()
+            .map(|(family, alias, _)| format!("tts.{family}.{alias}"))
+            .collect(),
+        ProviderCategory::Transcription => config
+            .providers
+            .transcription
+            .iter_entries()
+            .map(|(family, alias, _)| format!("transcription.{family}.{alias}"))
+            .collect(),
+    };
+    keys.sort();
+    keys
+}
+
 pub async fn handle_providers(cmd: ProvidersCommands, config: &mut Config) -> Result<()> {
     match cmd {
         ProvidersCommands::List { category } => {
@@ -921,25 +959,8 @@ pub async fn handle_providers(cmd: ProvidersCommands, config: &mut Config) -> Re
                 ],
             };
             for cat in cats {
-                let cat_name = match cat {
-                    ProviderCategory::Models => "models",
-                    ProviderCategory::Tts => "tts",
-                    ProviderCategory::Transcription => "transcription",
-                };
-                // Enumerate families under this category, then their aliases.
-                if let Some(families) = config.get_map_keys(&format!("providers.{cat_name}")) {
-                    let mut families = families;
-                    families.sort();
-                    for family in families {
-                        if let Some(mut aliases) =
-                            config.get_map_keys(&format!("providers.{cat_name}.{family}"))
-                        {
-                            aliases.sort();
-                            for a in aliases {
-                                println!("{cat_name}.{family}.{a}");
-                            }
-                        }
-                    }
+                for key in provider_alias_keys(config, cat) {
+                    println!("{key}");
                 }
             }
             Ok(())
@@ -1066,6 +1087,24 @@ mod tests {
             ProviderCategory::Transcription
         );
         assert!(parse_provider_category("bogus").is_err());
+    }
+
+    #[test]
+    fn provider_alias_keys_lists_created_aliases_per_category() {
+        // `create_entry` only edits the in-memory config, so this path is never written.
+        let mut config = Config {
+            config_path: std::path::PathBuf::from("/nonexistent-local-agent-test/config.toml"),
+            ..Config::default()
+        };
+        assert!(provider_alias_keys(&config, ProviderCategory::Models).is_empty());
+        create_entry(&mut config, "providers.models.ollama", "verify").unwrap();
+        create_entry(&mut config, "providers.models.ollama", "alpha").unwrap();
+        assert_eq!(
+            provider_alias_keys(&config, ProviderCategory::Models),
+            vec!["models.ollama.alpha", "models.ollama.verify"]
+        );
+        assert!(provider_alias_keys(&config, ProviderCategory::Tts).is_empty());
+        assert!(provider_alias_keys(&config, ProviderCategory::Transcription).is_empty());
     }
 
     #[test]

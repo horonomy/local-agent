@@ -97,11 +97,11 @@ pub async fn handle_command(cmd: crate::PeripheralCommands, config: &Config) -> 
         }
         #[cfg(not(feature = "hardware"))]
         crate::PeripheralCommands::Flash { .. } => {
-            println!(
-                "{}",
-                get_required_cli_string("cli-peripherals-flash-needs-hardware")
+            anyhow::bail!(
+                "{}\n{}",
+                get_required_cli_string("cli-peripherals-flash-needs-hardware"),
+                get_required_cli_string("cli-hardware-feature-build")
             );
-            println!("{}", get_required_cli_string("cli-hardware-feature-build"));
         }
         #[cfg(feature = "hardware")]
         crate::PeripheralCommands::SetupUnoQ { host } => {
@@ -109,11 +109,11 @@ pub async fn handle_command(cmd: crate::PeripheralCommands, config: &Config) -> 
         }
         #[cfg(not(feature = "hardware"))]
         crate::PeripheralCommands::SetupUnoQ { .. } => {
-            println!(
-                "{}",
-                get_required_cli_string("cli-peripherals-unoq-needs-hardware")
+            anyhow::bail!(
+                "{}\n{}",
+                get_required_cli_string("cli-peripherals-unoq-needs-hardware"),
+                get_required_cli_string("cli-hardware-feature-build")
             );
-            println!("{}", get_required_cli_string("cli-hardware-feature-build"));
         }
         #[cfg(feature = "hardware")]
         crate::PeripheralCommands::FlashNucleo => {
@@ -121,11 +121,11 @@ pub async fn handle_command(cmd: crate::PeripheralCommands, config: &Config) -> 
         }
         #[cfg(not(feature = "hardware"))]
         crate::PeripheralCommands::FlashNucleo => {
-            println!(
-                "{}",
-                get_required_cli_string("cli-peripherals-nucleo-needs-hardware")
+            anyhow::bail!(
+                "{}\n{}",
+                get_required_cli_string("cli-peripherals-nucleo-needs-hardware"),
+                get_required_cli_string("cli-hardware-feature-build")
             );
-            println!("{}", get_required_cli_string("cli-hardware-feature-build"));
         }
     }
     Ok(())

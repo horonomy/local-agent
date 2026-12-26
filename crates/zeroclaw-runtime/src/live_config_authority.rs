@@ -2044,7 +2044,7 @@ mod tests {
             "sudo chown -R {} {quoted}",
             crate::util::shell_escape(std::ffi::OsStr::new(&chown_to))
         );
-        let run_as = format!("Otherwise run ZeroClaw as {owner}.");
+        let run_as = format!("Otherwise run Local Agent as {owner}.");
         let chown_at = error
             .find(&chown)
             .unwrap_or_else(|| panic!("missing `{chown}`: {error}"));
@@ -2088,9 +2088,12 @@ mod tests {
             .expect_err("a run as root must refuse a user's lifecycle dir")
             .to_string();
 
-        assert!(error.contains("but ZeroClaw is running as root"), "{error}");
         assert!(
-            error.contains(&format!("Run ZeroClaw as {owner}, without sudo.")),
+            error.contains("but Local Agent is running as root"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("Run Local Agent as {owner}, without sudo.")),
             "{error}"
         );
         assert!(
@@ -2121,11 +2124,12 @@ mod tests {
             .to_string();
 
         assert!(
-            error.contains("belongs to root, usually because ZeroClaw was run with sudo"),
+            error.contains("belongs to root, usually because Local Agent was run with sudo"),
             "{error}"
         );
         assert!(
-            !error.to_lowercase().contains("run zeroclaw as root"),
+            !error.to_lowercase().contains("run zeroclaw as root")
+                && !error.to_lowercase().contains("run local agent as root"),
             "wrong advice: {error}"
         );
         let user = user_name(euid).unwrap_or_else(|| euid.to_string());
@@ -2164,9 +2168,12 @@ mod tests {
             .expect_err("a run as root must refuse another user's lifecycle dir")
             .to_string();
 
-        assert!(error.contains("but ZeroClaw is running as root"), "{error}");
         assert!(
-            error.contains(&format!("Run ZeroClaw as {owner}, without sudo.")),
+            error.contains("but Local Agent is running as root"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("Run Local Agent as {owner}, without sudo.")),
             "{error}"
         );
         assert!(
@@ -2267,7 +2274,7 @@ mod tests {
 
         assert!(
             error.starts_with(&format!(
-                "Data directory {} belongs to root, so ZeroClaw cannot create its config lock directory there.",
+                "Data directory {} belongs to root, so Local Agent cannot create its config lock directory there.",
                 root_dir.display()
             )),
             "{error}"
@@ -2286,7 +2293,7 @@ mod tests {
         assert_sentence_follows(&error, &chown);
         assert!(
             error.contains(
-                "If it belongs to root on purpose, run ZeroClaw as its owner or point data_dir elsewhere."
+                "If it belongs to root on purpose, run Local Agent as its owner or point data_dir elsewhere."
             ),
             "{error}"
         );
@@ -2353,7 +2360,7 @@ mod tests {
         let chown_to = user_name(euid).unwrap_or_else(|| euid.to_string());
         assert!(
             error.starts_with(&format!(
-                "Data directory {} belongs to {owner}, so ZeroClaw, running as {user}, cannot create its config lock directory there.",
+                "Data directory {} belongs to {owner}, so Local Agent, running as {user}, cannot create its config lock directory there.",
                 data_dir.display()
             )),
             "{error}"
@@ -2369,7 +2376,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing `{needle}`: {error}"))
         };
         let run_as_at = position(&format!(
-            "Run ZeroClaw as {owner}, or point data_dir at a directory of your own."
+            "Run Local Agent as {owner}, or point data_dir at a directory of your own."
         ));
         let yours_at = position("If the directory really is yours");
         let chown_at = position(&chown);
@@ -2401,7 +2408,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "Data directory {} belongs to {owner}, but ZeroClaw is running as root. Run ZeroClaw as {owner}, without sudo.",
+                "Data directory {} belongs to {owner}, but Local Agent is running as root. Run Local Agent as {owner}, without sudo.",
                 data_dir.display()
             )
         );

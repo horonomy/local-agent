@@ -1,4 +1,4 @@
-cli-about = The fastest, smallest AI assistant.
+cli-about = Local Agent: a local-first AI assistant.
 cli-no-command-provided = No command provided.
 cli-try-quickstart = Try `zeroclaw quickstart` to create your first agent.
 
@@ -45,11 +45,11 @@ cli-auth-about = Manage provider subscription authentication profiles
 cli-hardware-about = Discover and introspect USB hardware
 cli-peripheral-about = Manage hardware peripherals
 cli-memory-about = Manage agent memory entries
-cli-config-about = Manage ZeroClaw configuration
-cli-update-about = Check for and apply ZeroClaw updates
+cli-config-about = Manage Local Agent configuration
+cli-update-about = Check for and apply updates
 cli-self-test-about = Run diagnostic self-tests
 cli-completions-about = Generate shell completion scripts
-cli-desktop-about = Launch the companion desktop app, or open its download page
+cli-desktop-about = Launch the companion desktop app if it is installed
 
 cli-config-schema-about = Dump the full configuration JSON Schema to stdout
 cli-config-list-about = List all config properties with current values
@@ -128,9 +128,13 @@ cli-skills-removed-global = { "  " }{$status} Skill '{$name}' removed from the g
 cli-skills-install-tier-official = Installing {$name} v{$version} — Official (zeroclaw-labs maintained)
 cli-skills-install-tier-community =
     Installing {$name} v{$version} — Community submission
-    This skill is not audited by ZeroClaw. Review the skill content
+    This skill is not audited by Local Agent. Review the skill content
     and run `zeroclaw skills audit {$name}` before granting any
     permissions or running it in production.
+cli-skills-install-tier-configured-registry = Installing {$name} v{$version} — listed as official by your configured skills registry (not vetted by Local Agent)
+cli-skills-install-registry-not-configured =
+    Local Agent does not ship a default skills registry, so it will not download skills from a registry you did not choose.
+    Set `skills.registry_url` to a registry you trust, or install from a local path or a git URL instead.
 
 cli-skills-add-scaffolded = Scaffolded skill {$target} at {$dir}
 
@@ -209,13 +213,13 @@ cli-hardware-info-about = Get chip info via USB using probe-rs over ST-Link
 
 cli-peripheral-list-about = List configured peripherals
 cli-peripheral-add-about = Add a peripheral by board type and transport path
-cli-peripheral-flash-about = Flash ZeroClaw firmware to an Arduino board
+cli-peripheral-flash-about = Flash Local Agent firmware to an Arduino board
 
 cli-sop-list-about = List loaded SOPs
 cli-sop-validate-about = Validate SOP definitions
 cli-sop-show-about = Show details of an SOP
 
-cli-migrate-openclaw-about = Import memory from an OpenClaw workspace into this ZeroClaw workspace
+cli-migrate-openclaw-about = Import memory from an OpenClaw workspace into this Local Agent workspace
 cli-migrate-openclaw-qdrant-unsupported = Qdrant is not currently supported as an OpenClaw migration target. Set memory.backend to sqlite, lucid, or markdown and retry.
 
 cli-agent-long-about =
@@ -224,10 +228,8 @@ cli-agent-long-about =
     Launches an interactive chat session with the configured AI provider. Use --message for single-shot queries without entering interactive mode.
 
     Examples:
-      zeroclaw agent                              # interactive session
-      zeroclaw agent -m "Summarize today's logs"  # single message
-      zeroclaw agent -p anthropic --model claude-sonnet-4-20250514
-      zeroclaw agent --peripheral nucleo-f401re:/dev/ttyACM0
+      zeroclaw agent -a <agent>                              # interactive session
+      zeroclaw agent -a <agent> -m "Summarize today's logs"  # single message
 
 cli-gateway-long-about =
     Manage the gateway server (webhooks, websockets).
@@ -307,14 +309,12 @@ cli-hardware-long-about =
 cli-peripheral-long-about =
     Manage hardware peripherals.
 
-    Add, list, flash, and configure hardware boards that expose tools to the agent (GPIO, sensors, actuators). Supported boards: nucleo-f401re, rpi-gpio, esp32, arduino-uno.
+    Add, list, and configure hardware boards that expose tools to the agent (GPIO, sensors, actuators). Supported boards: nucleo-f401re, rpi-gpio, esp32, arduino-uno. Firmware flashing is available only in builds that include the `hardware` feature; the local-agent-minimal profile has no hardware support.
 
     Examples:
       zeroclaw peripheral list
       zeroclaw peripheral add nucleo-f401re /dev/ttyACM0
       zeroclaw peripheral add rpi-gpio native
-      zeroclaw peripheral flash --port /dev/cu.usbmodem12345
-      zeroclaw peripheral flash-nucleo
 
 cli-memory-long-about =
     Manage agent memory entries.
@@ -329,7 +329,7 @@ cli-memory-long-about =
       zeroclaw memory clear --category conversation --yes
 
 cli-config-long-about =
-    Manage ZeroClaw configuration.
+    Manage Local Agent configuration.
 
     View, set, or initialize config properties by dotted path. Use 'schema' to dump the full JSON Schema for the config file.
 
@@ -352,7 +352,7 @@ cli-config-long-about =
     Property path tab completion is included automatically in `zeroclaw completions <shell>`.
 
 cli-update-long-about =
-    Check for and apply ZeroClaw updates.
+    Check for and apply updates.
 
     By default, downloads and installs the latest release with a 6-phase pipeline: preflight, download, backup, validate, swap, and smoke test. Automatic rollback on failure.
 
@@ -369,9 +369,9 @@ cli-update-long-about =
       zeroclaw update --standard           # CLI-only build: switch to the standard build
 
 cli-self-test-long-about =
-    Run diagnostic self-tests to verify the ZeroClaw installation.
+    Run diagnostic self-tests to verify the Local Agent installation.
 
-    By default, runs the full test suite including network checks (gateway health, memory round-trip). Use --quick to skip network checks for faster offline validation.
+    By default, runs the full test suite including network checks (memory round-trip, and gateway health in builds that include a gateway). Use --quick to skip network checks for faster offline validation.
 
     Examples:
       zeroclaw self-test             # full suite
@@ -400,16 +400,15 @@ cli-completions-long-about =
       zeroclaw completions fish > ~/.config/fish/completions/zeroclaw.fish
 
 cli-desktop-long-about =
-    Launch the ZeroClaw companion desktop app.
+    Launch the companion desktop app if it is installed.
 
     The companion app is a lightweight menu bar / system tray application that connects to the same gateway as the CLI. It provides quick access to the dashboard, status monitoring, and device pairing.
 
-    Use --install to open the download page for your platform. It does not install anything itself.
+    Local Agent releases do not publish a companion app package. Use --install to open the releases page, which lists only the builds that are available. It does not install anything itself.
 
     Examples:
       zeroclaw desktop              # launch the companion app
-      zeroclaw desktop --install    # open the download page
-
+      zeroclaw desktop --install    # show the releases page
 # Channel-side reply emitted when chat dispatch refuses because the
 # gateway has no model configured. Used by the gateway crate channel
 # webhook handlers (WhatsApp, Linq, Nextcloud Talk).
@@ -549,31 +548,31 @@ cli-self-test-gateway-not-in-build = not included in this build (CLI-only)
 # Service lifecycle warnings.
 cli-service-systemd-linger-disabled-warning = systemd user lingering is disabled. ZeroClaw's user service may stop after logout. Enable it with: loginctl enable-linger {$user}
 cli-config-lifecycle-dir-not-directory =
-    Config lifecycle path {$path} is not a directory. ZeroClaw creates it as a directory, so something else replaced it. Check what it is, remove it, then retry:
+    Config lifecycle path {$path} is not a directory. Local Agent creates it as a directory, so something else replaced it. Check what it is, remove it, then retry:
     {$command}
 cli-config-lifecycle-dir-root-owner =
-    Config lifecycle directory {$path} belongs to root, usually because ZeroClaw was run with sudo. Run ZeroClaw as {$user}, not with sudo. Other files written during that run may belong to root too. Check the directory's contents, then give it back and retry:
+    Config lifecycle directory {$path} belongs to root, usually because Local Agent was run with sudo. Run Local Agent as {$user}, not with sudo. Other files written during that run may belong to root too. Check the directory's contents, then give it back and retry:
     {$command}
     If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
-cli-config-lifecycle-dir-running-as-root = Config lifecycle directory {$path} belongs to {$owner}, but ZeroClaw is running as root. Run ZeroClaw as {$owner}, without sudo.
+cli-config-lifecycle-dir-running-as-root = Config lifecycle directory {$path} belongs to {$owner}, but Local Agent is running as root. Run Local Agent as {$owner}, without sudo.
 cli-config-lifecycle-dir-foreign-owner =
-    Config lifecycle directory {$path} belongs to {$owner}, but ZeroClaw is running as {$user}. If it should belong to {$user}, check its contents first, because chown -R also hands over anything another user hard-linked into it (ZeroClaw's .lifecycle holds only config-lifecycle.lock, with a link count of 1). Then take it over and retry:
+    Config lifecycle directory {$path} belongs to {$owner}, but Local Agent is running as {$user}. If it should belong to {$user}, check its contents first, because chown -R also hands over anything another user hard-linked into it (Local Agent's .lifecycle holds only config-lifecycle.lock, with a link count of 1). Then take it over and retry:
     {$command}
-    Otherwise run ZeroClaw as {$owner}. If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
+    Otherwise run Local Agent as {$owner}. If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
 cli-config-lifecycle-dir-writable =
-    Config lifecycle directory {$path} is writable by its group or by other users (mode {$mode}), so they could replace its config lock. ZeroClaw creates it owner-only and does not change the permissions of an existing directory. Check its contents, then restrict it and retry:
+    Config lifecycle directory {$path} is writable by its group or by other users (mode {$mode}), so they could replace its config lock. Local Agent creates it owner-only and does not change the permissions of an existing directory. Check its contents, then restrict it and retry:
     {$command}
     If chmod has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
 cli-config-data-dir-root-owner =
-    Data directory {$path} belongs to root, so ZeroClaw cannot create its config lock directory there. If an earlier run with sudo created it, give it back and retry:
+    Data directory {$path} belongs to root, so Local Agent cannot create its config lock directory there. If an earlier run with sudo created it, give it back and retry:
     {$command}
-    If it belongs to root on purpose, run ZeroClaw as its owner or point data_dir elsewhere.
-cli-config-data-dir-running-as-root = Data directory {$path} belongs to {$owner}, but ZeroClaw is running as root. Run ZeroClaw as {$owner}, without sudo.
+    If it belongs to root on purpose, run Local Agent as its owner or point data_dir elsewhere.
+cli-config-data-dir-running-as-root = Data directory {$path} belongs to {$owner}, but Local Agent is running as root. Run Local Agent as {$owner}, without sudo.
 cli-config-data-dir-foreign-owner =
-    Data directory {$path} belongs to {$owner}, so ZeroClaw, running as {$user}, cannot create its config lock directory there. Run ZeroClaw as {$owner}, or point data_dir at a directory of your own. If the directory really is yours, check its contents first, because chown -R also hands over anything another user hard-linked into it, then take it over and retry:
+    Data directory {$path} belongs to {$owner}, so Local Agent, running as {$user}, cannot create its config lock directory there. Run Local Agent as {$owner}, or point data_dir at a directory of your own. If the directory really is yours, check its contents first, because chown -R also hands over anything another user hard-linked into it, then take it over and retry:
     {$command}
     If chown has no effect, the data directory is on a filesystem that does not keep Unix permissions; point data_dir at a local filesystem.
-cli-standalone-daemon-owned = Cannot run `zeroclaw {$command}` while another ZeroClaw process owns the config state at {$path}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.
+cli-standalone-daemon-owned = Cannot run `zeroclaw {$command}` while another Local Agent process owns the config state at {$path}. Stop the owning process or use its daemon-backed interface, then retry. No agent work was started.
 
 # ── peripherals (zeroclaw peripheral) ──
 cli-peripherals-none = No peripherals configured.
@@ -582,7 +581,7 @@ cli-peripherals-add-example = {"  "}Example: zeroclaw peripheral add nucleo-f401
 cli-peripherals-config-hint = Or add to config.toml:
 cli-peripherals-configured = Configured peripherals:
 cli-peripherals-already-configured = Board {$board} at {$path} already configured.
-cli-peripherals-added = Added {$board} at {$path}. Restart daemon to apply.
+cli-peripherals-added = Added {$board} at {$path}. The change applies the next time the agent starts.
 cli-peripherals-flash-needs-hardware = Arduino flash requires the 'hardware' feature.
 cli-peripherals-unoq-needs-hardware = Uno Q setup requires the 'hardware' feature.
 cli-peripherals-nucleo-needs-hardware = Nucleo flash requires the 'hardware' feature.
@@ -735,7 +734,7 @@ cli-quickstart-summary-not-yet-named = not yet named
 cli-quickstart-summary-provider-fresh = {$name} (alias: {$alias}, model: {$model})
 cli-quickstart-summary-use-existing = use existing {$reference}
 cli-quickstart-summary-preset-fresh = preset: {$name}
-cli-quickstart-summary-channels-none = none (chat via `zeroclaw agent` only)
+cli-quickstart-summary-channels-none = none (chat via `zeroclaw agent -a <name>` only)
 cli-quickstart-summary-agent = alias: {$alias}, system prompt: {$chars} chars, {$files} personality file(s)
 cli-quickstart-summary-peer-groups-none = none — channels accept no peers
 cli-quickstart-channel-remove-row = {"  "}{$reference} (remove)
@@ -906,7 +905,7 @@ cli-quickstart-plugins-ready-plugins-disabled = {$name}: inactive, because plugi
 cli-quickstart-plugins-ready-auto-discover-disabled = {$name}: inactive, because plugins.auto_discover is off.
 cli-quickstart-plugins-ready-not-installed = {$name}: not installed.
 cli-quickstart-plugins-ready-not-a-tool = {$name}: installed, but it provides no tool.
-cli-quickstart-plugins-ready-does-not-load = {$name}: installed, but it does not load against this host, so ZeroClaw skips it at startup. See why with: {$command}
+cli-quickstart-plugins-ready-does-not-load = {$name}: installed, but it does not load against this host, so Local Agent skips it at startup. See why with: {$command}
 cli-quickstart-plugins-ready-ceiling = {$name}: inactive, because the plugins.max_active_instances limit ({$max}) is reached.
 cli-quickstart-plugins-ready-unknown = {$name}: status unavailable: {$error}
 cli-quickstart-plugins-ready-rejected = {$name}: installed, but not usable, because its config entry does not satisfy the plugin's settings schema: {$error}
@@ -932,7 +931,7 @@ cli-quickstart-complete = Quickstart complete. Created agent `{$alias}`.
 cli-next-steps = Next steps:
 cli-agent-not-created = Your agent was not created — and nothing on disk was changed.
 cli-onboard-deprecated = `zeroclaw onboard` is deprecated — use `zeroclaw quickstart`.
-cli-otp-initialized = Initialized OTP secret for ZeroClaw.
+cli-otp-initialized = Initialized OTP secret for Local Agent.
 cli-otp-enrollment-uri = Enrollment URI: {$uri}
 cli-otp-received = {"  "}✓ OTP received
 cli-secret-captured = {"  "}● Value captured — press Enter to save
@@ -957,8 +956,8 @@ cli-pairing-rotate-no-code = The rotate request completed without returning a re
 cli-pairing-check-enabled = Check whether pairing is enabled, then request a new device code:
 cli-pairing-inspect = To inspect the running gateway:
 cli-gateway-running-q = {"   "}Is the gateway running? Start it with:
-cli-status-title = 🦀 ZeroClaw Status
-cli-security-status-title = ZeroClaw Security Status
+cli-status-title = 🦀 Local Agent Status
+cli-security-status-title = Local Agent Security Status
 cli-security-status-source = Source:      {$v}
 cli-security-status-agent = Agent:       {$v}
 cli-security-status-agent-enabled = Agent enabled: {$enabled}
@@ -971,7 +970,7 @@ cli-security-status-sandbox-description-firejail-args-rejected = Firejail select
 cli-security-firejail-args-error-empty = firejail_args rejected: an entry is empty
 cli-security-firejail-args-error-whitespace = firejail_args rejected: {$arg} has leading or trailing whitespace
 cli-security-firejail-args-error-not-option = firejail_args rejected: {$arg} is not a Firejail option; write each option as one `--option` or `--option=value` entry
-cli-security-firejail-args-error-conflict = firejail_args rejected: {$name} conflicts with the options ZeroClaw's Firejail wrapper sets
+cli-security-firejail-args-error-conflict = firejail_args rejected: {$name} conflicts with the options Local Agent's Firejail wrapper sets
 cli-security-status-workspace = Workspace:  {$dir}; workspace-only: {$workspace_only}; rw roots: {$read_write_roots}; read-only roots: {$read_only_roots}; write-only roots: {$write_only_roots}; env passthrough: {$env_passthrough}
 cli-security-status-credentials = Credentials: encryption: {$encryption}; secrets set: {$secrets_set}/{$secrets_total}; classified fields: {$classified_total}; classes: {$classification_summary}
 cli-security-status-credentials-classes-none = none
@@ -996,10 +995,9 @@ cli-status-service-stopped = 🔴 Service:       stopped
 cli-status-channels = Channels:
 cli-status-cli-always = {"  "}CLI:      ✅ always
 cli-status-peripherals = Peripherals:
-cli-desktop-download = Opening the ZeroClaw companion app download page:
-cli-desktop-homebrew = Or install via Homebrew (coming soon):
-cli-desktop-linux-pkg = {"  "}The page provides .deb and .AppImage downloads by architecture.
-cli-desktop-launching = Launching ZeroClaw companion app...
+cli-desktop-download = Opening the Local Agent releases page (it does not publish the companion app):
+cli-desktop-linux-pkg = {"  "}Releases publish only CLI archives (.tar.gz) per target; there is no desktop installer or package.
+cli-desktop-launching = Launching the companion app...
 
 # ── status fields ──
 cli-status-version = Version:     {$v}
@@ -1018,7 +1016,7 @@ cli-status-web-ui-found = 🌐 Web UI:        FOUND ({$path})
 cli-status-web-ui-missing = 🌐 Web UI:        MISSING
 cli-status-web-ui-not-in-build = 🌐 Web UI:        not included in this build (CLI-only)
 # A build without the gateway answers this for `zeroclaw gateway …` and `zeroclaw desktop`.
-cli-no-dashboard-in-build = This ZeroClaw build has no dashboard or web gateway (CLI-only build). To use them, install the standard build: curl -fsSL https://raw.githubusercontent.com/zeroclaw-labs/zeroclaw/master/install.sh | sh
+cli-no-dashboard-in-build = This Local Agent build has no dashboard or web gateway (CLI-only build). The Local Agent releases page lists the builds that are available: https://github.com/horonomy/local-agent/releases
 cli-status-heartbeat = 💓 Heartbeat:      {$v}
 cli-status-heartbeat-every-minutes = every {$minutes}min
 cli-status-memory = 🧠 Memory:         {$backend} (auto-save: {$auto_save})
@@ -1052,7 +1050,7 @@ cli-status-channel-not-configured = ❌ {$status}
 cli-status-channel-not-compiled = 🚫 configured, not compiled
 
 # ── desktop / config / plugins / estop / auth ──
-cli-desktop-not-installed = ZeroClaw companion app is not installed.
+cli-desktop-not-installed = The companion app is not installed.
 cli-desktop-blurb1 = The companion app is a lightweight menu bar app that
 cli-desktop-blurb2 = connects to the same gateway as the CLI.
 cli-config-all-configured = All sections already configured.
@@ -1205,7 +1203,7 @@ cli-warn-crypto-provider = Warning: Failed to install default crypto provider: {
 cli-error-label = {"   "}Error: {$err}
 cli-warn-cost-usage = {"  "}⚠ Could not load cost usage: {$err}
 cli-warn-cost-tracker = {"  "}⚠ Could not init cost tracker: {$err}
-cli-desktop-download-at = {"  "}Download it at: {$url}
+cli-desktop-download-at = {"  "}Local Agent releases do not publish it. Available builds: {$url}
 cli-config-legend = Legend: 💉 env-overridden  🔒 secret
 cli-config-secret-set = {$path} is set (encrypted secret — value not displayed)
 cli-config-secret-unset = {$path} is not set (encrypted secret)
@@ -1277,9 +1275,9 @@ cli-update-forcing-reinstall = Forcing reinstall: v{$current} -> v{$latest}
 cli-update-not-writable = install directory {$dir} is not writable ({$error}); re-run `zeroclaw update` with elevated privileges (sudo on macOS/Linux, an Administrator console on Windows)
 # A CLI-only build (no gateway) answers `zeroclaw update` with this unless --standard is given.
 cli-update-cli-only-needs-standard =
-    This is a CLI-only build, and releases publish only the standard build. The standard build adds the dashboard and web gateway, which start with the daemon, by default on {$address} with pairing required.
-    To switch to the standard build, run: zeroclaw update --standard
-    To stay CLI-only, re-run the installer: install.sh --cli-only
+    This is a CLI-only build. A build that adds the dashboard and web gateway, which start with the daemon, by default on {$address} with pairing required, is not always published.
+    The Local Agent releases page lists the builds that are available: https://github.com/horonomy/local-agent/releases
+    To stay CLI-only, keep using this build.
 cli-update-switching-to-standard = Switching this CLI-only build to the standard build, which adds the dashboard and web gateway.
 
 # ── self-test (zeroclaw self-test) ──
@@ -1296,7 +1294,7 @@ cli-channels-not-compiled-entry = {"  "}🚫 {$name} (configured, not compiled)
 cli-channels-build-hint = {"  "}Build from source with `./install.sh --source --preset full`, `--features channels-full`, or the specific `channel-*` feature.
 cli-channels-start-hint = To start channels: zeroclaw channel start
 cli-channels-doctor-hint = To check health:    zeroclaw channel doctor
-cli-channels-configure-hint = To configure:      zeroclaw config set channels.<name>.<field>=<value>
+cli-channels-configure-hint = To configure:      zeroclaw config set channels.<name>.<alias>.<field> <value>
 
 cli-models-set-ok = Default model set to "{ $model }" on { $provider }.
 cli-models-status-current = Default model: { $model } (provider: { $provider })
@@ -1624,7 +1622,7 @@ cli-doctor-probe-timeout-message = Model probing timed out. Some provider catalo
 cli-doctor-degraded-security = SECURITY-CRITICAL config section `{$path}` is invalid and was reset to its default so the daemon can boot; the running posture may be WEAKER than intended. Run `zeroclaw config migrate` to see the parse error, then repair the file.
 cli-doctor-degraded-section = config section `{$path}` is malformed and was reset to defaults; values in that section are NOT in effect. Run `zeroclaw config migrate` to see the parse error, then repair the file.
 cli-doctor-verifiable-intent-tool-withheld = verifiable_intent.enabled is set, but the vi_verify tool is withheld from the model-visible registry until a credential chain verifier exists. Enabling the section does not enable credential verification on commerce tool calls. The issuance and verification library paths are unaffected.
-cli-doctor-security-audit-disabled-drops-certificate-record = security.audit.enabled=false: certificates are issued and renewed with no audit record. Command execution is not audited either way, because no production path records tool commands. Leave the section enabled to keep the certificate trail, and use an external supervisor or logging wrapper that observes the ZeroClaw process, or OS-level process accounting, if you need a record of what ran.
+cli-doctor-security-audit-disabled-drops-certificate-record = security.audit.enabled=false: certificates are issued and renewed with no audit record. Command execution is not audited either way, because no production path records tool commands. Leave the section enabled to keep the certificate trail, and use an external supervisor or logging wrapper that observes the Local Agent process, or OS-level process accounting, if you need a record of what ran.
 sop-approval-deferred-at-capacity = Approval could not resume run {$run_id}: execution slots are full. The gate remains waiting; retry after a slot frees.
 sop-approval-policy-unavailable = Approval failed because the parked SOP step is unavailable: {$reason}. The run remains waiting.
 sop-rpc-decision-invalid-state = Run {$run_id} cannot be resolved in its current state.
@@ -1727,3 +1725,9 @@ turn-repeated-success-advisory = The same tool call returned the same successful
 turn-repeated-failure-recovery = The same tool call failed with the same result repeatedly. Change the approach or explain the blocker. One further identical retry is available before this turn stops.
 turn-repeated-failure-exhausted = The recovery retry failed with the same result, so this turn has stopped. Completed tool results have been preserved. You can retry in a new turn.
 turn-repeated-failure-retry-skipped = Skipped an additional identical call in this recovery batch. Only one recovery retry is available.
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = Run diagnostics. Daemon, scheduler and channel freshness checks are unavailable in the local-agent-minimal profile
+cli-minimal-onboard-tunnel-about = [unavailable in the local-agent-minimal profile] Public-internet tunnels are not offered
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = Use 'schema' to dump the full JSON Schema for the config file.
