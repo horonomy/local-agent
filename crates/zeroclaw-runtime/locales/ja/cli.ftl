@@ -1363,3 +1363,9 @@ channel-approval-opt-allow-always = 常に許可
 channel-approval-opt-reject = 拒否
 channel-approval-opt-reject-with-edit = 編集して拒否
 tool-git-operations-error-docker-runtime-write-unsupported = Git の書き込みコマンドは Docker ランタイムでは利用できません。コンテナ内に閉じ込めることができないためです。
+
+# Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
+cli-minimal-doctor-about = 診断を実行します。デーモン、スケジューラー、チャネルの鮮度チェックは local-agent-minimal プロファイルでは利用できません
+cli-minimal-onboard-tunnel-about = [local-agent-minimal プロファイルでは利用できません] 公開インターネットへのトンネルは提供されません
+# Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
+cli-minimal-config-schema-pointer = 「schema」を使用して、設定ファイルの完全な JSON スキーマをダンプします。

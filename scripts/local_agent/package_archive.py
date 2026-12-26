@@ -2,7 +2,9 @@
 """Build and verify the Local Agent release archive (HORO-2411).
 
 `build` packs a binary and the licence files into
-`local-agent-minimal-<version>-<target>.tar.gz` plus a `SHA256SUMS` file. The archive is
+`local-agent-minimal-<version>-<target>.tar.gz` plus a `SHA256SUMS` file. The prefix is the
+archive and install-directory name used since MVP 1.0 and is kept so upgrades and uninstalls
+keep working; it does not mean the contents lack the browser and desktop tools. The archive is
 deterministic: entries are sorted, owner and time fields are fixed, and the gzip header
 carries no time, so the same inputs always give the same bytes. `verify` re-reads an
 archive and fails unless it has exactly the expected layout, an executable binary and a

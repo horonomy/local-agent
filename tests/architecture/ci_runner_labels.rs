@@ -308,6 +308,23 @@ fn integration_branch_prs_run_the_quality_gate() {
     );
 }
 
+/// The minimal job's component steps never ran the root crate's unit tests, so a unit test that
+/// failed only under `local-agent-minimal` went unseen until a local run.
+#[test]
+fn minimal_profile_job_runs_the_root_unit_tests() {
+    let workflow = ci_workflow();
+    let blocks = job_blocks(&workflow);
+    let job = blocks
+        .get("test-local-agent-minimal")
+        .expect("ci.yml must define the minimal profile job");
+    assert!(
+        job.contains(
+            "cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --lib --bins"
+        ),
+        "the minimal profile job must run the root crate unit tests"
+    );
+}
+
 #[test]
 fn the_required_gate_still_waits_for_formatting() {
     let workflow = ci_workflow();

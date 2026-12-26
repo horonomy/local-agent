@@ -32,7 +32,15 @@ def navigation_findings(src: Path) -> list[str]:
     linked = linked_pages(src)
     findings = []
     for directory in ACTIVE_DIRS:
-        for page in sorted((src / directory).rglob("*.md")):
+        # A directory named like a page is not a page: count regular files only.
+        pages = sorted(page for page in (src / directory).rglob("*.md") if page.is_file())
+        if not pages:
+            reason = "is empty of pages" if (src / directory).is_dir() else "is missing"
+            findings.append(
+                f"{directory}/: required active documentation directory {reason} under {src.as_posix()}; "
+                "restore the Local Agent pages and link them from SUMMARY.md"
+            )
+        for page in pages:
             if page.resolve() not in linked:
                 findings.append(f"{page.relative_to(src).as_posix()}: not linked from SUMMARY.md (navigation omission)")
     return findings

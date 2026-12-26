@@ -1,6 +1,6 @@
 # Core Capabilities
 
-What the `local-agent-minimal` profile contains, each item backed by [Minimal runtime profile](../setup/local-agent-minimal.md) or by the source it names.
+What the Local Agent distribution contains: the `local-agent-minimal` base profile built with `local-browser` and `local-desktop`. Each item is backed by [Minimal runtime profile](../setup/local-agent-minimal.md) or by the source it names.
 
 | Capability | What you get |
 | --- | --- |
@@ -10,11 +10,14 @@ What the `local-agent-minimal` profile contains, each item backed by [Minimal ru
 | Providers | Inference goes only to a provider you configured as `[providers.models.<family>.<alias>]` and referenced from the agent. |
 | MCP | MCP servers over stdio, granted per agent. See [MCP and Skills](./mcp-skills.md). |
 | Skills | Managed with `zeroclaw skills`. See [MCP and Skills](./mcp-skills.md). |
+| Browser automation | The `browser` tool. Off until configured and granted. See [Browser, desktop control and capture](./browser-computer-use.md). |
+| Scoped desktop input | The `computer_use` tool. Off until configured and granted, and every call asks. See [Browser, desktop control and capture](./browser-computer-use.md). |
+| Screenshot and recording | The `capture` tool. Off until configured and granted. See [Browser, desktop control and capture](./browser-computer-use.md). |
 | Diagnostics | `config`, `doctor`, `status`, `self-test`, `auth` and `security`. |
 
-## Not in this profile
+## Not in the distribution
 
-No gateway, ACP bridge, messaging channel, daemon listener, relay or enrollment, embedded web UI, voice wake, tunnel, or `service` command that installs or starts a unit. Browser, desktop control and capture are [opt-in features](./browser-computer-use.md) that this profile does not enable; an optional, opt-in [AASM](./aasm.md) governance mode exists only in builds with the `aasm-managed` feature and is not part of this profile.
+No gateway, ACP bridge, messaging channel, daemon listener, relay or enrollment, embedded web UI, voice wake, tunnel, or `service` command that installs or starts a unit. The desktop companion application (`zeroclaw desktop`) needs the gateway and is refused; it is not the desktop interaction above. An optional, opt-in [AASM](./aasm.md) governance mode exists only in builds with the `aasm-managed` feature and is not part of the distribution.
 
 ## Inherited reference pages
 

@@ -442,6 +442,194 @@ fn channel_help_does_not_offer_bind_telegram() {
     );
 }
 
+/// A fresh config directory that is never removed, so a verification run keeps what it produced.
+fn retained_config_dir(label: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{label}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Cron delivery needs a channel, and this profile has none: the delivery options stay accepted
+/// (the runtime still validates them) but their help must not offer channel types as destinations.
+#[test]
+fn cron_help_does_not_advertise_unsupported_delivery_channels() {
+    let config_dir = retained_config_dir("cron-delivery-help");
+    for sub in ["add", "add-at", "add-every", "once", "update"] {
+        let output = run_zeroclaw(&config_dir, &["cron", sub, "--help"]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "cron {sub} help must work: {text}");
+        let lowered = text.to_lowercase();
+        for channel in ["telegram", "discord", "slack"] {
+            assert!(
+                !lowered.contains(channel),
+                "cron {sub} help advertises {channel}, which this profile cannot deliver to; got: {text}"
+            );
+        }
+        for flag in ["--channel", "--to", "--thread"] {
+            assert!(
+                text.contains(flag),
+                "cron {sub} help must still list {flag}; got: {text}"
+            );
+        }
+        assert!(
+            text.contains("unavailable in the local-agent-minimal profile"),
+            "cron {sub} help must say delivery is unavailable; got: {text}"
+        );
+    }
+}
+
+/// `--help` prose must describe this profile: no `config schema`, no daemon/scheduler/channel
+/// freshness in `doctor`, and no public tunnel offered by `onboard`. The replacement wording is
+/// localized through the CLI catalogue, so every bundled locale is checked, not only English.
+#[test]
+fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
+    // (locale, doctor note, onboard tunnel note) as shipped in that locale's cli.ftl.
+    let locales = [
+        (
+            "en",
+            "unavailable in the local-agent-minimal profile",
+            "Public-internet tunnels are not offered",
+        ),
+        (
+            "es",
+            "no están disponibles en el perfil local-agent-minimal",
+            "No se ofrecen túneles a Internet público",
+        ),
+        (
+            "fr",
+            "ne sont pas disponibles dans le profil local-agent-minimal",
+            "Les tunnels vers Internet public ne sont pas proposés",
+        ),
+        (
+            "ja",
+            "local-agent-minimal プロファイルでは利用できません",
+            "公開インターネットへのトンネルは提供されません",
+        ),
+        (
+            "zh-CN",
+            "在 local-agent-minimal 配置档中不可用",
+            "不提供公共互联网隧道",
+        ),
+    ];
+    for (locale, doctor_note, tunnel_note) in locales {
+        let config_dir = retained_config_dir(&format!("help-prose-{locale}"));
+        std::fs::write(
+            config_dir.join("config.toml"),
+            format!("locale = \"{locale}\"\n"),
+        )
+        .unwrap();
+        let help = |args: &[&str]| {
+            let output = run_zeroclaw(&config_dir, args);
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "[{locale}] {args:?} help must work: {text}"
+            );
+            text
+        };
+
+        let config = help(&["config", "--help"]);
+        for pointer in ["'schema'", "\u{300c}schema\u{300d}"] {
+            assert!(
+                !config.contains(pointer),
+                "[{locale}] config help points at the refused schema command; got: {config}"
+            );
+        }
+
+        let doctor = help(&["doctor", "--help"]);
+        assert!(
+            doctor.contains(doctor_note),
+            "[{locale}] doctor help must carry the localized unavailable note; got: {doctor}"
+        );
+        assert!(
+            !doctor.contains("daemon/scheduler/channel freshness"),
+            "[{locale}] doctor help advertises upstream diagnostics; got: {doctor}"
+        );
+        if locale != "en" {
+            assert!(
+                !doctor.contains("Daemon, scheduler and channel freshness"),
+                "[{locale}] doctor help fell back to English; got: {doctor}"
+            );
+        }
+
+        let onboard = help(&["onboard", "--help"]);
+        assert!(
+            onboard.contains(tunnel_note),
+            "[{locale}] onboard help must carry the localized tunnel note; got: {onboard}"
+        );
+        assert!(
+            !onboard.contains("expose your gateway"),
+            "[{locale}] onboard help offers a public tunnel; got: {onboard}"
+        );
+    }
+}
+
+/// A language pack installed under `<config>/data/ftl/<locale>/` can carry an older
+/// `cli-config-long-about` that words the schema pointer differently; the minimal profile must
+/// still not advertise the refused `config schema` command.
+#[test]
+fn installed_language_pack_does_not_restore_the_schema_pointer() {
+    let config_dir = retained_config_dir("help-prose-pack");
+    std::fs::write(config_dir.join("config.toml"), "locale = \"fr\"\n").unwrap();
+    let pack_dir = config_dir.join("data").join("ftl").join("fr");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+    std::fs::write(
+        pack_dir.join("cli.ftl"),
+        "cli-config-long-about =\n    OLD-PACK-MARKER Lancez 'schema' pour tout afficher.\n",
+    )
+    .unwrap();
+    let output = run_zeroclaw(&config_dir, &["config", "--help"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "config help must work: {text}");
+    assert!(
+        !text.contains("OLD-PACK-MARKER") && !text.contains("'schema'"),
+        "an installed pack restored the schema pointer; got: {text}"
+    );
+}
+
+/// `--help` prints a long description when one exists, and a language pack may supply
+/// `<command>-long-about` with the upstream wording; the minimal-profile note must still win for
+/// `doctor` and `onboard tunnel`. The `status` control proves the pack was actually loaded.
+#[test]
+fn installed_language_pack_long_descriptions_do_not_restore_upstream_help() {
+    let config_dir = retained_config_dir("help-prose-pack-long");
+    std::fs::write(config_dir.join("config.toml"), "locale = \"fr\"\n").unwrap();
+    let pack_dir = config_dir.join("data").join("ftl").join("fr");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+    std::fs::write(
+        pack_dir.join("cli.ftl"),
+        "cli-status-about = CONTROL-PACK-LOADED\n\
+         cli-doctor-long-about =\n    LEGACY-DOCTOR-LONG daemon/scheduler/channel freshness\n\
+         cli-onboard-tunnel-long-about =\n    LEGACY-TUNNEL-LONG expose your gateway\n",
+    )
+    .unwrap();
+    let help = |args: &[&str]| {
+        let output = run_zeroclaw(&config_dir, args);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{args:?} help must work: {text}");
+        text
+    };
+    assert!(
+        help(&["status", "--help"]).contains("CONTROL-PACK-LOADED"),
+        "the language pack was not loaded, so this test proves nothing"
+    );
+    for args in [
+        &["doctor", "--help"][..],
+        &["onboard", "tunnel", "--help"][..],
+    ] {
+        let text = help(args);
+        assert!(
+            !text.contains("LEGACY-"),
+            "{args:?} restored legacy pack prose; got: {text}"
+        );
+    }
+}
+
 /// `status --format exit-code` used to probe the configured gateway address; an answer from
 /// any other process there must not read as this product being healthy.
 #[test]
@@ -1016,4 +1204,84 @@ fn agent_edits_work_when_the_config_directory_path_is_too_long_for_a_daemon_sock
     );
     let listed = run_zeroclaw(&deep, &["agents", "list"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("longpath"));
+}
+
+fn stdout_of(args: &[&str]) -> String {
+    let config_dir = retained_config_dir("help-stdout");
+    let output = run_zeroclaw(&config_dir, args);
+    assert!(
+        output.status.success(),
+        "`zeroclaw {}` must succeed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8 stdout")
+}
+
+#[test]
+fn channel_help_does_not_advertise_channel_types_the_profile_cannot_add() {
+    for args in [
+        &["channel", "--help"][..],
+        &["channel", "add", "--help"][..],
+    ] {
+        let help = stdout_of(args).to_lowercase();
+        assert!(
+            help.contains("no channel runtime"),
+            "`zeroclaw {}` must say the profile has no channel runtime:\n{help}",
+            args.join(" ")
+        );
+        for channel_type in [
+            "telegram", "discord", "slack", "whatsapp", "imessage", "email",
+        ] {
+            assert!(
+                !help.contains(channel_type),
+                "`zeroclaw {}` must not mention `{channel_type}`:\n{help}",
+                args.join(" ")
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_markdown_help_does_not_name_the_upstream_product() {
+    let markdown = stdout_of(&["markdown-help"]);
+    assert!(
+        !markdown.contains("ZeroClaw"),
+        "markdown-help must name this product, not the upstream one"
+    );
+    assert!(markdown.contains("Local Agent"));
+}
+
+#[cfg(not(feature = "schema-export"))]
+#[test]
+fn completions_do_not_offer_markdown_schema_without_schema_export() {
+    for shell in ["zsh", "bash", "fish"] {
+        let script = stdout_of(&["completions", shell]);
+        assert!(
+            !script.contains("markdown-schema"),
+            "{shell} completions must not offer a command this build cannot run"
+        );
+    }
+}
+
+#[cfg(not(feature = "local-desktop"))]
+#[test]
+fn help_does_not_name_a_capture_layer_without_local_desktop() {
+    let help = stdout_of(&["--help"]).to_lowercase();
+    assert!(
+        !help.contains("capture layer"),
+        "a build without local-desktop has no capture layer:\n{help}"
+    );
+}
+
+#[test]
+fn help_subcommand_describes_itself() {
+    for args in [&["help", "--help"][..], &["help", "-h"][..]] {
+        let help = stdout_of(args);
+        assert!(
+            help.contains("Usage: zeroclaw help"),
+            "`zeroclaw {}` must describe the help command:\n{help}",
+            args.join(" ")
+        );
+    }
 }

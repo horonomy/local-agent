@@ -2224,6 +2224,10 @@ jobs:
         run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --test component -- minimal_profile
       - name: Minimal profile component tests with plugin host
         run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal,plugins-wasm-runtime-only --test component -- minimal_profile
+      # The component steps above never run the root crate's unit tests (src/cron/mod.rs and
+      # the other root modules), so a unit test that breaks only under this profile went unseen.
+      - name: Minimal profile root unit tests
+        run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --lib --bins
 
   # The `aasm-managed` transport is opt-in and absent from the default build,
   # so its adapter and the managed gate (HORO-2395) are only compiled here.
