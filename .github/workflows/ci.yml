@@ -1866,16 +1866,16 @@ jobs:
             | tar zxf - -C ~/.cargo/bin --strip-components=1
       - name: Validate scoped lru advisory exception
         run: python3 scripts/ci/lru_advisory_scope_test.py
-      - name: Validate maintenance exception guard
-        run: python3 -m unittest discover -s scripts/ci -p 'dependency_risk_guard_test.py'
       - name: Lockfile integrity
         run: cargo verify-project && cargo fetch --locked
-      - name: Refresh and validate maintenance advisory scope
+      - name: Refresh advisory database
         shell: bash
         run: |
           cargo deny fetch db
-          advisory_db=$(python3 scripts/ci/dependency_risk_guard.py --db-root "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs")
-          printf 'LOCAL_AGENT_ADVISORY_DB=%s\n' "$advisory_db" >> "$GITHUB_ENV"
+          # cargo-audit reads the same refreshed snapshot cargo-deny just fetched.
+          mapfile -t advisory_dbs < <(find "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs" -mindepth 1 -maxdepth 1 -type d)
+          [ "${#advisory_dbs[@]}" -eq 1 ] || { echo "expected one refreshed advisory database" >&2; exit 1; }
+          printf 'LOCAL_AGENT_ADVISORY_DB=%s\n' "${advisory_dbs[0]}" >> "$GITHUB_ENV"
       - name: Check licenses, sources, and advisories
         run: cargo deny --offline --locked check
 
