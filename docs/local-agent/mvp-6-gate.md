@@ -48,33 +48,68 @@ the repository; each is rechecked when its row runs.
 | Cumulative golden journeys, tool permissions, install and uninstall, failure handling, no-leak and adversarial cases on each supported target; failures classified accurately; no hidden unsupported-platform claim | MVP6-E1 (HORO-2414) | `golden_journey.py` and the new cases, per target | PARTIAL (golden clause LOCAL_EQUIVALENT_PASS) on macOS arm64 at `f5db499d0`: `golden_journey.py --case all` 21 of 21; `python3 scripts/ci/check_stale_upstream.py --root . --binary <installed binary>` exit 0. Linux arm64 (Docker, `rust:1.98-bookworm`, 7 GiB memory limit): the shipped fat-LTO `dist` build of `local-agent-minimal` at integration tip `9c9b315fc` was killed (signal 9, SIGKILL) at the final `zeroclaw` compile, so the shipped Linux binary is NOT_VERIFIED (owner: Local Agent release session; trigger: a build host with more memory, or a lighter shipped profile decided by the founder). A labelled fallback, not the shipped binary (built with `CARGO_PROFILE_DIST_LTO=thin CARGO_PROFILE_DIST_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=2 cargo build --profile dist --no-default-features --features local-agent-minimal -p zeroclaw` (no `--locked`) in `rust:1.98-bookworm` on linux/arm64, 4 CPUs, `--memory 7g`; binary sha256 `63aedcf9c599ce3007fa233addfa260034ae55de9aab90164140d57cb5c6bb82`), built, `golden_journey.py --case all` passed 21 of 21 (after `apt-get install lsof` in the container; the stock image lacks it), the stale-upstream scan exited 0, and the fixed `first_use_journey.py` (PR #150 head `a688df915`, run on that script against the same binary) passed 28 of 28 with no Ollama, all LOCAL_EQUIVALENT_PASS for the fallback only (owner: Local Agent release session; trigger: a build host with more memory or a lighter shipped profile decided by the founder). desktop smoke is NOT_VERIFIED for the minimal archive (owner: founder; trigger: founder decision on the no-desktop minimal scope in the release packet; the archive was observed to lack `computer_use` and `capture`) |
 | Independent release-candidate QA: READY_FOR_RELEASE only on actual evidence and approved scope; unresolved critical or high findings block | MVP6-Q1 (HORO-2415) | An independent session on the extracted archive | PARTIAL: one Claude subagent QA spawned by the MVP 6.0 release session with no conversation context beyond its brief (independent of the author's reasoning, not of the session; not the Codex hop) of the RC2 archive `local-agent-minimal-MVP-6.0-aarch64-apple-darwin.tar.gz` built at `f5db499d0` (archive checksum kept local per the rules above) reported `READY_WITH_CONDITIONS` and, in its own report, no critical or high findings. It observed: checksum and `package_archive.py verify` pass, 7 expected files, install/uninstall round trip, refusals exit 1, golden 21/21, and the first-use journey pass (with a local Ollama present on that host, see MVP6-U1). Open conditions, each NOT_VERIFIED or open with owner Local Agent release session unless stated: F2 the binary embeds the builder home path (725 `/Users/` lines; fix is path remapping, not applied; trigger: before the founder release packet); F1 upstream install-hint URLs remain in the binary (standard-build message plus unreachable update code; not applied; owner: founder; trigger: founder decision in the release packet); `locales fetch` is not refused in the minimal profile (it wrote a config directory on an unknown locale; a valid locale would fetch from upstream, not run; trigger: before the founder release packet), while `relay claim` with valid arguments is refused (the author re-ran it: exit 1, no config directory created; the QA's claim that it is not refused was wrong); `status` prints `Service: running` from the host's own service (trigger: document or fix before the founder release packet); `--version` reads `MVP-5.0-80-gf5db499d0` on an MVP 6.0 candidate (trigger: fixed when the build commit carries the MVP-6.0 tag or the describe source is corrected); notarization and quarantine handling for downloaded copies is undecided (owner: founder; trigger: release packet). The Codex QA hop is NOT_RUN (owner: founder; trigger: a Local Agent QA OS identity is created). The row is not READY_FOR_RELEASE |
 
-## Release scope and capability baseline
+## Scope decision of 2026-12-25: profile A only
+
+Decided by the founder through the owner session on 2026-12-25 (recorded on HORO-2412). It supersedes
+the one-distribution rule in the section below for MVP 6.0.
+
+- **Shipped distribution: A.** `--no-default-features --features local-agent-minimal`. B
+  (`local-browser`, `local-desktop`) is deferred to a later release. B rows, the real desktop drive and
+  the macOS Accessibility and Screen Recording grants are `DEFERRED` (owner: founder; trigger: a later
+  decision to ship B), not failing. MVP 6.0 needs no operating-system grants.
+- **History kept.** The RC6 to RC10 evidence stands as recorded. The B archive built at `bf0eb848a`
+  (called RC11 when it was prepared) is superseded and is not a release candidate.
+- **Candidate to build: RC11-A,** on the final integration commit, with the post-RC10 fixes (#184, #185,
+  #186, #181 and the pending cron run-due lock test fix #187). Evidence required before any readiness
+  claim: first-use journey, installed language packs on the shipped binary, package, install, upgrade and
+  uninstall in an isolated HOME, regression checks, and an independent QA session on the exact archive.
+  Nothing is claimed until those rows have a command, the exact commit and a result.
+- **Dependencies.** No exception is renewed. The `pin-utils` advisory (RUSTSEC-2026-0441) reaches the
+  A tree only through `async-imap` in `zeroclaw-tools`; #188 proposes making that client opt-in so the A
+  tree no longer contains it (not merged at the time of writing). The `chrono` and `chrono-tz`
+  unmaintained advisories (RUSTSEC-2026-0543, RUSTSEC-2026-0555) still need the founder's decision
+  (owner: founder).
+- **Unchanged.** Release, tag, publication and promotion need the founder's separate approval; #163 stays
+  a draft.
+
+## Release scope and capability baseline (2026-12-24; distribution choice historical)
 
 Decided by the owner's clarification of 2026-12-24 (recorded on HORO-2412). It restates the
 existing product positioning; it is not a new direction. Local Agent keeps the capability baseline
 of MVP 0.0 to 5.0: a smaller archive is not a smaller product.
 
-- **One distribution.** B, `--no-default-features --features local-agent-minimal,local-browser,local-desktop`,
-  the feature set the MVP-4.0 and MVP-5.0 archives were built with. From RC11 on, candidates are
-  built and verified for B only.
-- **A is the base profile, not a distribution.** `local-agent-minimal` alone remains the verification
-  baseline for the no-inbound-surface claims. No release candidate is prepared for it. The RC6 to RC10
-  evidence for A stays as recorded.
+The two distribution bullets below ("One distribution" and "A is the base profile") record the
+2026-12-24 plan and are **historical**: for MVP 6.0 the 2026-12-25 decision above makes A the shipped
+distribution and defers B. The excluded-functionality, shipped-capability and evidence bullets are
+unchanged.
+
+- **One distribution** (2026-12-24 plan, superseded for MVP 6.0 by the 2026-12-25 decision above; kept as
+  history). B, `--no-default-features --features local-agent-minimal,local-browser,local-desktop`,
+  was the feature set the MVP-4.0 and MVP-5.0 archives were built with. That plan was that, from RC11 on,
+  candidates would be built and verified for B only.
+- **A as the base profile (2026-12-24 plan, superseded for MVP 6.0; kept as history).** `local-agent-minimal`
+  alone was the verification baseline for the no-inbound-surface claims and no release candidate was to be
+  prepared for it. For MVP 6.0, A is the shipped distribution (RC11-A). The RC6 to RC10 evidence for A
+  stays as recorded.
 - **Intentionally excluded upstream functionality, unchanged:** the gateway, ACP bridge, messaging
   channels, daemon listeners, relay and enrollment, embedded web UI, voice wake, tunnels, the `service`
   commands, `update`, `locales fetch`, hardware flashing, and the desktop companion application
   (`zeroclaw desktop`, which needs the gateway).
-- **Not excluded, shipped:** the Agent Loop, tools under the policy gate, memory, MCP over stdio,
-  Skills, browser automation (`browser`), scoped desktop input (`computer_use`), screenshot and
-  recording (`capture`, all off until configured and granted), and diagnostics. The desktop companion
-  application is a different thing from desktop interaction.
-- **Names.** `local-agent-minimal` names the base profile. The `local-agent-minimal-` archive and
+- **Not excluded, shipped (2026-12-24 plan for B; historical for MVP 6.0):** the Agent Loop, tools under
+  the policy gate, memory, MCP over stdio, Skills, browser automation (`browser`), scoped desktop input
+  (`computer_use`), screenshot and recording (`capture`, all off until configured and granted), and
+  diagnostics. The desktop companion application is a different thing from desktop interaction.
+  **For MVP 6.0 (profile A, RC11-A)** the shipped list is the Agent Loop, tools under the policy gate,
+  memory, MCP over stdio, Skills and diagnostics. `browser`, `computer_use` and `capture` come with the
+  B features (`local-browser`, `local-desktop`) and are deferred with B.
+- **Names.** `local-agent-minimal` names profile A, the MVP 6.0 distribution (the base profile in the earlier plan). The `local-agent-minimal-` archive and
   install-directory prefix is the name used since MVP 1.0 and is kept so upgrades and uninstalls keep
   working; it does not describe the contents. The README, the book introduction, Core Capabilities, the
   browser page, the profile page and the default feature set of `generate_release_docs.py` now say so.
 - **Evidence stays honest.** The B results at RC9 and RC10 stand as `LOCAL_EQUIVALENT`. The real desktop
-  drive is still `NOT_VERIFIED` (macOS Accessibility and Screen Recording are not granted to the hosting
-  application; owner: founder; trigger: the grant, then a rerun).
+  drive was `NOT_VERIFIED` at RC10 (macOS Accessibility and Screen Recording were not granted to the
+  hosting application). Since the 2026-12-25 decision it is `DEFERRED` with B (owner: founder; trigger: a
+  later decision to ship B, then the grant and a rerun); MVP 6.0 needs no grant.
 
 ## Final candidate RC6 at `7c246002d` (macOS arm64, `local-agent-minimal`)
 
