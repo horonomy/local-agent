@@ -12,7 +12,6 @@ ignore = [
     # rustls-pemfile -- unmaintained, functionality moved to rustls-pki-types;
     # transitive dep, upstream migration tracked
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained; transitive dep awaiting upstream migration to rustls-pki-types" },
-    { id = "RUSTSEC-2026-0441", reason = "HORO-2447 maintenance-only pin-utils 0.1.0; exact source/parent, review and expiry enforced by scripts/ci/dependency_risk_guard.py using .cargo/dependency-risk.toml" },
 ]
 
 [licenses]
