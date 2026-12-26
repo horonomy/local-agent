@@ -191,6 +191,13 @@ def generate(
         name: hashlib.sha256((target_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
     if retain:
+        # The manifest certifies the tuple read before generation, so refuse it if the checkout moved since.
+        # The documents stay for inspection; this bounds the observed drift, it does not prove immutability.
+        if source_state(root) != (source_sha, tracked_dirty, lock):
+            raise GenerateError(
+                f"source commit, tracked status or Cargo.lock changed during generation; "
+                f"no manifest written, documents kept in {target_dir}"
+            )
         # Binds the documents to the commit, target, features and lockfile they describe; package_archive
         # build checks it against the binary's build evidence (release_inputs.check_candidate).
         manifest = release_inputs.docs_manifest(source_sha, tracked_dirty, target, features, lock, dict(result))
