@@ -10,15 +10,18 @@ from pathlib import Path
 
 import package_archive as pa
 
-VERSION = "MVP-9.9"
+VERSION = "MVP-5.9"
 TARGET = "aarch64-apple-darwin"
 STEM = pa.archive_stem(VERSION, TARGET)
 
 
-def make_root(directory: Path) -> Path:
+def make_root(directory: Path, omit: tuple[str, ...] = ()) -> Path:
+    """A repo-shaped directory with every licence and generated file except those named in omit."""
     root = directory / "repo"
     root.mkdir()
     for name in (*pa.LICENCE_FILES, *pa.GENERATED_FILES):
+        if name in omit:
+            continue
         (root / name).write_text(f"{name} text\n", encoding="utf-8")
     return root
 
@@ -47,14 +50,11 @@ def good_entries() -> dict[str, tuple[bytes, int]]:
 
 class Base(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self._tmp.name)
+        # A fresh directory that no test deletes: the suite must leave every fixture in place.
+        self.dir = Path(tempfile.mkdtemp(prefix="local-agent-pa-"))
         self.root = make_root(self.dir)
         self.binary = self.dir / "zeroclaw-built"
         self.binary.write_bytes(b"\x7fELF-fake binary")
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
 
     def build(self, name: str = "out") -> dict[str, str]:
         return pa.build(self.binary, VERSION, TARGET, self.dir / name, root=self.root)
@@ -87,7 +87,8 @@ class Build(Base):
         self.assertEqual(modes["NOTICE"], 0o644)
 
     def test_a_missing_licence_file_stops_the_build(self) -> None:
-        (self.root / "NOTICE").unlink()
+        (self.dir / "without-notice").mkdir()
+        self.root = make_root(self.dir / "without-notice", omit=("NOTICE",))
         with self.assertRaisesRegex(pa.ArchiveError, "NOTICE"):
             self.build()
 
@@ -98,7 +99,7 @@ class Build(Base):
         self.assertFalse((self.dir / "out").exists())
 
     def test_a_missing_binary_stops_the_build(self) -> None:
-        self.binary.unlink()
+        self.binary = self.dir / "never-built"
         with self.assertRaisesRegex(pa.ArchiveError, "binary not found"):
             self.build()
 
@@ -179,8 +180,7 @@ class Verify(Base):
             pa.verify(archive)
 
     def test_a_missing_checksum_file_is_rejected(self) -> None:
-        archive = self.forged(good_entries())
-        (archive.parent / "SHA256SUMS").unlink()
+        archive = forge(self.dir / f"{STEM}.tar.gz", good_entries())
         with self.assertRaisesRegex(pa.ArchiveError, "checksum file not found"):
             pa.verify(archive)
 

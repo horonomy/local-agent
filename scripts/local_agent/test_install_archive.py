@@ -14,7 +14,7 @@ from unittest import mock
 import install_archive as ia
 import package_archive as pa
 
-VERSION = "MVP-9.9"
+VERSION = "MVP-5.9"
 TARGET = "aarch64-apple-darwin"
 STEM = pa.archive_stem(VERSION, TARGET)
 

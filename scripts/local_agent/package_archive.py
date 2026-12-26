@@ -13,8 +13,10 @@ matching checksum file.
 Local only: nothing is uploaded, and the binary is never executed.
 
 Usage:
-  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--target T] [--out-dir DIR]
-                           [--allow-builder-paths]
+  package_archive.py build --binary PATH --version MVP-6.0 --generated-dir DIR [--build-evidence FILE
+                           --source-sha SHA] [--target T] [--out-dir DIR] [--allow-builder-paths]
+
+MVP 6.0 and later need --build-evidence and --source-sha (see release_inputs.py); MVP 1.0 to 5.x do not.
   package_archive.py verify ARCHIVE [--checksums SHA256SUMS]
 """
 
@@ -33,6 +35,8 @@ import sys
 import tarfile
 import zlib
 from pathlib import Path
+
+import release_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENCE_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "UPSTREAM.md")
@@ -92,10 +96,14 @@ def builder_path_hits(binary: Path, home: Path | None = None, extra_roots: tuple
     A root counts only when followed by a path separator, so `/Users/bryant` does not
     match `/Users/bryantfoo`. The home directory and the cargo home are checked.
     """
+    return builder_path_hits_in(binary.read_bytes(), home, extra_roots)
+
+
+def builder_path_hits_in(data: bytes, home: Path | None = None, extra_roots: tuple[Path, ...] | None = None) -> int:
+    """builder_path_hits on bytes already in memory, so the packer scans exactly what it archives."""
     if extra_roots is None:
         cargo_home = os.environ.get("CARGO_HOME")
         extra_roots = (Path(cargo_home),) if cargo_home else ()
-    data = binary.read_bytes()
     hits = 0
     for root in (home or Path.home(), *extra_roots):
         needle = str(root).rstrip("/").encode()
@@ -115,21 +123,39 @@ def build(
     allow_builder_paths: bool = False,
     home: Path | None = None,
     extra_roots: tuple[Path, ...] | None = None,
+    build_evidence: Path | None = None,
+    source_sha: str | None = None,
 ) -> dict[str, str]:
     for label, value in (("version", version), ("target", target)):
         if NAME_PART.fullmatch(value) is None:
             raise ArchiveError(f"invalid {label}: {value!r} (letters, digits, dot, dash and underscore only)")
     if not binary.is_file():
         raise ArchiveError(f"binary not found: {binary}")
-    hits = 0 if allow_builder_paths else builder_path_hits(binary, home, extra_roots)
+    # Every input is read exactly once; the same bytes are scanned, checked against the evidence,
+    # archived and digested, so a file changing during the run cannot split those steps.
+    binary_data = binary.read_bytes()
+    hits = 0 if allow_builder_paths else builder_path_hits_in(binary_data, home, extra_roots)
     if hits:
         raise ArchiveError(f"the binary embeds the builder's home directory ({hits} times); {REMAP_HINT}")
     sources = {name: root / name for name in LICENCE_FILES}
     sources.update({name: (generated_dir or root) / name for name in GENERATED_FILES})
     missing = [name for name, path in sources.items() if not path.is_file()]
+    preflight = release_inputs.preflight_required(version) or build_evidence is not None or source_sha is not None
+    if preflight and (build_evidence is None or source_sha is None or generated_dir is None):
+        raise ArchiveError(
+            f"{version} needs the candidate preflight: pass generated_dir, build_evidence and source_sha together"
+        )
     if missing:
         raise ArchiveError(f"missing licence or generated files: {', '.join(missing)}")
-    sources[BINARY_NAME] = binary
+    contents = {name: path.read_bytes() for name, path in sources.items()}
+    if preflight:
+        try:
+            release_inputs.check_candidate_bytes(
+                generated_dir, build_evidence, binary_data, {name: contents[name] for name in GENERATED_FILES}, target, source_sha
+            )
+        except release_inputs.PreflightError as error:
+            raise ArchiveError(str(error)) from error
+    contents[BINARY_NAME] = binary_data
     stem = archive_stem(version, target)
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / f"{stem}.tar.gz"
@@ -137,14 +163,14 @@ def build(
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
         tar.addfile(_info(f"{stem}/", 0, 0o755, directory=True))
         for name in EXPECTED_FILES:
-            data = sources[name].read_bytes()
+            data = contents[name]
             mode = 0o755 if name == BINARY_NAME else 0o644
             tar.addfile(_info(f"{stem}/{name}", len(data), mode), io.BytesIO(data))
     with archive.open("wb") as handle, gzip.GzipFile(filename="", mode="wb", fileobj=handle, mtime=0) as gz:
         gz.write(raw.getvalue())
     digest = sha256_file(archive)
     (out_dir / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
-    return {"archive": str(archive), "sha256": digest, "binary_sha256": sha256_file(binary)}
+    return {"archive": str(archive), "sha256": digest, "binary_sha256": hashlib.sha256(binary_data).hexdigest()}
 
 
 def verify(archive: Path, checksums: Path | None = None) -> dict[str, object]:
@@ -231,6 +257,8 @@ def main() -> int:
     build_cmd.add_argument("--target", default=default_target())
     build_cmd.add_argument("--out-dir", type=Path, default=Path("."))
     build_cmd.add_argument("--generated-dir", type=Path, required=True, help="holds SBOM.cdx.json and THIRD_PARTY_LICENSES.md")
+    build_cmd.add_argument("--build-evidence", type=Path, help="build evidence JSON of the candidate binary (required except for MVP 1.0 to 5.x)")
+    build_cmd.add_argument("--source-sha", help="the full commit id the candidate must be built from (required except for MVP 1.0 to 5.x)")
     build_cmd.add_argument("--allow-builder-paths", action="store_true", help="accept a binary that embeds the builder's home path")
     verify_cmd = sub.add_parser("verify")
     verify_cmd.add_argument("archive", type=Path)
@@ -241,6 +269,7 @@ def main() -> int:
             build(
                 args.binary, args.version, args.target, args.out_dir,
                 generated_dir=args.generated_dir, allow_builder_paths=args.allow_builder_paths,
+                build_evidence=args.build_evidence, source_sha=args.source_sha,
             )
             if args.command == "build"
             else verify(args.archive, args.checksums)

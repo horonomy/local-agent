@@ -89,6 +89,7 @@ class Generate(unittest.TestCase):
         (root / "Cargo.toml").write_text("", encoding="utf-8")
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd.subprocess, "run", side_effect=FileNotFoundError("cargo-cyclonedx")),
@@ -104,6 +105,7 @@ class Generate(unittest.TestCase):
         leftover.write_text("keep", encoding="utf-8")
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", return_value=("c" * 40, False, b"lock")),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
         ):
@@ -111,7 +113,9 @@ class Generate(unittest.TestCase):
                 grd.generate(root / "out", "aarch64-apple-darwin", root)
         self.assertEqual(leftover.read_text(encoding="utf-8"), "keep")
 
-    def _run_retained(self, root: Path, out: Path, about_fails: bool = False) -> dict[str, str]:
+    def _run_retained(
+        self, root: Path, out: Path, about_fails: bool = False, states: list[tuple[str, bool, bytes]] | None = None
+    ) -> dict[str, str]:
         def fake_run(argv: list[str], cwd: Path) -> None:
             if argv[1] == "cyclonedx":
                 (root / f"{grd.TEMP_STEM}.json").write_text("{}", encoding="utf-8")
@@ -120,8 +124,10 @@ class Generate(unittest.TestCase):
                 if about_fails:
                     raise grd.GenerateError("cargo about failed")
 
+        source_patch = {"side_effect": states} if states else {"return_value": ("c" * 40, False, b"lock")}
         with (
             mock.patch.object(grd, "check_lockfile"),
+            mock.patch.object(grd, "source_state", **source_patch),
             mock.patch.object(grd, "profile_crates", return_value={("a", "1")}),
             mock.patch.object(grd, "_workspace_dirs", return_value=[root]),
             mock.patch.object(grd, "_run", side_effect=fake_run),
@@ -149,6 +155,112 @@ class Generate(unittest.TestCase):
         self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
         self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
         self.assertEqual(oct(run.stat().st_mode & 0o777), "0o700")
+
+    def test_retain_mode_writes_a_manifest_the_candidate_preflight_accepts(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        result = self._run_retained(root, out)
+        run = Path(result["output_dir"])
+        manifest = json.loads((run / ri.MANIFEST_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["features"], ri.PROFILE_A_FEATURES)
+        self.assertEqual(manifest["source_sha"], "c" * 40)
+        self.assertEqual(manifest["documents"], {grd.SBOM_NAME: result[grd.SBOM_NAME], grd.LICENCES_NAME: result[grd.LICENCES_NAME]})
+        binary = root / "zeroclaw"
+        binary.write_bytes(b"binary")
+        evidence = root / "build-evidence.json"
+        evidence.write_text(
+            json.dumps({
+                "schema": 1, "source_sha": "c" * 40, "target": "aarch64-apple-darwin", "features": ri.PROFILE_A_FEATURES,
+                "profile": "dist", "cargo_lock_sha256": ri.sha256_bytes(b"lock"), "tracked_dirty": False,
+                "binary_sha256": ri.sha256_bytes(b"binary"),
+            }),
+            encoding="utf-8",
+        )
+        ri.check_candidate(run, evidence, binary, "aarch64-apple-darwin", "c" * 40)
+
+    def test_retain_mode_writes_the_manifest_when_the_source_state_is_unchanged_after_generation(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        same = ("c" * 40, False, b"lock")
+        result = self._run_retained(root, out, states=[same, same])
+        self.assertTrue((Path(result["output_dir"]) / ri.MANIFEST_NAME).is_file())
+
+    def _assert_drift_refused(self, after: tuple[str, bool, bytes], what: str) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaisesRegex(grd.GenerateError, what):
+            self._run_retained(root, out, states=[("c" * 40, False, b"lock"), after])
+        (run,) = self._run_dirs(out)
+        self.assertEqual((run / grd.LICENCES_NAME).read_text(encoding="utf-8"), "licences")
+        self.assertEqual((run / grd.SBOM_NAME).read_text(encoding="utf-8"), "{}")
+        self.assertFalse((run / ri.MANIFEST_NAME).exists())
+        self.assertTrue((root / f"{grd.TEMP_STEM}.json").is_file())
+
+    def test_retain_mode_refuses_a_manifest_when_the_commit_changed_during_generation(self) -> None:
+        self._assert_drift_refused(("d" * 40, False, b"lock"), "changed during generation")
+
+    def test_retain_mode_refuses_a_manifest_when_the_tree_became_dirty_during_generation(self) -> None:
+        self._assert_drift_refused(("c" * 40, True, b"lock"), "changed during generation")
+
+    def test_retain_mode_refuses_a_manifest_when_the_lockfile_changed_during_generation(self) -> None:
+        self._assert_drift_refused(("c" * 40, False, b"other lock"), "changed during generation")
+
+    def _consume(self, root: Path, run: Path) -> dict[str, str]:
+        """Run the packager's candidate preflight on a generator run directory, with consistent build evidence."""
+        import release_inputs as ri
+
+        binary = root / "zeroclaw"
+        binary.write_bytes(b"binary")
+        evidence = root / "build-evidence.json"
+        evidence.write_text(
+            json.dumps({
+                "schema": 1, "source_sha": "c" * 40, "target": "aarch64-apple-darwin", "features": ri.PROFILE_A_FEATURES,
+                "profile": "dist", "cargo_lock_sha256": ri.sha256_bytes(b"lock"), "tracked_dirty": False,
+                "binary_sha256": ri.sha256_bytes(b"binary"),
+            }),
+            encoding="utf-8",
+        )
+        return ri.check_candidate(run, evidence, binary, "aarch64-apple-darwin", "c" * 40)
+
+    def test_the_output_of_a_failed_licence_step_is_refused_by_the_candidate_preflight(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(root, out, about_fails=True)
+        (run,) = self._run_dirs(out)
+        with self.assertRaisesRegex(ri.PreflightError, "manifest"):
+            self._consume(root, run)
+
+    def test_the_documents_kept_after_source_drift_are_refused_by_the_candidate_preflight(self) -> None:
+        import release_inputs as ri
+
+        root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(root, out, states=[("c" * 40, False, b"lock"), ("d" * 40, False, b"lock")])
+        (run,) = self._run_dirs(out)
+        self.assertTrue((run / grd.SBOM_NAME).is_file() and (run / grd.LICENCES_NAME).is_file())
+        with self.assertRaisesRegex(ri.PreflightError, "manifest"):
+            self._consume(root, run)
+
+    def test_only_the_complete_run_is_consumable_when_a_failed_run_shares_the_out_dir(self) -> None:
+        import release_inputs as ri
+
+        failed_root, out = self._fixture()
+        with self.assertRaises(grd.GenerateError):
+            self._run_retained(failed_root, out, about_fails=True)
+        (failed_run,) = self._run_dirs(out)
+        good_root = Path(retained_dir())
+        good = self._run_retained(good_root, out)
+        good_run = Path(good["output_dir"])
+        self.assertNotEqual(good_run, failed_run)
+        self.assertEqual(self._consume(good_root, good_run)["source_sha"], "c" * 40)
+        with self.assertRaises(ri.PreflightError):
+            self._consume(failed_root, failed_run)
+        self.assertFalse((failed_run / ri.MANIFEST_NAME).exists())
 
     def test_a_failed_licence_step_keeps_the_partial_output_and_the_scratch_file(self) -> None:
         root, out = self._fixture()
@@ -201,7 +313,7 @@ class ArchiveContainsGeneratedFiles(unittest.TestCase):
         binary = base / "bin"
         binary.write_bytes(b"\x7fELF")
         with self.assertRaisesRegex(pa.ArchiveError, "missing licence or generated files"):
-            pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+            pa.build(binary, "MVP-5.9", "aarch64-apple-darwin", base / "out", root, generated)
 
     def test_the_generated_files_are_packed_from_the_generated_directory(self) -> None:
         tmp = retained_dir()
@@ -215,7 +327,7 @@ class ArchiveContainsGeneratedFiles(unittest.TestCase):
             (generated / name).write_text(f"{name} body\n", encoding="utf-8")
         binary = base / "bin"
         binary.write_bytes(b"\x7fELF")
-        built = pa.build(binary, "MVP-6.0", "aarch64-apple-darwin", base / "out", root, generated)
+        built = pa.build(binary, "MVP-5.9", "aarch64-apple-darwin", base / "out", root, generated)
         self.assertEqual(pa.verify(Path(built["archive"]))["entries"], 1 + len(pa.EXPECTED_FILES))
 
 

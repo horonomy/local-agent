@@ -16,8 +16,12 @@ the same bytes. Generation fails on a licence outside `dist/about.toml`'s accept
 Local only: it runs `cargo cyclonedx` and `cargo about` against the lockfile and never
 uploads anything. Both tools must already be installed.
 
+With `--retain` it also writes `docs-manifest.json` (commit, target, features, lockfile and document
+digests) beside the documents; `release_inputs.py record-build` writes the matching build evidence and
+`package_archive.py build` refuses an MVP 6.0 or later archive unless the two agree.
+
 Usage:
-  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin]
+  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin] [--features LIST] [--retain]
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+
+import release_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 # The MVP-6.0 distribution is profile A, the base profile alone. The MVP-4.0/5.0 archives and the
@@ -76,6 +82,9 @@ def _capture(argv: list[str], root: Path) -> str:
     except subprocess.CalledProcessError as error:
         raise GenerateError(f"{' '.join(argv[:3])} failed with exit code {error.returncode}: {error.stderr.strip()[-400:]}") from error
     return result.stdout
+
+
+source_state = release_inputs.source_state
 
 
 def check_lockfile(root: Path, target: str, features: str = DEFAULT_FEATURES) -> None:
@@ -132,13 +141,14 @@ def generate(
 ) -> dict[str, str]:
     """Generate the SBOM and the licence document into out_dir.
 
-    retain=True deletes and replaces nothing: both documents are written (exclusively created) into a fresh
+    retain=True deletes and replaces nothing: both documents and docs-manifest.json are written (exclusively created) into a fresh
     private run directory under out_dir, any partial output stays there on failure, and the intermediate
     CycloneDX files stay in the checkout under their unique scratch names. A later run in the same checkout
     is refused until those files are dealt with by their owner.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     check_lockfile(root, target, features)
+    source_sha, tracked_dirty, lock = source_state(root)
     crates = profile_crates(root, target, features)
     workspace = _workspace_dirs(root)
     scratch = [directory / f"{TEMP_STEM}.json" for directory in workspace]
@@ -181,6 +191,18 @@ def generate(
         name: hashlib.sha256((target_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
     if retain:
+        # The manifest certifies the tuple read before generation, so refuse it if the checkout moved since.
+        # The documents stay for inspection; this bounds the observed drift, it does not prove immutability.
+        if source_state(root) != (source_sha, tracked_dirty, lock):
+            raise GenerateError(
+                f"source commit, tracked status or Cargo.lock changed during generation; "
+                f"no manifest written, documents kept in {target_dir}"
+            )
+        # Binds the documents to the commit, target, features and lockfile they describe; package_archive
+        # build checks it against the binary's build evidence (release_inputs.check_candidate).
+        manifest = release_inputs.docs_manifest(source_sha, tracked_dirty, target, features, lock, dict(result))
+        with open(target_dir / release_inputs.MANIFEST_NAME, "x", encoding="utf-8") as handle:
+            handle.write(manifest)
         result["output_dir"] = str(target_dir)
     return result
 
