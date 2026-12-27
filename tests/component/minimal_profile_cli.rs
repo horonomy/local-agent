@@ -211,6 +211,72 @@ fn channels_create_is_refused_without_changing_the_config() {
     }
 }
 
+/// HORO-2415 QA-001-REOPEN: `config set` and `config init` can also create a channel alias
+/// (the alias is made implicitly), so they must refuse before writing, like `channels create`.
+#[test]
+fn config_writers_refuse_an_unsupported_channel_without_changing_the_config() {
+    let attempts: [&[&str]; 3] = [
+        &["config", "set", "channels.telegram.qa.api_base_url", "x"],
+        &[
+            "config",
+            "set",
+            "--no-interactive",
+            "channels.discord.qa.enabled",
+            "false",
+        ],
+        &["config", "init", "channels.slack.qa"],
+    ];
+    for args in attempts {
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("config.toml");
+        std::fs::write(&config_path, "schema_version = 3\n").unwrap();
+        let before = std::fs::read(&config_path).unwrap();
+
+        let output = run_zeroclaw(config_dir.path(), args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(
+            !output.status.success(),
+            "{args:?} must be refused; got: {stderr}"
+        );
+        assert!(
+            stderr.contains("local-agent-minimal") && stderr.contains("nothing was written"),
+            "{args:?}: refusal must name the profile and say nothing was written; got: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).unwrap(),
+            before,
+            "{args:?}: the config file must be byte-identical after a refused write"
+        );
+        let follow_up = run_zeroclaw(config_dir.path(), &["agents", "list"]);
+        assert!(
+            follow_up.status.success(),
+            "{args:?}: the config must stay usable; got: {}",
+            String::from_utf8_lossy(&follow_up.stderr)
+        );
+    }
+}
+
+/// The new-surface check must not block an ordinary supported setting.
+#[test]
+fn config_set_of_a_supported_setting_still_works() {
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "schema_version = 3\n",
+    )
+    .unwrap();
+    let output = run_zeroclaw(
+        config_dir.path(),
+        &["config", "set", "--no-interactive", "wss.enabled", "false"],
+    );
+    assert!(
+        output.status.success(),
+        "a supported setting must still be writable; got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// A config that already carries an unsupported channel (written by an older build, or by hand)
 /// must be fixable from the CLI, and the refusal must name a command that works.
 #[test]
