@@ -60,15 +60,24 @@ the one-distribution rule in the section below for MVP 6.0.
 - **History kept.** The RC6 to RC10 evidence stands as recorded. The B archive built at `bf0eb848a`
   (called RC11 when it was prepared) is superseded and is not a release candidate.
 - **Candidate to build: RC11-A,** on the final integration commit, with the post-RC10 fixes (#184, #185,
-  #186, #181 and the pending cron run-due lock test fix #187). Evidence required before any readiness
+  #186, #181 and the cron run-due lock test fix #187, all merged). Evidence required before any readiness
   claim: first-use journey, installed language packs on the shipped binary, package, install, upgrade and
   uninstall in an isolated HOME, regression checks, and an independent QA session on the exact archive.
   Nothing is claimed until those rows have a command, the exact commit and a result.
-- **Dependencies.** No exception is renewed. The `pin-utils` advisory (RUSTSEC-2026-0441) reaches the
-  A tree only through `async-imap` in `zeroclaw-tools`; #188 proposes making that client opt-in so the A
-  tree no longer contains it (not merged at the time of writing). The `chrono` and `chrono-tz`
-  unmaintained advisories (RUSTSEC-2026-0543, RUSTSEC-2026-0555) still need the founder's decision
-  (owner: founder).
+- **Dependencies (state after #188, #192 and #193).** No exception is renewed or accepted.
+  - `pin-utils` (RUSTSEC-2026-0441): the exception expired on 2026-12-06 and was retired (#192), not
+    renewed. #188 made the IMAP client opt-in, so the A tree no longer contains `async-imap` or
+    `pin-utils`; a build with `channel-email` or `tools-external` still does.
+  - `chrono-tz` (RUSTSEC-2026-0555): removed from the A tree by #193, which replaced `cron` and
+    `chrono-tz` with `croner` and `jiff`. One behavior change: a fixed-time job in a DST gap now runs
+    once at the end of the gap instead of being skipped that day.
+  - `chrono` (RUSTSEC-2026-0543): still used by about ten crates, so `cargo deny` on A still exits 1.
+    No upgrade exists (all versions are affected). The founder decided on 2026-12-26 not to accept or
+    suppress it, and later decided that dependency PRs are excluded from this work; the migration
+    stays unstarted beyond #193 (owner: founder). The Security hold on #177 stays until that scan is
+    green, and the Security job scans the workspace and the shipped profile separately since #194.
+    This supersedes the 2026-11-29 acceptance recorded in the MVP6-L1 rows below, which stay as dated
+    evidence.
 - **Unchanged.** Release, tag, publication and promotion need the founder's separate approval; #163 stays
   a draft.
 
