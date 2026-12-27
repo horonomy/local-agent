@@ -9169,6 +9169,22 @@ fn minimal_profile_channel_create_violations(
         .collect()
 }
 
+/// The unsupported surfaces the config already had when this command started. A save may keep or
+/// remove them (so a config written by an older build can still be repaired) but not add to them.
+#[cfg(feature = "local-agent-minimal")]
+static MINIMAL_SURFACES_AT_START: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// The save-time backstop for every command that writes the config, including ones with no
+/// check of their own (HORO-2415: each independent QA run found another writer).
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_save_guard(config: &Config) -> Result<()> {
+    let before = MINIMAL_SURFACES_AT_START
+        .get()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    minimal_profile_refuse_new_surfaces(config, before)
+}
+
 /// Refuses a config change that would add a surface this profile does not provide.
 ///
 /// `before` is the violation list taken before the command touched the in-memory config; only
@@ -9189,6 +9205,57 @@ fn minimal_profile_refuse_new_surfaces(config: &Config, before: &[String]) -> Re
          ({}); nothing was written.",
         added.join(", ")
     );
+}
+
+#[cfg(all(test, feature = "local-agent-minimal"))]
+mod minimal_save_guard_tests {
+    use super::*;
+
+    fn config_with_telegram_alias() -> Config {
+        let mut config = Config::default();
+        zeroclaw_config::alias_refs::create_map_key_checked(&mut config, "channels.telegram", "qa")
+            .expect("telegram is a known channel type");
+        config
+    }
+
+    /// The backstop every writer without a check of its own relies on: a save that adds a
+    /// surface beyond what the command started with is refused; one that keeps or removes
+    /// the starting surfaces is not.
+    #[test]
+    fn save_guard_refuses_added_surfaces_and_allows_repairs() {
+        let started_clean: Vec<String> = Vec::new();
+        assert!(
+            minimal_profile_refuse_new_surfaces(&Config::default(), &started_clean).is_ok(),
+            "an unchanged clean config must save"
+        );
+        let added =
+            minimal_profile_refuse_new_surfaces(&config_with_telegram_alias(), &started_clean)
+                .expect_err("a config that gained a telegram channel must not save");
+        let message = added.to_string();
+        assert!(
+            message.contains("local-agent-minimal") && message.contains("nothing was written"),
+            "unexpected refusal text: {message}"
+        );
+
+        let started_with_telegram =
+            minimal_profile_config_violations(&config_with_telegram_alias());
+        assert!(
+            !started_with_telegram.is_empty(),
+            "the profile must report a configured telegram channel"
+        );
+        assert!(
+            minimal_profile_refuse_new_surfaces(
+                &config_with_telegram_alias(),
+                &started_with_telegram
+            )
+            .is_ok(),
+            "keeping the surface the command started with is not a new surface"
+        );
+        assert!(
+            minimal_profile_refuse_new_surfaces(&Config::default(), &started_with_telegram).is_ok(),
+            "removing the surface (a repair) must save"
+        );
+    }
 }
 
 /// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
@@ -10582,6 +10649,12 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
              `[providers.models.<family>.<alias>]` in the local-agent-minimal profile; \
              the supplied value is not one."
         );
+    }
+    #[cfg(feature = "local-agent-minimal")]
+    {
+        // Set before the guard below so a repair command keeps the surfaces it started with.
+        let _ = MINIMAL_SURFACES_AT_START.set(minimal_profile_config_violations(&config));
+        Config::set_save_guard(minimal_profile_save_guard);
     }
     #[cfg(feature = "local-agent-minimal")]
     if !minimal_profile_repair_command(&cli.command) {
