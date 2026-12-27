@@ -2437,7 +2437,11 @@ async fn run_quickstart_cli(
                             ),
                         })
                         .collect();
-                    items.push(t("cli-quickstart-add-channel", "+ Add a channel"));
+                    // The minimal profile has no channel runtime, so it offers no way to add one.
+                    let can_add_channel = !cfg!(feature = "local-agent-minimal");
+                    if can_add_channel {
+                        items.push(t("cli-quickstart-add-channel", "+ Add a channel"));
+                    }
                     items.push(t(
                         "cli-quickstart-channels-done",
                         "Done (channels selector counts as visited)",
@@ -2448,7 +2452,11 @@ async fn run_quickstart_cli(
                             "Channels (optional, 0..N)",
                         ))
                         .items(&items)
-                        .default(items.len().saturating_sub(2))
+                        .default(
+                            items
+                                .len()
+                                .saturating_sub(if can_add_channel { 2 } else { 1 }),
+                        )
                         .max_length(items.len())
                         .interact_opt()?
                     else {
@@ -2458,7 +2466,7 @@ async fn run_quickstart_cli(
                         form.channels.remove(i);
                         continue;
                     }
-                    if i == form.channels.len() {
+                    if can_add_channel && i == form.channels.len() {
                         // Add — pick Existing or Fresh.
                         let mut mode_labels: Vec<String> = Vec::new();
                         let mut mode_kinds: Vec<&str> = Vec::new();
@@ -9161,6 +9169,28 @@ fn minimal_profile_channel_create_violations(
         .collect()
 }
 
+/// Refuses a config change that would add a surface this profile does not provide.
+///
+/// `before` is the violation list taken before the command touched the in-memory config; only
+/// surfaces added since then are refused, so repairing one bad entry never needs the others to be
+/// fixed first. Call this immediately before saving: nothing has been written yet.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_refuse_new_surfaces(config: &Config, before: &[String]) -> Result<()> {
+    let added: Vec<String> = minimal_profile_config_violations(config)
+        .into_iter()
+        .filter(|violation| !before.contains(violation))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+    bail!(
+        "this change would enable surfaces the local-agent-minimal profile does not provide \
+         ({}); nothing was written.",
+        added.join(", ")
+    );
+}
+
 /// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
 #[cfg(feature = "local-agent-minimal")]
 fn refused_surface(path: &[&str]) -> Option<&'static zeroclaw::RefusedCommand> {
@@ -13593,6 +13623,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                 comment,
                 json,
             } => {
+                #[cfg(feature = "local-agent-minimal")]
+                let surfaces_before = minimal_profile_config_violations(&config);
                 let known_paths: Vec<String> =
                     config.prop_fields().into_iter().map(|f| f.name).collect();
                 let mut path = zeroclaw_config::helpers::resolve_field_path(&known_paths, &path);
@@ -13799,6 +13831,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                     path = zeroclaw_config::helpers::resolve_field_path(&known_paths, &path);
                 }
                 config.set_prop_persistent(&path, &selected_value)?;
+                #[cfg(feature = "local-agent-minimal")]
+                minimal_profile_refuse_new_surfaces(&config, &surfaces_before)?;
                 Box::pin(config.save_dirty()).await?;
                 if let Some(c) = comment.as_ref()
                     && !c.is_empty()
@@ -13822,6 +13856,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                 Ok(())
             }
             ConfigCommands::Init { section, json } => {
+                #[cfg(feature = "local-agent-minimal")]
+                let surfaces_before = minimal_profile_config_violations(&config);
                 #[cfg(feature = "agent-core")]
                 let _offline_ownership = if let Some(("agents", alias)) = section
                     .as_deref()
@@ -13894,6 +13930,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                     mark_new_map_alias_dirty(&mut config, &created);
                     initialized.push(created);
                 }
+                #[cfg(feature = "local-agent-minimal")]
+                minimal_profile_refuse_new_surfaces(&config, &surfaces_before)?;
                 if !initialized.is_empty() {
                     Box::pin(config.save_dirty()).await?;
                 }
