@@ -1041,6 +1041,20 @@ pub async fn handle_channels(cmd: ChannelsCommands, config: &mut Config) -> Resu
             channel_type,
             alias,
         } => {
+            #[cfg(feature = "local-agent-minimal")]
+            {
+                let added =
+                    crate::minimal_profile_channel_create_violations(config, &channel_type, &alias);
+                if !added.is_empty() {
+                    // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+                    bail!(
+                        "`channels create {channel_type}` is not available in the \
+                         local-agent-minimal profile, which has no channel runtime ({}); \
+                         nothing was written.",
+                        added.join(", ")
+                    );
+                }
+            }
             create_entry(config, &format!("channels.{channel_type}"), &alias)?;
             save(config).await
         }

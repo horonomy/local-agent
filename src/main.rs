@@ -2959,6 +2959,20 @@ async fn run_quickstart_cli(
         PresetChoice::Existing(a) => SelectorChoice::Existing(a),
     };
     let memory = SelectorChoice::Fresh(form.memory.expect("memory satisfied"));
+    #[cfg(feature = "local-agent-minimal")]
+    for channel in &form.channels {
+        // A fresh channel would write a surface the profile has no runtime for, and the next
+        // command would then refuse the config. Refuse here, before any config is changed.
+        if let ChannelChoice::Fresh { kind, .. } = channel
+            && !zeroclaw_channels::listing::is_channel_type_compiled(kind)
+        {
+            // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+            bail!(
+                "`{kind}` channels are not available in the local-agent-minimal profile, which \
+                 has no channel runtime; nothing was written."
+            );
+        }
+    }
     let channels = form
         .channels
         .into_iter()
@@ -9047,6 +9061,11 @@ fn minimal_profile_repair_command(command: &Commands) -> bool {
             | Commands::Memory { .. }
             | Commands::Skills { .. }
             | Commands::Security { .. }
+            // Listing and deleting channel aliases is how an unsupported channel is removed;
+            // creating or renaming one is not a repair and stays behind the guard.
+            | Commands::Channels {
+                channels_command: ChannelsCommands::List { .. } | ChannelsCommands::Delete { .. }
+            }
     )
 }
 
@@ -9113,6 +9132,33 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
         }
     }
     violations
+}
+
+/// The surfaces creating `channels.<channel_type>.<alias>` would add that this profile does not
+/// provide (empty when the create is allowed). Evaluated on a copy, so nothing is written.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_channel_create_violations(
+    config: &Config,
+    channel_type: &str,
+    alias: &str,
+) -> Vec<String> {
+    let before = minimal_profile_config_violations(config);
+    let mut probe = config.clone();
+    // An unknown channel type or alias is reported by the real create; only a known type that
+    // would add an unsupported surface is refused here.
+    if zeroclaw_config::alias_refs::create_map_key_checked(
+        &mut probe,
+        &format!("channels.{channel_type}"),
+        alias,
+    )
+    .is_err()
+    {
+        return Vec::new();
+    }
+    minimal_profile_config_violations(&probe)
+        .into_iter()
+        .filter(|violation| !before.contains(violation))
+        .collect()
 }
 
 /// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
@@ -10514,8 +10560,9 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
             // i18n-exempt: profile refusal must not depend on the runtime catalogue.
             bail!(
                 "this config enables surfaces the local-agent-minimal profile does not provide \
-                 ({}). Disable them (`zeroclaw config set <key> false`) or use the standard \
-                 build; refusing to run with them silently ignored.",
+                 ({}). Remove a configured channel with `zeroclaw channels delete <type> <alias> \
+                 --yes`, disable another listed surface with `zeroclaw config set <key> false`, or \
+                 use the standard build; refusing to run with them silently ignored.",
                 violations.join(", ")
             );
         }
