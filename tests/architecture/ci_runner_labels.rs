@@ -291,6 +291,33 @@ fn minimal_profile_job_runs_the_root_unit_tests() {
     );
 }
 
+/// The Security job must keep the wider workspace scan and also scan the shipped profile on its
+/// own graph. Dropping either one would silently narrow what the release accepts.
+#[test]
+fn security_job_scans_the_workspace_and_the_shipped_profile() {
+    let workflow = ci_workflow();
+    let blocks = job_blocks(&workflow);
+    let job = blocks
+        .get("security")
+        .expect("ci.yml must define the security job");
+    assert!(
+        job.contains("run: cargo deny --offline --locked check\n"),
+        "the workspace-wide cargo deny scan must stay"
+    );
+    let shipped = job
+        .split("- name: ")
+        .find(|step| step.contains("(shipped profile)"))
+        .expect("the shipped-profile scan step must exist");
+    assert!(
+        shipped.contains("cargo deny --offline --locked --no-default-features --features local-agent-minimal check"),
+        "the shipped-profile scan must use the minimal profile"
+    );
+    assert!(
+        shipped.contains("if: ${{ !cancelled() }}"),
+        "the shipped-profile scan must report even when the workspace scan fails"
+    );
+}
+
 #[test]
 fn the_required_gate_still_waits_for_formatting() {
     let workflow = ci_workflow();
