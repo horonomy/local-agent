@@ -205,13 +205,14 @@ def run_journey(binary: str, deadline: float) -> dict:
             mark = len(p.text)
             p.send(ENTER)
             steps["memory_done"] = p.expect("[✓] Memory", deadline, since=mark)
-            # Channels: open the selector and record what it offers.
+            # Channels: the profile has no channel runtime, so the selector must not offer to
+            # add one (QA-005); Done is the only row and is selected by default.
             steps["channels_row"] = goto_row(p, "Channels")
             mark = len(p.text)
             p.send(ENTER)
-            steps["channels_selector"] = p.expect("Add a channel", deadline, since=mark)
-            p.send(DOWN)
-            p.pump(0.5)
+            steps["channels_selector"] = p.expect("Channels (optional", deadline, since=mark)
+            p.settle()
+            steps["channels_no_add_row"] = "Add a channel" not in p.text[mark:]
             mark = len(p.text)
             p.send(ENTER)
             steps["channels_done"] = p.expect("[✓] Channels", deadline, since=mark)
