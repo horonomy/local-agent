@@ -135,7 +135,6 @@ fn local_capability_features_pull_no_listener_channel_or_external_tools() {
         "embedded-web",
         "default-channels",
         "channels-full",
-        "browser-native",
     ];
     for capability in ["local-browser", "local-desktop"] {
         let reached = closure(&features, capability);

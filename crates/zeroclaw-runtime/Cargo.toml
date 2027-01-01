@@ -123,7 +123,6 @@ local-agent-minimal = []
 schema-export = ["dep:schemars", "zeroclaw-config/schema-export", "zeroclaw-sop-graph/schema-export"]
 
 
-browser-native = []
 # Compiles the inbound listener servers: the mTLS WebSocket server (`rpc::wss`) and
 # its dispatcher entry point, the relay bridge (`relay::run_relay_bridge`), the
 # enrollment server (`enroll::serve`) and the local RPC listener
