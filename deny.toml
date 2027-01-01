@@ -12,6 +12,7 @@ ignore = [
     # rustls-pemfile -- unmaintained, functionality moved to rustls-pki-types;
     # transitive dep, upstream migration tracked
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained; transitive dep awaiting upstream migration to rustls-pki-types" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (informational, no vulnerability, no patched version); first-party migration tracked in HORO-2412; exception expires 2027-04-01" },
 ]
 
 [licenses]

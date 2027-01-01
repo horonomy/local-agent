@@ -8,6 +8,7 @@ ignore = [
     # Each entry below summarizes the corresponding rationale in deny.toml.
     # Re-evaluate both files; remove each entry once that tool's criteria are met.
     "RUSTSEC-2025-0134",  # rustls-pemfile unmaintained; transitive dep awaiting upstream migration to rustls-pki-types
+    "RUSTSEC-2026-0543",  # chrono unmaintained (informational); tracked in HORO-2412; expires 2027-04-01
 
     # ── cargo-audit reads the full Cargo.lock, so it flags advisories for
     # crates that cargo-deny (graph-aware) does not pull into the resolved
