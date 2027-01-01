@@ -13,6 +13,7 @@ ignore = [
     # transitive dep, upstream migration tracked
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained; transitive dep awaiting upstream migration to rustls-pki-types" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (informational, no vulnerability, no patched version); first-party migration tracked in HORO-2412; exception expires 2027-04-01" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils unmaintained (informational, no vulnerability, patched = []); async-imap has no pin-utils-free release; only in the default-feature email channel, absent from shipped profile A; exception expires 2027-04-01, tracked in HORO-3177" },
 ]
 
 [licenses]
@@ -57,6 +58,12 @@ deny = [
 [[bans.skip]]
 name = "async-channel"
 version = "=1.9.0"
+
+# base64 0.23.1 is needed only by lettre/email-encoding (default-feature email channel, absent from
+# shipped profile A); the rest of the graph is on 0.22.1. Expires 2027-04-01, tracked in HORO-3177.
+[[bans.skip]]
+name = "base64"
+version = "=0.23.1"
 
 [[bans.skip]]
 name = "bitflags"
