@@ -10,7 +10,7 @@ You run the agent on your machine, against a model provider you chose. It plans,
 
 ## What works
 
-The Local Agent distribution is the [minimal runtime profile](./setup/local-agent-minimal.md) (`local-agent-minimal`) built together with the `local-browser` and `local-desktop` features. It contains:
+The MVP 6.0 Local Agent distribution is the [minimal runtime profile](./setup/local-agent-minimal.md) (`local-agent-minimal`), profile A. The `local-browser` and `local-desktop` features (B) are deferred to a later release. It contains:
 
 - the Agent Loop through `zeroclaw agent`, interactive or single-message
 - tools under the configured autonomy and risk profile, `supervised` by default

@@ -150,6 +150,10 @@ const SUPPORTED_PROXY_SERVICE_SELECTORS: &[&str] = &[
     "transcription.*",
 ];
 
+/// A check every config save runs before writing, set once by a build or profile that must refuse
+/// some configs outright (the local-agent-minimal profile refuses surfaces it cannot run).
+static SAVE_GUARD: OnceLock<fn(&Config) -> Result<()>> = OnceLock::new();
+
 static RUNTIME_PROXY_CONFIG: OnceLock<RwLock<ProxyConfig>> = OnceLock::new();
 static RUNTIME_PROXY_CONFIG_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RUNTIME_PROXY_CLIENT_CACHE: OnceLock<RwLock<HashMap<String, RuntimeProxyCachedClient>>> =
@@ -26273,6 +26277,19 @@ impl Config {
         self.save_impl(false).await.map(|_| ())
     }
 
+    /// Registers the check every save runs before writing. Set at most once; a second call is
+    /// ignored and returns `false`.
+    pub fn set_save_guard(guard: fn(&Config) -> Result<()>) -> bool {
+        SAVE_GUARD.set(guard).is_ok()
+    }
+
+    fn run_save_guard(&self) -> Result<()> {
+        match SAVE_GUARD.get() {
+            Some(guard) => guard(self),
+            None => Ok(()),
+        }
+    }
+
     /// Same as `save()`, but skips the loaded-provenance guard. Only for
     /// callers that verifiably intend to replace an existing file with a
     /// `Config` that never read it.
@@ -26286,6 +26303,7 @@ impl Config {
     }
 
     async fn save_impl(&self, force: bool) -> Result<PathBuf> {
+        self.run_save_guard()?;
         // Encrypt secrets before serialization
         let mut config_to_save = self.clone();
         // Stamp the current schema version on every write. The in-memory
@@ -26416,6 +26434,7 @@ impl Config {
         if self.dirty_paths.is_empty() {
             return Ok(());
         }
+        self.run_save_guard()?;
 
         let config_path = self.resolve_config_path_for_save().await?;
         if !config_path.exists() {

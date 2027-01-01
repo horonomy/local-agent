@@ -2,8 +2,8 @@
 """Generate the SBOM and the third-party licence bundle for the release archive (HORO-2412).
 
 Both cover one shipped feature list only (default `--no-default-features --features
-local-agent-minimal,local-browser,local-desktop`, the Local Agent distribution; pass `--features`
-for another build, such as the `local-agent-minimal` base profile alone) for one target, not the whole workspace. They are written to
+local-agent-minimal`, profile A, the MVP 6.0 Local Agent distribution; pass `--features
+local-agent-minimal,local-browser,local-desktop` for the deferred B feature set) for one target, not the whole workspace. They are written to
 `--out-dir` as `SBOM.cdx.json` (CycloneDX 1.5) and `THIRD_PARTY_LICENSES.md`, the names
 `package_archive.py build --generated-dir` expects.
 
@@ -16,8 +16,12 @@ the same bytes. Generation fails on a licence outside `dist/about.toml`'s accept
 Local only: it runs `cargo cyclonedx` and `cargo about` against the lockfile and never
 uploads anything. Both tools must already be installed.
 
+With `--retain` it also writes `docs-manifest.json` (commit, target, features, lockfile and document
+digests) beside the documents; `release_inputs.py record-build` writes the matching build evidence and
+`package_archive.py build` refuses an MVP 6.0 or later archive unless the two agree.
+
 Usage:
-  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin]
+  generate_release_docs.py --out-dir DIR [--target aarch64-apple-darwin] [--features LIST] [--retain]
 """
 
 from __future__ import annotations
@@ -29,13 +33,17 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
+import release_inputs
+
 ROOT = Path(__file__).resolve().parents[2]
-# The feature set the MVP-4.0 and MVP-5.0 archives were built with: the base profile plus the
-# browser and desktop tools. The base profile alone is the verification baseline, not a distribution.
-DEFAULT_FEATURES = "local-agent-minimal,local-browser,local-desktop"
+# The MVP-6.0 distribution is profile A, the base profile alone. The MVP-4.0/5.0 archives and the
+# MVP-6.0 RC7-RC10 candidates were built with the deferred B feature set (base profile plus
+# local-browser and local-desktop); pass that list to --features to regenerate their documents.
+DEFAULT_FEATURES = "local-agent-minimal"
 
 
 def profile_flags(features: str) -> tuple[str, ...]:
@@ -74,6 +82,9 @@ def _capture(argv: list[str], root: Path) -> str:
     except subprocess.CalledProcessError as error:
         raise GenerateError(f"{' '.join(argv[:3])} failed with exit code {error.returncode}: {error.stderr.strip()[-400:]}") from error
     return result.stdout
+
+
+source_state = release_inputs.source_state
 
 
 def check_lockfile(root: Path, target: str, features: str = DEFAULT_FEATURES) -> None:
@@ -121,16 +132,31 @@ def _workspace_dirs(root: Path) -> list[Path]:
     return [Path(pkg["manifest_path"]).parent for pkg in json.loads(output)["packages"]]
 
 
-def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFAULT_FEATURES) -> dict[str, str]:
+def generate(
+    out_dir: Path,
+    target: str,
+    root: Path = ROOT,
+    features: str = DEFAULT_FEATURES,
+    retain: bool = False,
+) -> dict[str, str]:
+    """Generate the SBOM and the licence document into out_dir.
+
+    retain=True deletes and replaces nothing: both documents and docs-manifest.json are written (exclusively created) into a fresh
+    private run directory under out_dir, any partial output stays there on failure, and the intermediate
+    CycloneDX files stay in the checkout under their unique scratch names. A later run in the same checkout
+    is refused until those files are dealt with by their owner.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     check_lockfile(root, target, features)
+    source_sha, tracked_dirty, lock = source_state(root)
     crates = profile_crates(root, target, features)
     workspace = _workspace_dirs(root)
     scratch = [directory / f"{TEMP_STEM}.json" for directory in workspace]
     for path in scratch:
         if path.exists():
             raise GenerateError(f"{path} already exists; remove it and retry")
-    pending = out_dir / f".{LICENCES_NAME}.tmp"
+    target_dir = Path(tempfile.mkdtemp(prefix="run-", dir=out_dir)) if retain else out_dir
+    pending = target_dir / (LICENCES_NAME if retain else f".{LICENCES_NAME}.tmp")
     try:
         # cyclonedx writes one file per workspace crate; only the root one is the SBOM.
         _run(
@@ -141,23 +167,44 @@ def generate(out_dir: Path, target: str, root: Path = ROOT, features: str = DEFA
         )
         sbom = normalise_sbom((root / f"{TEMP_STEM}.json").read_text(encoding="utf-8"), root, crates)
     finally:
-        for path in scratch:
-            path.unlink(missing_ok=True)
+        if not retain:
+            for path in scratch:
+                path.unlink(missing_ok=True)
     try:
         _run(
             ["cargo", "about", "generate", "--locked", "--fail", "-c", "dist/about.toml", *profile_flags(features),
              "--target", target, "-o", str(pending), "dist/about.hbs"],
             root,
         )
-        # Both documents are replaced together, so a failure never leaves a new one beside a stale one.
-        (out_dir / f".{SBOM_NAME}.tmp").write_text(sbom, encoding="utf-8")
-        os.replace(out_dir / f".{SBOM_NAME}.tmp", out_dir / SBOM_NAME)
-        os.replace(pending, out_dir / LICENCES_NAME)
+        if retain:
+            with open(target_dir / SBOM_NAME, "x", encoding="utf-8") as handle:
+                handle.write(sbom)
+        else:
+            # Both documents are replaced together, so a failure never leaves a new one beside a stale one.
+            (out_dir / f".{SBOM_NAME}.tmp").write_text(sbom, encoding="utf-8")
+            os.replace(out_dir / f".{SBOM_NAME}.tmp", out_dir / SBOM_NAME)
+            os.replace(pending, out_dir / LICENCES_NAME)
     finally:
-        pending.unlink(missing_ok=True)
-    return {
-        name: hashlib.sha256((out_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
+        if not retain:
+            pending.unlink(missing_ok=True)
+    result = {
+        name: hashlib.sha256((target_dir / name).read_bytes()).hexdigest() for name in (SBOM_NAME, LICENCES_NAME)
     }
+    if retain:
+        # The manifest certifies the tuple read before generation, so refuse it if the checkout moved since.
+        # The documents stay for inspection; this bounds the observed drift, it does not prove immutability.
+        if source_state(root) != (source_sha, tracked_dirty, lock):
+            raise GenerateError(
+                f"source commit, tracked status or Cargo.lock changed during generation; "
+                f"no manifest written, documents kept in {target_dir}"
+            )
+        # Binds the documents to the commit, target, features and lockfile they describe; package_archive
+        # build checks it against the binary's build evidence (release_inputs.check_candidate).
+        manifest = release_inputs.docs_manifest(source_sha, tracked_dirty, target, features, lock, dict(result))
+        with open(target_dir / release_inputs.MANIFEST_NAME, "x", encoding="utf-8") as handle:
+            handle.write(manifest)
+        result["output_dir"] = str(target_dir)
+    return result
 
 
 def main() -> int:
@@ -167,11 +214,22 @@ def main() -> int:
     parser.add_argument(
         "--features",
         default=DEFAULT_FEATURES,
-        help="Cargo feature list of the shipped build (default: the Local Agent distribution)",
+        help="Cargo feature list of the shipped build (default: profile A, the MVP 6.0 distribution)",
+    )
+    parser.add_argument(
+        "--retain",
+        action="store_true",
+        help="Delete and replace nothing: write both documents into a fresh private run directory under --out-dir "
+        "and leave the intermediate CycloneDX files in the checkout",
     )
     args = parser.parse_args()
     try:
-        result = generate(args.out_dir.resolve(), args.target, features=args.features)
+        result = generate(
+            args.out_dir.resolve(),
+            args.target,
+            features=args.features,
+            retain=args.retain,
+        )
     except (GenerateError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"generate_release_docs: {error}", file=sys.stderr)
         return 1

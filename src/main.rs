@@ -2437,7 +2437,11 @@ async fn run_quickstart_cli(
                             ),
                         })
                         .collect();
-                    items.push(t("cli-quickstart-add-channel", "+ Add a channel"));
+                    // The minimal profile has no channel runtime, so it offers no way to add one.
+                    let can_add_channel = !cfg!(feature = "local-agent-minimal");
+                    if can_add_channel {
+                        items.push(t("cli-quickstart-add-channel", "+ Add a channel"));
+                    }
                     items.push(t(
                         "cli-quickstart-channels-done",
                         "Done (channels selector counts as visited)",
@@ -2448,7 +2452,11 @@ async fn run_quickstart_cli(
                             "Channels (optional, 0..N)",
                         ))
                         .items(&items)
-                        .default(items.len().saturating_sub(2))
+                        .default(
+                            items
+                                .len()
+                                .saturating_sub(if can_add_channel { 2 } else { 1 }),
+                        )
                         .max_length(items.len())
                         .interact_opt()?
                     else {
@@ -2458,7 +2466,7 @@ async fn run_quickstart_cli(
                         form.channels.remove(i);
                         continue;
                     }
-                    if i == form.channels.len() {
+                    if can_add_channel && i == form.channels.len() {
                         // Add — pick Existing or Fresh.
                         let mut mode_labels: Vec<String> = Vec::new();
                         let mut mode_kinds: Vec<&str> = Vec::new();
@@ -2959,6 +2967,20 @@ async fn run_quickstart_cli(
         PresetChoice::Existing(a) => SelectorChoice::Existing(a),
     };
     let memory = SelectorChoice::Fresh(form.memory.expect("memory satisfied"));
+    #[cfg(feature = "local-agent-minimal")]
+    for channel in &form.channels {
+        // A fresh channel would write a surface the profile has no runtime for, and the next
+        // command would then refuse the config. Refuse here, before any config is changed.
+        if let ChannelChoice::Fresh { kind, .. } = channel
+            && !zeroclaw_channels::listing::is_channel_type_compiled(kind)
+        {
+            // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+            bail!(
+                "`{kind}` channels are not available in the local-agent-minimal profile, which \
+                 has no channel runtime; nothing was written."
+            );
+        }
+    }
     let channels = form
         .channels
         .into_iter()
@@ -9047,6 +9069,11 @@ fn minimal_profile_repair_command(command: &Commands) -> bool {
             | Commands::Memory { .. }
             | Commands::Skills { .. }
             | Commands::Security { .. }
+            // Listing and deleting channel aliases is how an unsupported channel is removed;
+            // creating or renaming one is not a repair and stays behind the guard.
+            | Commands::Channels {
+                channels_command: ChannelsCommands::List { .. } | ChannelsCommands::Delete { .. }
+            }
     )
 }
 
@@ -9113,6 +9140,122 @@ fn minimal_profile_config_violations(config: &Config) -> Vec<String> {
         }
     }
     violations
+}
+
+/// The surfaces creating `channels.<channel_type>.<alias>` would add that this profile does not
+/// provide (empty when the create is allowed). Evaluated on a copy, so nothing is written.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_channel_create_violations(
+    config: &Config,
+    channel_type: &str,
+    alias: &str,
+) -> Vec<String> {
+    let before = minimal_profile_config_violations(config);
+    let mut probe = config.clone();
+    // An unknown channel type or alias is reported by the real create; only a known type that
+    // would add an unsupported surface is refused here.
+    if zeroclaw_config::alias_refs::create_map_key_checked(
+        &mut probe,
+        &format!("channels.{channel_type}"),
+        alias,
+    )
+    .is_err()
+    {
+        return Vec::new();
+    }
+    minimal_profile_config_violations(&probe)
+        .into_iter()
+        .filter(|violation| !before.contains(violation))
+        .collect()
+}
+
+/// The unsupported surfaces the config already had when this command started. A save may keep or
+/// remove them (so a config written by an older build can still be repaired) but not add to them.
+#[cfg(feature = "local-agent-minimal")]
+static MINIMAL_SURFACES_AT_START: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// The save-time backstop for every command that writes the config, including ones with no
+/// check of their own (HORO-2415: each independent QA run found another writer).
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_save_guard(config: &Config) -> Result<()> {
+    let before = MINIMAL_SURFACES_AT_START
+        .get()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    minimal_profile_refuse_new_surfaces(config, before)
+}
+
+/// Refuses a config change that would add a surface this profile does not provide.
+///
+/// `before` is the violation list taken before the command touched the in-memory config; only
+/// surfaces added since then are refused, so repairing one bad entry never needs the others to be
+/// fixed first. Call this immediately before saving: nothing has been written yet.
+#[cfg(feature = "local-agent-minimal")]
+fn minimal_profile_refuse_new_surfaces(config: &Config, before: &[String]) -> Result<()> {
+    let added: Vec<String> = minimal_profile_config_violations(config)
+        .into_iter()
+        .filter(|violation| !before.contains(violation))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    // i18n-exempt: profile refusal must not depend on the runtime catalogue.
+    bail!(
+        "this change would enable surfaces the local-agent-minimal profile does not provide \
+         ({}); nothing was written.",
+        added.join(", ")
+    );
+}
+
+#[cfg(all(test, feature = "local-agent-minimal"))]
+mod minimal_save_guard_tests {
+    use super::*;
+
+    fn config_with_telegram_alias() -> Config {
+        let mut config = Config::default();
+        zeroclaw_config::alias_refs::create_map_key_checked(&mut config, "channels.telegram", "qa")
+            .expect("telegram is a known channel type");
+        config
+    }
+
+    /// The backstop every writer without a check of its own relies on: a save that adds a
+    /// surface beyond what the command started with is refused; one that keeps or removes
+    /// the starting surfaces is not.
+    #[test]
+    fn save_guard_refuses_added_surfaces_and_allows_repairs() {
+        let started_clean: Vec<String> = Vec::new();
+        assert!(
+            minimal_profile_refuse_new_surfaces(&Config::default(), &started_clean).is_ok(),
+            "an unchanged clean config must save"
+        );
+        let added =
+            minimal_profile_refuse_new_surfaces(&config_with_telegram_alias(), &started_clean)
+                .expect_err("a config that gained a telegram channel must not save");
+        let message = added.to_string();
+        assert!(
+            message.contains("local-agent-minimal") && message.contains("nothing was written"),
+            "unexpected refusal text: {message}"
+        );
+
+        let started_with_telegram =
+            minimal_profile_config_violations(&config_with_telegram_alias());
+        assert!(
+            !started_with_telegram.is_empty(),
+            "the profile must report a configured telegram channel"
+        );
+        assert!(
+            minimal_profile_refuse_new_surfaces(
+                &config_with_telegram_alias(),
+                &started_with_telegram
+            )
+            .is_ok(),
+            "keeping the surface the command started with is not a new surface"
+        );
+        assert!(
+            minimal_profile_refuse_new_surfaces(&Config::default(), &started_with_telegram).is_ok(),
+            "removing the surface (a repair) must save"
+        );
+    }
 }
 
 /// The command path (`"channel start"`) when `path` is, or lies under, a refused command.
@@ -10508,14 +10651,21 @@ async fn async_main_inner(command: clap::Command) -> Result<()> {
         );
     }
     #[cfg(feature = "local-agent-minimal")]
+    {
+        // Set before the guard below so a repair command keeps the surfaces it started with.
+        let _ = MINIMAL_SURFACES_AT_START.set(minimal_profile_config_violations(&config));
+        Config::set_save_guard(minimal_profile_save_guard);
+    }
+    #[cfg(feature = "local-agent-minimal")]
     if !minimal_profile_repair_command(&cli.command) {
         let violations = minimal_profile_config_violations(&config);
         if !violations.is_empty() {
             // i18n-exempt: profile refusal must not depend on the runtime catalogue.
             bail!(
                 "this config enables surfaces the local-agent-minimal profile does not provide \
-                 ({}). Disable them (`zeroclaw config set <key> false`) or use the standard \
-                 build; refusing to run with them silently ignored.",
+                 ({}). Remove a configured channel with `zeroclaw channels delete <type> <alias> \
+                 --yes`, disable another listed surface with `zeroclaw config set <key> false`, or \
+                 use the standard build; refusing to run with them silently ignored.",
                 violations.join(", ")
             );
         }
@@ -13546,6 +13696,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                 comment,
                 json,
             } => {
+                #[cfg(feature = "local-agent-minimal")]
+                let surfaces_before = minimal_profile_config_violations(&config);
                 let known_paths: Vec<String> =
                     config.prop_fields().into_iter().map(|f| f.name).collect();
                 let mut path = zeroclaw_config::helpers::resolve_field_path(&known_paths, &path);
@@ -13752,6 +13904,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                     path = zeroclaw_config::helpers::resolve_field_path(&known_paths, &path);
                 }
                 config.set_prop_persistent(&path, &selected_value)?;
+                #[cfg(feature = "local-agent-minimal")]
+                minimal_profile_refuse_new_surfaces(&config, &surfaces_before)?;
                 Box::pin(config.save_dirty()).await?;
                 if let Some(c) = comment.as_ref()
                     && !c.is_empty()
@@ -13775,6 +13929,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                 Ok(())
             }
             ConfigCommands::Init { section, json } => {
+                #[cfg(feature = "local-agent-minimal")]
+                let surfaces_before = minimal_profile_config_violations(&config);
                 #[cfg(feature = "agent-core")]
                 let _offline_ownership = if let Some(("agents", alias)) = section
                     .as_deref()
@@ -13847,6 +14003,8 @@ Add pricing to the active provider profile or supply a catalog entry."
                     mark_new_map_alias_dirty(&mut config, &created);
                     initialized.push(created);
                 }
+                #[cfg(feature = "local-agent-minimal")]
+                minimal_profile_refuse_new_surfaces(&config, &surfaces_before)?;
                 if !initialized.is_empty() {
                     Box::pin(config.save_dirty()).await?;
                 }

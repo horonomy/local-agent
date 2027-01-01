@@ -1600,7 +1600,7 @@ pub async fn dispatch_peripheral_signal(
 #[derive(Clone)]
 pub struct SopCronCache {
     /// (sop_name, raw_expression, parsed_schedule)
-    schedules: Vec<(String, String, cron::Schedule)>,
+    schedules: Vec<(String, String, croner::Cron)>,
 }
 
 impl SopCronCache {
@@ -1645,7 +1645,7 @@ impl SopCronCache {
                             continue;
                         }
                     };
-                    match normalized.parse::<cron::Schedule>() {
+                    match crate::cron::parse_normalized_expression(&normalized) {
                         Ok(schedule) => {
                             schedules.push((sop.name.clone(), expression.clone(), schedule));
                         }
@@ -1677,7 +1677,7 @@ impl SopCronCache {
     }
 
     #[cfg(test)]
-    pub fn schedules(&self) -> &[(String, String, cron::Schedule)] {
+    pub fn schedules(&self) -> &[(String, String, croner::Cron)] {
         &self.schedules
     }
 }
@@ -1703,8 +1703,7 @@ pub async fn check_sop_cron_triggers(
         // At-most-once semantics: even if multiple ticks of the same expression
         // fell in the window (e.g., scheduler delayed), we fire only once.
         // This is intentional — SOP triggers should not retroactively batch-fire.
-        let mut upcoming = schedule.after(last_check);
-        if let Some(next) = upcoming.next()
+        if let Some(next) = crate::cron::next_occurrence_utc(schedule, *last_check)
             && next <= now
         {
             fired_expressions.insert(expression.clone());

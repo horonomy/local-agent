@@ -13,7 +13,8 @@ pub mod scheduler;
 
 #[allow(unused_imports)]
 pub use schedule::{
-    next_run_for_schedule, normalize_expression, schedule_cron_expression, validate_schedule,
+    next_occurrence_utc, next_run_for_schedule, normalize_expression, parse_normalized_expression,
+    rfc3339_in_zone, schedule_cron_expression, validate_schedule,
 };
 pub(crate) use store::finish_agent_claim;
 #[cfg(test)]

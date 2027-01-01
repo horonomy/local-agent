@@ -214,6 +214,7 @@ channel-email = [
   "dep:rustls",
   "dep:rustls-pki-types",
   "dep:zeroclaw-tools",
+  "zeroclaw-tools/email-tools",
   "tls-client",
 ]
 tls-client = ["dep:tokio-rustls", "dep:webpki-roots"]

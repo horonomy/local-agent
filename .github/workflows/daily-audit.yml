@@ -43,11 +43,11 @@ jobs:
         run: |
           {
             scan_exit_code=0
-            printf 'Scoped advisory policy\n'
-            python3 -m unittest discover -s scripts/ci -p 'dependency_risk_guard_test.py' || exit 1
             cargo fetch --locked || exit 1
             cargo deny fetch db || exit 1
-            advisory_db=$(python3 scripts/ci/dependency_risk_guard.py --db-root "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs") || exit 1
+            mapfile -t advisory_dbs < <(find "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs" -mindepth 1 -maxdepth 1 -type d)
+            [ "${#advisory_dbs[@]}" -eq 1 ] || { echo "expected one refreshed advisory database" >&2; exit 1; }
+            advisory_db=${advisory_dbs[0]}
             python3 - <<'PY' || scan_exit_code=1
           import subprocess
           import sys
