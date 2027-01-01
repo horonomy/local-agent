@@ -5,7 +5,8 @@
 archive's five files in a hidden directory under the prefix, and only then moves them to
 `<prefix>/<archive name>/` and links `<bin-dir>/zeroclaw` to the binary. A failed install, or
 a failed `--replace`, leaves the previous state in place. An `INSTALL_MANIFEST.json` records
-exactly what was written. `uninstall` removes only what that manifest lists. Your
+exactly what was written. `uninstall` removes only what that manifest lists, plus any directory the install created for
+itself while it is still empty. Your
 configuration directory is left alone unless you pass `--purge-config` together with an
 explicit `--config-dir` that holds a `config.toml`.
 
@@ -104,7 +105,24 @@ def _owned_files(target: Path) -> list[str]:
     return files
 
 
-def _stage(data: bytes, stem: str, name_of_archive: str, stage: Path, link: Path) -> None:
+def _missing_dirs(path: Path) -> list[str]:
+    """`path` and each of its ancestors that does not exist yet, deepest first."""
+    missing: list[str] = []
+    while not path.exists():
+        missing.append(str(path))
+        path = path.parent
+    return missing
+
+
+def _previous_created_dirs(target: Path) -> list[str]:
+    """The directories an earlier install of this name created, so `--replace` does not forget them."""
+    try:
+        return [str(item) for item in json.loads((target / MANIFEST_NAME).read_text(encoding="utf-8")).get("created_dirs", [])]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def _stage(data: bytes, stem: str, name_of_archive: str, stage: Path, link: Path, created_dirs: list[str]) -> None:
     stage.mkdir(parents=True)
     written: list[str] = []
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
@@ -119,7 +137,7 @@ def _stage(data: bytes, stem: str, name_of_archive: str, stage: Path, link: Path
             destination.write_bytes(handle.read())
             destination.chmod(0o755 if name == pa.BINARY_NAME else 0o644)
             written.append(name)
-    manifest = {"archive": name_of_archive, "files": sorted(written), "link": str(link)}
+    manifest = {"archive": name_of_archive, "files": sorted(written), "link": str(link), "created_dirs": created_dirs}
     (stage / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -142,6 +160,7 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
         _owned_files(target)  # --replace only ever replaces a directory this installer wrote
     if (link.exists() or link.is_symlink()) and not _ours(link, prefix):
         raise InstallError(f"{link} exists and is not a Local Agent link; not overwriting it")
+    created_dirs = [*_previous_created_dirs(target), *_missing_dirs(prefix), *_missing_dirs(bin_dir)] if target.exists() else [*_missing_dirs(prefix), *_missing_dirs(bin_dir)]
     pid = os.getpid()
     stage = prefix / f".{stem}.staging-{pid}"
     old = prefix / f".{stem}.old-{pid}"
@@ -149,7 +168,7 @@ def install(archive: Path, prefix: Path, bin_dir: Path, replace: bool = False) -
     swapped = False
     try:
         bin_dir.mkdir(parents=True, exist_ok=True)
-        _stage(data, stem, archive.name, stage, link)
+        _stage(data, stem, archive.name, stage, link, sorted(set(created_dirs), key=len, reverse=True))
         if target.exists():
             os.rename(target, old)
         swapped = True  # set first: a failure between the rename and the flag must still roll back
@@ -190,6 +209,7 @@ def uninstall(
     if target.is_symlink():
         raise InstallError(f"{target} is a symlink; not following it")
     files = _owned_files(target)  # refuses before anything is deleted
+    created_dirs = _previous_created_dirs(target)
     removed: list[str] = []
     for item in [*files, MANIFEST_NAME]:
         path = target / item
@@ -205,6 +225,15 @@ def uninstall(
     if link.is_symlink() and (link.parent / os.readlink(link)).resolve(strict=False).parent == target:
         link.unlink()
         link_removed = True
+    # Remove only directories this installer created, and only while they are empty: rmdir never
+    # deletes content, so a directory the user has since filled is left alone.
+    for created in created_dirs:
+        directory = Path(created)
+        if directory.is_dir() and not directory.is_symlink() and directory in (prefix, bin_dir, *prefix.parents, *bin_dir.parents):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
     config_removed = False
     if config is not None and config.is_dir():
         shutil.rmtree(config)
