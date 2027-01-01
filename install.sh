@@ -64,7 +64,7 @@ feature_members() {
 # Aggregate/meta features and deprecated aliases: internal groupings, not
 # individual picker rows. The single source of truth for what to skip when
 # rendering rows and what to expand when resolving `default`.
-NON_ROW_FEATURES="default default-channels channels-full ci-all fantoccini landlock metrics embedded-web"
+NON_ROW_FEATURES="default default-channels channels-full ci-all landlock metrics embedded-web"
 
 is_aggregate() {
   case " $NON_ROW_FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
@@ -132,10 +132,6 @@ validate_app() {
 
 validate_feature() {
   case "$1" in
-  fantoccini)
-    warn "'fantoccini' is deprecated — use 'browser-native'"
-    return 0
-    ;;
   landlock)
     warn "'landlock' is deprecated — use 'sandbox-landlock'"
     return 0
@@ -171,7 +167,7 @@ list_features() {
   channels="" observability="" platform="" other=""
   for feat in $ALL_FEATURES; do
     case "$feat" in
-    default | ci-all | fantoccini | landlock | metrics) continue ;;
+    default | ci-all | landlock | metrics) continue ;;
     channel-*) channels="${channels:+$channels, }$feat" ;;
     observability-*) observability="${observability:+$observability, }$feat" ;;
     hardware | peripheral-* | sandbox-* | browser-* | probe | webauthn)

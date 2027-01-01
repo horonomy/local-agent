@@ -29,7 +29,6 @@ fluent = "0.16"
 glob = "0.3"
 hex = "0.4"
 infer = { version = "0.19", default-features = false }
-fantoccini = { version = "0.22.1", optional = true, default-features = false, features = ["rustls-tls"] }
 nanohtml2text = "0.2"
 parking_lot = "0.12"
 probe-rs = { version = "0.32", optional = true }
@@ -78,7 +77,6 @@ core-graphics = { version = "0.25.0", optional = true }
 
 [features]
 default = []
-browser-native = ["tools-external", "dep:fantoccini"]
 # IMAP client for the email tools and the email channel. Opt-in: the local-agent-minimal profile does
 # not build or link async-imap (and its unmaintained pin-utils dependency, RUSTSEC-2026-0441).
 email-tools = ["dep:async-imap", "dep:mail-parser"]
