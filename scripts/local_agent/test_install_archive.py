@@ -69,9 +69,28 @@ class InstallAndUninstall(Base):
         self.install()
         self.assertNotEqual(tree(self.home), before)
         self.uninstall()
-        # The directories the installer created for itself stay (empty); no file or link may.
-        leftovers = [p for p in tree(self.home) if p not in before and not (self.home / p.rstrip("@")).is_dir()]
-        self.assertEqual(leftovers, [])
+        self.assertEqual(tree(self.home), before)
+
+    def test_uninstall_after_replace_still_removes_the_directories_the_first_install_created(self) -> None:
+        before = tree(self.home)
+        self.install()
+        self.install(replace=True)
+        self.uninstall()
+        self.assertEqual(tree(self.home), before)
+
+    def test_directories_that_existed_before_the_install_are_kept(self) -> None:
+        self.bin_dir.mkdir(parents=True)
+        before = tree(self.home)
+        self.install()
+        self.uninstall()
+        self.assertEqual(tree(self.home), before)
+        self.assertTrue(self.bin_dir.is_dir())
+
+    def test_a_created_directory_the_user_filled_is_left_alone(self) -> None:
+        self.install()
+        (self.prefix / "notes.txt").write_text("mine\n", encoding="utf-8")
+        self.uninstall()
+        self.assertEqual((self.prefix / "notes.txt").read_text(encoding="utf-8"), "mine\n")
 
     def test_config_is_kept_unless_purge_is_requested_with_an_explicit_directory(self) -> None:
         config = self.home / ".zeroclaw"
