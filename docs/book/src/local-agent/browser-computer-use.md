@@ -68,7 +68,7 @@ When the build has `local-browser` and not `tools-external`, `browser` runs unde
 - The guard checks the top-level page URL around each action. A page can load subresources from other hosts, and a navigation is detected only after the action finishes. No request-level filtering was found in the code.
 - The login-page and password checks are heuristics on host labels, paths and selector text. They do not see what a page's fields really are.
 - Allow-listing a domain trusts everything that domain serves, including content that tries to instruct the agent.
-- The rust-native WebDriver backend has no page-URL guard. It compiles only with `browser-native`, which pulls in `tools-external` and therefore is not the strict local profile.
+- The rust-native WebDriver backend is not built (the `browser-native` feature and its `fantoccini` dependency were removed, HORO-3177); `browser.backend = "rust_native"` reports it is unavailable.
 - If a build enables both `local-browser` and `tools-external`, the strict profile is off.
 
 ## computer_use: scoped desktop input
