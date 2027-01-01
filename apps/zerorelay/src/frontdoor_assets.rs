@@ -761,6 +761,14 @@ let __fetch = async () => { throw new Error('no fetch configured'); };
 globalThis.fetch = (...a) => __fetch(a[0], a[1]);
 function __click(id) { return __el(id)._click(); }
 const __nextTick = () => new Promise((r) => setImmediate(r));
+// Wall-clock bounded wait. The page's WebCrypto key generation runs on the libuv
+// threadpool, so a fixed number of event-loop ticks can be exhausted before it
+// finishes on a loaded runner; the deadline is time, not ticks.
+const __waitFor = async (cond, ms = 15000) => {
+  const deadline = Date.now() + ms;
+  while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  return cond();
+};
 "#;
         let dir = tempfile::tempdir().ok()?;
         let script = dir.path().join("page-app.mjs");
@@ -831,6 +839,25 @@ const __nextTick = () => new Promise((r) => setImmediate(r));
         assert_eq!(result["caShown"].as_str(), Some(ca_pem.as_str()));
     }
 
+    /// Regression: a wait for real-time async work (as the page's WebCrypto key
+    /// generation is) must not be bounded by a number of event-loop ticks, which
+    /// a loaded CI runner can exhaust first (`stop_after_submit_...` flaked on
+    /// "the enrollment POST never started").
+    #[test]
+    fn wait_for_outlasts_real_time_async_work() {
+        const DRIVER: &str = r#"
+let done = false;
+setTimeout(() => { done = true; }, 400);
+const ok = await __waitFor(() => done);
+console.log(JSON.stringify({ ok }));
+"#;
+        let Some(result) = run_page_app(DRIVER) else {
+            eprintln!("skipping: node is not available to run the page driver");
+            return;
+        };
+        assert_eq!(result["ok"].as_bool(), Some(true));
+    }
+
     const DRIVER_STOP_RACE: &str = r#"
 const caPem = __CA_PEM_JSON__;
 __el('node-id').value = 'node-1';
@@ -857,7 +884,7 @@ __fetch = async (path) => {
 const confirmDone = __click('confirm');
 
 // Wait until the enrollment POST is actually in flight.
-for (let i = 0; i < 10000 && !enrollRequested; i += 1) await __nextTick();
+await __waitFor(() => enrollRequested);
 if (!enrollRequested) throw new Error('the enrollment POST never started');
 
 // The operator clicks Stop mid-flight. Invoked directly (bypassing the disabled
