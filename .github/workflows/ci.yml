@@ -2,7 +2,10 @@ name: Quality Gate
 
 on:
   pull_request:
-    branches: [master, 'release/**']
+    # PRs into the MVP 6.0 integration branch run the same gate as PRs into master. The branch
+    # is named literally, not by pattern, so other branches start no jobs. Pushes to it are not
+    # gated here.
+    branches: [master, 'release/**', 'integration/mvp-6.0']
   push:
     branches: [master, 'release/**']
   # Merge queue: GitHub builds a temporary `gh-readonly-queue/<base>/…` branch
