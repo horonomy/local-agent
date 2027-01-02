@@ -1371,5 +1371,6 @@ cron-agent-job-failed = 定时任务未能完成，请重试或联系管理员�
 # Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
 cli-minimal-doctor-about = 运行诊断。守护进程、调度器和渠道新鲜度检查在 local-agent-minimal 配置档中不可用
 cli-minimal-onboard-tunnel-about = [local-agent-minimal 配置档中不可用] 不提供公共互联网隧道
+cli-minimal-onboard-channels-about = [local-agent-minimal 配置档中不可用] 未包含渠道运行时，无法配置聊天平台
 # Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
 cli-minimal-config-schema-pointer = 使用 'schema' 转储配置文件的完整 JSON Schema。

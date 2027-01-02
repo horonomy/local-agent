@@ -1369,5 +1369,6 @@ tool-git-operations-error-docker-runtime-write-unsupported = Los comandos de esc
 # Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
 cli-minimal-doctor-about = Ejecuta diagnósticos. Las comprobaciones de daemon, programador y canal no están disponibles en el perfil local-agent-minimal
 cli-minimal-onboard-tunnel-about = [no disponible en el perfil local-agent-minimal] No se ofrecen túneles a Internet público
+cli-minimal-onboard-channels-about = [no disponible en el perfil local-agent-minimal] No hay runtime de canales, así que ninguna plataforma de chat se puede configurar
 # Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
 cli-minimal-config-schema-pointer = Usa 'schema' para volcar el esquema JSON completo del archivo de configuración.

@@ -1729,5 +1729,6 @@ turn-repeated-failure-retry-skipped = Skipped an additional identical call in th
 # Minimal-profile help wording (src/main.rs mark_minimal_help_wording).
 cli-minimal-doctor-about = Run diagnostics. Daemon, scheduler and channel freshness checks are unavailable in the local-agent-minimal profile
 cli-minimal-onboard-tunnel-about = [unavailable in the local-agent-minimal profile] Public-internet tunnels are not offered
+cli-minimal-onboard-channels-about = [unavailable in the local-agent-minimal profile] No channel runtime is compiled in, so no chat platform can be configured
 # Exact sentence of this locale's cli-config-long-about that points at the refused `config schema`.
 cli-minimal-config-schema-pointer = Use 'schema' to dump the full JSON Schema for the config file.

@@ -9330,7 +9330,7 @@ fn scrub_refused_examples(cmd: clap::Command) -> clap::Command {
 
 /// Help prose that describes surfaces the minimal profile does not have: the `config schema`
 /// pointer (the command is refused), the daemon/scheduler/channel freshness that `doctor` reports
-/// upstream, and the public tunnel offered by `onboard`. The commands and options themselves
+/// upstream, the public tunnel and the chat platforms offered by `onboard`. The commands and options themselves
 /// stay as they are. The replacement wording comes from the `cli-minimal-*` catalogue keys, so it
 /// follows the active locale and falls back to English like every other CLI string.
 #[cfg(feature = "local-agent-minimal")]
@@ -9362,11 +9362,17 @@ fn mark_minimal_help_wording(mut cmd: clap::Command) -> clap::Command {
             None => doctor,
         },
     );
-    edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| match text(
+    let cmd = edit_at_path(cmd, &["onboard", "tunnel"], &|tunnel| match text(
         "cli-minimal-onboard-tunnel-about",
     ) {
         Some(about) => tunnel.about(about).long_about(None::<&str>),
         None => tunnel,
+    });
+    edit_at_path(cmd, &["onboard", "channels"], &|channels| match text(
+        "cli-minimal-onboard-channels-about",
+    ) {
+        Some(about) => channels.about(about).long_about(None::<&str>),
+        None => channels,
     })
 }
 

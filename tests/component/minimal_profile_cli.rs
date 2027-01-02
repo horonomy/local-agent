@@ -634,35 +634,40 @@ fn cron_help_does_not_advertise_unsupported_delivery_channels() {
 /// localized through the CLI catalogue, so every bundled locale is checked, not only English.
 #[test]
 fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
-    // (locale, doctor note, onboard tunnel note) as shipped in that locale's cli.ftl.
+    // (locale, doctor note, onboard tunnel note, onboard channels note) as shipped in that locale's cli.ftl.
     let locales = [
         (
             "en",
             "unavailable in the local-agent-minimal profile",
             "Public-internet tunnels are not offered",
+            "no chat platform can be configured",
         ),
         (
             "es",
             "no están disponibles en el perfil local-agent-minimal",
             "No se ofrecen túneles a Internet público",
+            "ninguna plataforma de chat se puede configurar",
         ),
         (
             "fr",
             "ne sont pas disponibles dans le profil local-agent-minimal",
             "Les tunnels vers Internet public ne sont pas proposés",
+            "aucune plateforme de chat ne peut être configurée",
         ),
         (
             "ja",
             "local-agent-minimal プロファイルでは利用できません",
             "公開インターネットへのトンネルは提供されません",
+            "チャットプラットフォームは設定できません",
         ),
         (
             "zh-CN",
             "在 local-agent-minimal 配置档中不可用",
             "不提供公共互联网隧道",
+            "无法配置聊天平台",
         ),
     ];
-    for (locale, doctor_note, tunnel_note) in locales {
+    for (locale, doctor_note, tunnel_note, channels_note) in locales {
         let config_dir = retained_config_dir(&format!("help-prose-{locale}"));
         std::fs::write(
             config_dir.join("config.toml"),
@@ -707,6 +712,14 @@ fn help_prose_does_not_describe_surfaces_the_profile_lacks() {
         assert!(
             onboard.contains(tunnel_note),
             "[{locale}] onboard help must carry the localized tunnel note; got: {onboard}"
+        );
+        assert!(
+            onboard.contains(channels_note),
+            "[{locale}] onboard help must carry the localized channels note; got: {onboard}"
+        );
+        assert!(
+            !onboard.contains("Pick which chat platforms"),
+            "[{locale}] onboard help advertises chat platforms this profile lacks; got: {onboard}"
         );
         assert!(
             !onboard.contains("expose your gateway"),
