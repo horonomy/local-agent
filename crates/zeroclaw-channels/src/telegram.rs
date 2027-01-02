@@ -9035,6 +9035,35 @@ mod tests {
         assert_eq!(ch.multi_message_delay_ms(), 0);
     }
 
+    /// Hang deadline for an awaited fixture step. A healthy mock round trip
+    /// takes milliseconds; the bound only turns a stuck request into a prompt,
+    /// named failure instead of a job-level timeout. It is applied per step, not
+    /// on the fixture client, because paused-time tests would see a client
+    /// timeout fire as virtual time.
+    const FIXTURE_HANG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Await `fut`, panicking with `what` if it outlives `limit`.
+    async fn bounded<T>(
+        what: &str,
+        limit: std::time::Duration,
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
+        tokio::time::timeout(limit, fut)
+            .await
+            .unwrap_or_else(|_| panic!("stuck: {what} did not finish within {limit:?}"))
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "stuck: fixture request did not finish within")]
+    async fn bounded_names_a_stuck_step() {
+        bounded(
+            "fixture request",
+            std::time::Duration::from_millis(50),
+            std::future::pending::<()>(),
+        )
+        .await;
+    }
+
     impl TelegramChannel {
         fn with_mock_api_base(mut self, api_base: String) -> Self {
             // Mock servers can be pooled across tests whose Tokio runtimes are not.
@@ -14031,10 +14060,18 @@ mod tests {
         let mut rx = zeroclaw_log::subscribe_or_install();
         while rx.try_recv().is_ok() {}
 
-        channel
-            .answer_model_picker_callback("callback-secret-id", "queued".into())
-            .await;
-        channel.disable_model_picker_keyboard_at(-10042, 77).await;
+        bounded(
+            "model_picker_cleanup_failures: answerCallbackQuery",
+            FIXTURE_HANG_DEADLINE,
+            channel.answer_model_picker_callback("callback-secret-id", "queued".into()),
+        )
+        .await;
+        bounded(
+            "model_picker_cleanup_failures: editMessageReplyMarkup",
+            FIXTURE_HANG_DEADLINE,
+            channel.disable_model_picker_keyboard_at(-10042, 77),
+        )
+        .await;
 
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut failure_events = Vec::new();
