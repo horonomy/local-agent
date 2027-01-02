@@ -37,8 +37,10 @@ const HOUSEKEEPING_JOBS: [&str; 19] = [
     "windows-tests.yml/windows-test-scope",
 ];
 
-/// Landlock must retain the GitHub-hosted Linux kernel security check.
-const HOSTED_LINUX_JOBS: [&str; 1] = ["test-landlock"];
+/// Landlock must retain the GitHub-hosted Linux kernel security check. The local-desktop job
+/// builds the native input backend on a hosted Ubuntu and macOS matrix, so it claims the
+/// standard Linux label through its matrix rather than through a fleet `- os:` row.
+const HOSTED_LINUX_JOBS: [&str; 2] = ["test-landlock", "test-local-desktop"];
 
 /// Every job that compiles the workspace on the standard Linux image.
 const COMPILE_JOBS: [&str; 16] = [
@@ -265,11 +267,89 @@ fn milestone_branches_retain_the_same_quality_gate_triggers() {
         "codeql.yml",
     ] {
         let workflow = fs::read_to_string(root.join(".github/workflows").join(name)).unwrap();
+        // ci.yml adds integration branches to its pull_request trigger only; its push trigger
+        // is the unchanged master/release list that this substring matches.
         assert!(
             workflow.contains("branches: [master, 'release/**']"),
             "{name} must retain master and add milestone release coverage"
         );
     }
+}
+
+/// PRs into `integration/mvp-6.0` must run the real Quality Gate. The branch is named literally,
+/// so another integration branch (`integration/mvp-7.0`) starts no jobs; pushes to it stay
+/// ungated and the master/release triggers are unchanged.
+#[test]
+fn integration_branch_prs_run_the_quality_gate() {
+    let workflow = ci_workflow();
+    let trigger = workflow
+        .split("\njobs:")
+        .next()
+        .expect("ci.yml has a trigger section");
+    let pull_request = trigger
+        .split("  push:")
+        .next()
+        .expect("pull_request precedes push");
+    assert!(
+        pull_request.contains("branches: [master, 'release/**', 'integration/mvp-6.0']"),
+        "pull_request must cover integration/mvp-6.0 as well as master and release"
+    );
+    assert!(
+        !pull_request.contains("integration/**") && !pull_request.contains("mvp-7.0"),
+        "no other integration branch may start the Quality Gate"
+    );
+    let push = trigger
+        .split("  push:")
+        .nth(1)
+        .expect("push trigger exists");
+    assert!(
+        push.contains("branches: [master, 'release/**']") && !push.contains("integration"),
+        "push to integration branches must stay ungated"
+    );
+}
+
+/// The minimal job's component steps never ran the root crate's unit tests, so a unit test that
+/// failed only under `local-agent-minimal` went unseen until a local run.
+#[test]
+fn minimal_profile_job_runs_the_root_unit_tests() {
+    let workflow = ci_workflow();
+    let blocks = job_blocks(&workflow);
+    let job = blocks
+        .get("test-local-agent-minimal")
+        .expect("ci.yml must define the minimal profile job");
+    assert!(
+        job.contains(
+            "cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --lib --bins"
+        ),
+        "the minimal profile job must run the root crate unit tests"
+    );
+}
+
+/// The Security job must keep the wider workspace scan and also scan the shipped profile on its
+/// own graph. Dropping either one would silently narrow what the release accepts.
+#[test]
+fn security_job_scans_the_workspace_and_the_shipped_profile() {
+    let workflow = ci_workflow();
+    let blocks = job_blocks(&workflow);
+    let job = blocks
+        .get("security")
+        .expect("ci.yml must define the security job");
+    assert!(
+        job.contains("run: cargo deny --offline --locked check\n"),
+        "the workspace-wide cargo deny scan must stay"
+    );
+    let shipped = job
+        .split("- name: ")
+        .find(|step| step.contains("(shipped profile)"))
+        .expect("the shipped-profile scan step must exist");
+    assert!(
+        shipped.contains("cargo deny --offline --locked --no-default-features --features local-agent-minimal check"),
+        "the shipped-profile scan must use the minimal profile"
+    );
+    assert!(
+        shipped.contains("if: ${{ !cancelled() }}"),
+        "the shipped-profile scan must report even when the workspace scan fails"
+    );
 }
 
 #[test]

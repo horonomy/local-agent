@@ -115,7 +115,7 @@ fn anysearch_invalid_response_error() -> anyhow::Error {
 
 /// User-Agent sent on Serply requests. Serply is fronted by Cloudflare, which
 /// rejects requests that carry no User-Agent at all.
-const SERPLY_USER_AGENT: &str = "ZeroClaw/1.0 (https://zeroclaw.ai)";
+const SERPLY_USER_AGENT: &str = zeroclaw_api::product_identity::USER_AGENT;
 
 /// Hard cap on the bytes buffered from a Serply success response.
 ///
@@ -853,7 +853,7 @@ impl WebSearchTool {
 
         let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(self.timeout_secs))
-            .user_agent("ZeroClaw/1.0 (https://zeroclaw.ai)");
+            .user_agent(zeroclaw_api::product_identity::USER_AGENT);
         let builder =
             zeroclaw_config::schema::apply_runtime_proxy_to_builder(builder, "tool.web_search");
         let client = builder.build()?;
@@ -1826,7 +1826,7 @@ impl WebSearchTool {
 
         let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(self.timeout_secs))
-            .user_agent("ZeroClaw/1.0");
+            .user_agent(zeroclaw_api::product_identity::USER_AGENT);
         let builder =
             zeroclaw_config::schema::apply_runtime_proxy_to_builder(builder, "tool.web_search");
         let client = builder.build()?;

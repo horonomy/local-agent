@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-const NO_DASHBOARD: &str = "This ZeroClaw build has no dashboard or web gateway";
+const NO_DASHBOARD: &str = "This Local Agent build has no dashboard or web gateway";
 
 fn zeroclaw(config_dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_zeroclaw"))
@@ -42,7 +42,9 @@ fn gateway_and_desktop_commands_point_to_the_standard_build() {
             "{args:?} must fail in a build without the gateway: {text}"
         );
         assert!(
-            text.contains(NO_DASHBOARD) && text.contains("install.sh"),
+            text.contains(NO_DASHBOARD)
+                && text.contains("github.com/horonomy/local-agent/releases")
+                && !text.contains("zeroclaw-labs"),
             "{args:?} must point to the standard build: {text}"
         );
     }

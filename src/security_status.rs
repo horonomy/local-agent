@@ -329,24 +329,7 @@ pub fn print_report(report: &SecurityStatusReport) {
             "Credentials"
         )
     );
-    let gateway_port = report.gateway.port.to_string();
-    let gateway_pairing = report.gateway.require_pairing.to_string();
-    let gateway_public_bind = report.gateway.allow_public_bind.to_string();
-    let gateway_tls = report.gateway.tls_enabled.to_string();
-    println!(
-        "{}",
-        crate::ta(
-            "cli-security-status-gateway",
-            &[
-                ("host", &report.gateway.host),
-                ("port", &gateway_port),
-                ("pairing", &gateway_pairing),
-                ("public_bind", &gateway_public_bind),
-                ("tls", &gateway_tls),
-            ],
-            "Gateway"
-        )
-    );
+    println!("{}", gateway_line(&report.gateway));
     if report.warnings.is_empty() {
         println!(
             "{}",
@@ -361,6 +344,38 @@ pub fn print_report(report: &SecurityStatusReport) {
                 "Warnings"
             )
         );
+    }
+}
+
+/// The `Gateway:` line of the text report.
+///
+/// The minimal profile has no gateway to bind, so the configured address would describe a
+/// listener that cannot start; say so instead of printing it.
+fn gateway_line(gateway: &GatewayStatus) -> String {
+    #[cfg(feature = "local-agent-minimal")]
+    {
+        let _ = gateway;
+        // i18n-exempt: profile statement must not depend on the runtime catalogue.
+        "Gateway:    not available in the local-agent-minimal profile (no gateway or listener)"
+            .to_string()
+    }
+    #[cfg(not(feature = "local-agent-minimal"))]
+    {
+        let port = gateway.port.to_string();
+        let pairing = gateway.require_pairing.to_string();
+        let public_bind = gateway.allow_public_bind.to_string();
+        let tls = gateway.tls_enabled.to_string();
+        crate::ta(
+            "cli-security-status-gateway",
+            &[
+                ("host", &gateway.host),
+                ("port", &port),
+                ("pairing", &pairing),
+                ("public_bind", &public_bind),
+                ("tls", &tls),
+            ],
+            "Gateway",
+        )
     }
 }
 
@@ -492,6 +507,26 @@ mod tests {
             },
         );
         config
+    }
+
+    #[test]
+    fn gateway_line_matches_the_profile() {
+        let gateway = GatewayStatus {
+            host: "127.0.0.1".to_string(),
+            port: 42617,
+            require_pairing: true,
+            allow_public_bind: false,
+            tls_enabled: false,
+        };
+        let line = gateway_line(&gateway);
+        #[cfg(feature = "local-agent-minimal")]
+        {
+            assert!(line.contains("not available in the local-agent-minimal profile"));
+            assert!(!line.contains("42617"));
+            assert!(!line.contains("127.0.0.1"));
+        }
+        #[cfg(not(feature = "local-agent-minimal"))]
+        assert!(line.contains("127.0.0.1") && line.contains("42617"));
     }
 
     #[test]

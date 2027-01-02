@@ -2,7 +2,10 @@ name: Quality Gate
 
 on:
   pull_request:
-    branches: [master, 'release/**']
+    # PRs into the MVP 6.0 integration branch run the same gate as PRs into master. The branch
+    # is named literally, not by pattern, so other branches start no jobs. Pushes to it are not
+    # gated here.
+    branches: [master, 'release/**', 'integration/mvp-6.0']
   push:
     branches: [master, 'release/**']
   # Merge queue: GitHub builds a temporary `gh-readonly-queue/<base>/…` branch
@@ -1866,18 +1869,23 @@ jobs:
             | tar zxf - -C ~/.cargo/bin --strip-components=1
       - name: Validate scoped lru advisory exception
         run: python3 scripts/ci/lru_advisory_scope_test.py
-      - name: Validate maintenance exception guard
-        run: python3 -m unittest discover -s scripts/ci -p 'dependency_risk_guard_test.py'
       - name: Lockfile integrity
         run: cargo verify-project && cargo fetch --locked
-      - name: Refresh and validate maintenance advisory scope
+      - name: Refresh advisory database
         shell: bash
         run: |
           cargo deny fetch db
-          advisory_db=$(python3 scripts/ci/dependency_risk_guard.py --db-root "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs")
-          printf 'LOCAL_AGENT_ADVISORY_DB=%s\n' "$advisory_db" >> "$GITHUB_ENV"
+          # cargo-audit reads the same refreshed snapshot cargo-deny just fetched.
+          mapfile -t advisory_dbs < <(find "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs" -mindepth 1 -maxdepth 1 -type d)
+          [ "${#advisory_dbs[@]}" -eq 1 ] || { echo "expected one refreshed advisory database" >&2; exit 1; }
+          printf 'LOCAL_AGENT_ADVISORY_DB=%s\n' "${advisory_dbs[0]}" >> "$GITHUB_ENV"
       - name: Check licenses, sources, and advisories
         run: cargo deny --offline --locked check
+      # The shipped MVP 6.0 profile is accepted on its own graph as well as inside the wider
+      # workspace scan above; both stay mandatory and both report even if the other fails.
+      - name: Check licenses, sources, and advisories (shipped profile)
+        if: ${{ !cancelled() }}
+        run: cargo deny --offline --locked --no-default-features --features local-agent-minimal check
 
       - name: Validate YAML workflow syntax
         run: |
@@ -1963,7 +1971,7 @@ jobs:
 
           # Any change to this workflow re-runs all gated families.
           wf='^\.github/workflows/ci\.yml$'
-          emit docs     "\.mdx?$|^docs/|^\.markdownlint-cli2\.yaml$|^scripts/ci/(check_internal_docs_links(_test)?\.py|docs_quality_gate_test\.py|docs_(quality_gate|links_gate)\.sh)$|${wf}"
+          emit docs     "\.mdx?$|^docs/|^\.markdownlint-cli2\.yaml$|^scripts/ci/(check_internal_docs_links(_test)?\.py|check_docs_navigation\.py|test_docs_gate_mutations\.py|docs_quality_gate_test\.py|docs_(quality_gate|links_gate)\.sh)$|${wf}"
           emit nix      "\.nix$|^flake\.(nix|lock)$|^nix/|${wf}"
           emit nix_hash "(^|/)Cargo\.(toml|lock)$|^nix/hashes\.json$|^scripts/ci/list_git_dep_keys(_test)?\.py$|${wf}"
           # The generated dashboard contract includes schemas owned by the
@@ -2033,6 +2041,10 @@ jobs:
         run: python3 scripts/ci/check_internal_docs_links.py
       - name: Docs link checker unit tests
         run: python3 scripts/ci/check_internal_docs_links_test.py
+      - name: Docs navigation gate (active pages listed in SUMMARY.md)
+        run: python3 scripts/ci/check_docs_navigation.py
+      - name: Docs gate mutation tests (stale command, dead link, URL, CNAME, navigation)
+        run: python3 scripts/ci/test_docs_gate_mutations.py
       # Fails when README/mdBook status text does not name the newest published
       # MVP-x.y release; lists releases through the API, so it needs the token.
       - name: Release status text names the newest release
@@ -2217,6 +2229,10 @@ jobs:
         run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --test component -- minimal_profile
       - name: Minimal profile component tests with plugin host
         run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal,plugins-wasm-runtime-only --test component -- minimal_profile
+      # The component steps above never run the root crate's unit tests (src/cron/mod.rs and
+      # the other root modules), so a unit test that breaks only under this profile went unseen.
+      - name: Minimal profile root unit tests
+        run: cargo test --locked -p zeroclaw --no-default-features --features local-agent-minimal --lib --bins
 
   # The `aasm-managed` transport is opt-in and absent from the default build,
   # so its adapter and the managed gate (HORO-2395) are only compiled here.

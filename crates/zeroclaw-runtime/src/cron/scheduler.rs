@@ -2003,9 +2003,30 @@ mod tests {
     }
 
     async fn test_config(tmp: &TempDir) -> Config {
+        test_config_at(tmp.path()).await
+    }
+
+    /// A fresh, uniquely named directory that nothing removes, not even after a failure, so the
+    /// inputs of a failing run-due case stay available for inspection.
+    fn retained_test_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "local-agent-cron-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        // create_dir, not create_dir_all: a final path that already exists is an error, so a test
+        // can never silently reuse another run's directory.
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    async fn test_config_at(root: &std::path::Path) -> Config {
         let mut config = Config {
-            data_dir: tmp.path().join("data"),
-            config_path: tmp.path().join("config.toml"),
+            data_dir: root.join("data"),
+            config_path: root.join("config.toml"),
             ..Config::default()
         };
         config.risk_profiles.insert(
@@ -3892,6 +3913,8 @@ mod tests {
         assert_eq!(updated.last_status.as_deref(), Some("error"));
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn persist_job_result_delivery_stubbed_succeeds() {
         // Delivery is stubbed (moved to zeroclaw-channels orchestrator).
@@ -5159,10 +5182,26 @@ mod tests {
         job.id
     }
 
+    /// `run_due_once` as a test sees it right after a lock was released in the same test. A sibling
+    /// test thread may have forked a child (a cron job's shell, say) that still holds a copy of the
+    /// released lock's open file description until it execs, so the first retry-free attempt can
+    /// report `AnotherRunnerActive` although nobody runs. Retrying briefly rides that window out; a
+    /// genuinely held lock never clears, so the refusal tests keep their strict single call.
+    async fn run_due_once_after_release(config: &Config) -> RunDueOutcome {
+        let mut outcome = run_due_once(config, None).await.unwrap();
+        for _ in 0..100 {
+            if outcome != RunDueOutcome::AnotherRunnerActive {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            outcome = run_due_once(config, None).await.unwrap();
+        }
+        outcome
+    }
+
     #[tokio::test]
     async fn run_due_once_runs_each_overdue_job_once_and_returns() {
-        let tmp = TempDir::new().unwrap();
-        let config = test_config(&tmp).await;
+        let config = test_config_at(&retained_test_dir("run-due-once")).await;
         let job_id = overdue_echo_job(&config, "run-due-marker");
 
         let outcome = run_due_once(&config, None).await.unwrap();
@@ -5179,7 +5218,7 @@ mod tests {
 
         // Its schedule advanced, so a second pass finds nothing overdue.
         assert_eq!(
-            run_due_once(&config, None).await.unwrap(),
+            run_due_once_after_release(&config).await,
             RunDueOutcome::Completed
         );
         assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);
@@ -5187,8 +5226,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_one_run_due_runner_is_admitted_at_a_time() {
-        let tmp = TempDir::new().unwrap();
-        let config = test_config(&tmp).await;
+        let config = test_config_at(&retained_test_dir("run-due-lock")).await;
         let job_id = overdue_echo_job(&config, "exclusive-marker");
 
         // Another runner holds the lock.
@@ -5213,7 +5251,7 @@ mod tests {
 
         drop(holder);
         assert_eq!(
-            run_due_once(&config, None).await.unwrap(),
+            run_due_once_after_release(&config).await,
             RunDueOutcome::Completed
         );
         assert_eq!(cron::list_runs(&config, &job_id, 10).unwrap().len(), 1);

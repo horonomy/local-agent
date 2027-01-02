@@ -14,6 +14,7 @@ pub mod builtin_tools;
 pub mod comment_writer;
 pub mod computer_use;
 pub mod cost;
+pub mod daemon_sections;
 pub mod domain_matcher;
 pub mod env_overrides;
 pub mod field_visibility;

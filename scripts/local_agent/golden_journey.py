@@ -20,6 +20,8 @@ from typing import Any
 # governance_journey sibling needs it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fixture_dir import fixture_directory  # noqa: E402 - needs the path inserted above
+
 # JSON protocol bodies have heterogeneous shapes; validate each field at the boundary.
 MARKER = "HORO-2378-STDIO-ROUNDTRIP"
 GRANTED_FINAL = "STDIO_GRANTED_FINAL"
@@ -375,7 +377,7 @@ def run_case(mode: str, binary: Path, fixture: Path, deadline: float) -> dict[st
     cancelled = False
     output_limited = False
     result = {"case": mode, "status": "runner_error", "case_pass": False}
-    with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+    with fixture_directory(prefix="local-agent-gj-") as directory:
         root = Path(directory)
         for name in ("home", "workspace", "config"):
             (root / name).mkdir()

@@ -314,6 +314,176 @@ pub enum ServiceCommands {
     },
 }
 
+/// A command path the local-agent-minimal profile refuses, with the reason shown to the operator.
+#[cfg(feature = "local-agent-minimal")]
+#[derive(Debug, Clone, Copy)]
+pub struct RefusedCommand {
+    /// Subcommand names from the binary root, e.g. `["channel", "start"]`.
+    pub path: &'static [&'static str],
+    /// Completes "`zeroclaw <path>` is not available in the local-agent-minimal profile, which ...".
+    pub reason: &'static str,
+}
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_LISTENER_SURFACE: &str = "has no daemon, gateway, relay, service, desktop companion or \
+     channel-listener surface. Build the standard profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_DAEMON_TO_ASK: &str = "has no running daemon, gateway or relay for this command to \
+     talk to. Build the standard profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_CLIENT_LISTENER: &str = "has no relay or WSS listener for clients to connect to, so it \
+     does not provision or manage their certificates. Build the standard profile \
+     (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_GATEWAY_FOR_DOCS: &str = "has no gateway to serve the API explorer. Build the standard \
+     profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_RPC_TO_AUTHENTICATE: &str = "has no RPC listener to present an access token to, so it \
+     does not enrol with an identity provider. Build the standard profile \
+     (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_SCHEMA_EXPORT: &str = "does not include the configuration schema export, a docs-pipeline \
+     tool built with the `schema-export` feature. Use `zeroclaw config list` to see every setting, \
+     or build the standard profile (`cargo build --release`) to use it.";
+
+#[cfg(feature = "local-agent-minimal")]
+const NO_HARDWARE_SUPPORT: &str = "does not include hardware support, so it has no board or probe \
+     to discover or flash. Build the standard profile with the `hardware` feature \
+     (`cargo build --release --features hardware`) to use it.";
+
+/// The one list of commands the minimal profile refuses. The raw argument guard, the parsed
+/// guard, the `--help` marking, the completion and markdown pruning and every test derive from
+/// it, so a command is refused, hidden and tested as a unit rather than per surface.
+///
+/// Verbs kept out on purpose because they work on local state alone: `security status` and
+/// `sop list|validate|show|graph|delete|rename`. The client-certificate commands exist only to
+/// enrol clients to the relay/WSS listeners this profile lacks, so they are refused.
+#[cfg(feature = "local-agent-minimal")]
+pub const MINIMAL_REFUSED_COMMANDS: &[RefusedCommand] = &[
+    RefusedCommand {
+        path: &["daemon"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["gateway"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // The desktop companion needs the gateway.
+    RefusedCommand {
+        path: &["desktop"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["acp"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // Service-manager unit names are host-global, so even `stop` or `uninstall` can act on a
+    // unit that belongs to another ZeroClaw-derived product.
+    RefusedCommand {
+        path: &["service"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    RefusedCommand {
+        path: &["relay"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // `oidc login` and `oidc token` only obtain a token for the RPC surface this profile lacks.
+    RefusedCommand {
+        path: &["oidc"],
+        reason: NO_RPC_TO_AUTHENTICATE,
+    },
+    RefusedCommand {
+        path: &["update"],
+        reason: "makes no network request to check or download releases. Install a newer \
+                 Local Agent release archive to update it.",
+    },
+    // `locales fetch` downloads translation files from the upstream project.
+    RefusedCommand {
+        path: &["locales"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // `channel start` runs the channel runtime.
+    RefusedCommand {
+        path: &["channel", "start"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // Saving a Telegram binding restarts the managed daemon service by its host-wide unit name.
+    RefusedCommand {
+        path: &["channel", "bind-telegram"],
+        reason: NO_LISTENER_SURFACE,
+    },
+    // These two write request files for a running daemon or relay to pick up.
+    RefusedCommand {
+        path: &["security", "enroll-paircode"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["security", "relay-rotate-node-id"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    // The out-of-band approval verbs post to the configured gateway.
+    RefusedCommand {
+        path: &["security", "issue-client-cert"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    RefusedCommand {
+        path: &["security", "revoke-client-cert"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    RefusedCommand {
+        path: &["security", "list-client-certs"],
+        reason: NO_CLIENT_LISTENER,
+    },
+    // `config docs` opens the gateway's API explorer.
+    RefusedCommand {
+        path: &["config", "docs"],
+        reason: NO_GATEWAY_FOR_DOCS,
+    },
+    // Hardware discovery and firmware flashing need the `hardware` feature, which this profile
+    // does not include. They used to print a notice and exit 0, which read as success.
+    RefusedCommand {
+        path: &["config", "schema"],
+        reason: NO_SCHEMA_EXPORT,
+    },
+    RefusedCommand {
+        path: &["hardware"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "flash"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "flash-nucleo"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["peripheral", "setup-uno-q"],
+        reason: NO_HARDWARE_SUPPORT,
+    },
+    RefusedCommand {
+        path: &["sop", "pending"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "logs"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "approve"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+    RefusedCommand {
+        path: &["sop", "deny"],
+        reason: NO_DAEMON_TO_ASK,
+    },
+];
+
 /// Channel management subcommands
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChannelCommands {
@@ -1113,10 +1283,10 @@ Examples:
         /// Path for serial transport (/dev/ttyACM0) or "native" for local GPIO
         path: String,
     },
-    /// Flash ZeroClaw firmware to Arduino (creates .ino, installs arduino-cli if needed, uploads)
+    /// Flash Local Agent firmware to Arduino (creates .ino, installs arduino-cli if needed, uploads)
     // i18n-exempt: clap derive help — framework requires a compile-time literal
     #[command(long_about = "\
-Flash ZeroClaw firmware to an Arduino board.
+Flash Local Agent firmware to an Arduino board.
 
 Generates the .ino sketch, installs arduino-cli if it is not \
 already available, compiles, and uploads the firmware.

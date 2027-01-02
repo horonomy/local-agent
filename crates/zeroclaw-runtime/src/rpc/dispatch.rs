@@ -29485,6 +29485,8 @@ mod tests {
         );
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn cron_trigger_rpc_reports_degraded_status_and_broadcasts() {
         crate::cron::scheduler::register_delivery_fn(Box::new(
@@ -34651,6 +34653,8 @@ mod tests {
 
     #[tokio::test]
     async fn rtg_10197_reaped_prompt_publishes_before_close_kill_or_delete_can_remove_it() {
+        // These waits cover real agent rebuild work on a loaded runner, not a
+        // fixed-latency step; the deadline only bounds a hang, never a normal run.
         for method in ["close", "kill", "delete"] {
             let tmp = tempfile::TempDir::new().unwrap();
             let config = make_acp_test_config(&tmp);
@@ -34683,7 +34687,7 @@ mod tests {
                     .await
             });
             tokio::time::timeout(
-                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(30),
                 prompt_registered.notified(),
             )
             .await
@@ -34710,7 +34714,7 @@ mod tests {
                     }
                 }
             });
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 while sessions.session_queue.queue_depth(&sid).await < 2 {
                     tokio::task::yield_now().await;
                 }
@@ -34727,7 +34731,7 @@ mod tests {
             tokio::pin!(publication_waiting);
             let mut publication_boundary_observed = false;
             release_registration.notify_one();
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     tokio::select! {
                         _ = &mut publication_waiting, if !publication_boundary_observed => {

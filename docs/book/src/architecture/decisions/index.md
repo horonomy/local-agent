@@ -62,3 +62,4 @@ identifiers are separate from the inherited ZeroClaw ADR sequence above.
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-0001](./ADR-0001-upstream-foundation.md) | proposed | Preserve ZeroClaw ownership and stage a CLI-only derivative without waiving baseline or release gates. |
+| [ADR-0002](./ADR-0002-service-identity-and-ownership.md) | accepted | Give each product its own service identity, verify ownership with the service manager before acting, and refuse every service operation in the minimal profile. |

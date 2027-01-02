@@ -680,6 +680,8 @@ mod tests {
         );
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn shell_job_persists_delivery() {
         let tmp = TempDir::new().unwrap();
@@ -1279,6 +1281,8 @@ mod tests {
         );
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn webhook_announce_job_persists_thread_id() {
         let tmp = TempDir::new().unwrap();

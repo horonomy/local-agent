@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
@@ -338,6 +339,29 @@ fn is_torn_spend(line: &str) -> bool {
     line.len() >= 3 && SPEND.starts_with(line)
 }
 
+/// How long a held ledger lock is waited on before the run is reported as in
+/// progress. A lock can look held for a moment after its owner dropped the file:
+/// a process spawned while the ledger was open carries a copy of the descriptor
+/// until it execs, and the kernel keeps the lock while any copy lives. A real
+/// concurrent run holds the lock for its whole life, so this only delays its
+/// refusal.
+const LOCK_GRACE: Duration = Duration::from_millis(500);
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+fn lock_exclusive(file: &std::fs::File) -> Result<()> {
+    let deadline = Instant::now() + LOCK_GRACE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(RunInProgress.into()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
+
 /// Open `path` and take its exclusive lock, returning the file and its text.
 ///
 /// `finish` unlinks a ledger while its owner still holds the lock, so a waiter
@@ -354,11 +378,7 @@ fn open_locked(path: &Path) -> Result<(std::fs::File, String)> {
             options.mode(0o600);
         }
         let mut file = options.open(path)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(RunInProgress.into()),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
+        lock_exclusive(&file)?;
         if !same_file(&file, path) {
             continue;
         }
@@ -571,6 +591,22 @@ mod tests {
             resumed.begin("shell", &args("one")).unwrap(),
             LedgerDecision::AlreadyExecuted
         );
+    }
+
+    #[test]
+    fn a_lock_released_just_after_the_attempt_is_still_acquired() {
+        // A lock that a spawned child briefly keeps alive is released within
+        // moments; the opener must wait for it rather than report a second run.
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("run.ledger");
+        let owner = ProgressLedger::open(&path, "prompt").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(owner);
+        });
+        let resumed = ProgressLedger::open(&path, "prompt");
+        release.join().unwrap();
+        assert!(resumed.is_ok(), "{:?}", resumed.err());
     }
 
     #[test]

@@ -22,7 +22,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import golden_journey as base
+from fixture_dir import fixture_directory
 from autonomy_journey import POLL_INTERVAL, _log_tail, _sigkill_group, _spawn
 
 VARIANTS = ("normal_exit", "sigterm", "sigkill", "backgrounded_sigterm", "backgrounded_sigkill")
@@ -307,7 +307,7 @@ def run_variant(binary: Path, variant: str, deadline: float) -> dict[str, Any]:
     )
     server, thread = provider.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()

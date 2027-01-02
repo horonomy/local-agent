@@ -19,13 +19,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import golden_journey as base
+from fixture_dir import fixture_directory
 
 # ASCII, JSON-safe and free of regex/shell metacharacters: its canonical JSON
 # form is identical in Python and in `policy_contract::args_sha256`.
@@ -332,7 +332,7 @@ def run_governance_case(
     server = None
     thread = None
     cleanup = base.CleanupResult(False, False, False, False)
-    with tempfile.TemporaryDirectory(prefix="local-agent-gj-gov-") as directory:
+    with fixture_directory(prefix="local-agent-gj-gov-") as directory:
         root = Path(directory)
         for name in ("home", "workspace", "config"):
             (root / name).mkdir()

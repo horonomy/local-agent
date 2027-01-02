@@ -11,7 +11,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$taskName = 'ZeroClaw Daemon'
+# The shared upstream task. This build never installs, replaces or removes it; the smoke only
+# registers one to prove that an install beside it leaves it alone. The service under test has its
+# own per-config-directory name, found from the installer's output after the first install.
+$legacyTaskName = 'ZeroClaw Daemon'
+$taskName = $null
 $maxLogBytes = 8MB
 $stdoutMarker = 'ZEROCLAW_STDOUT_界_MARKER'
 $stderrMarker = 'ZEROCLAW_STDERR_界_MARKER'
@@ -39,11 +43,10 @@ $evidence = [ordered]@{
     legacy_wrapper_process_id = $null
     legacy_daemon_process_id = $null
     legacy_descendant_process_id = $null
-    active_legacy_reinstall_refused = $false
-    ready_legacy_reinstall_refused = $false
+    service_task_name = $null
+    install_beside_active_legacy_succeeded = $false
     active_legacy_registration_preserved = $false
-    disabled_legacy_migration_succeeded = $false
-    legacy_process_tree_stopped_before_reinstall = $false
+    legacy_process_tree_stopped_after_install = $false
     legacy_lookalike_survived_reinstall = $false
     active_direct_reinstall_refused = $false
     ready_direct_reinstall_refused = $false
@@ -106,7 +109,7 @@ function Remove-SmokeTask {
         & $fixture --config-dir $ConfigDir service stop *> $null
         & $fixture --config-dir $ConfigDir service uninstall *> $null
     }
-    schtasks /Delete /TN $taskName /F *> $null
+    schtasks /Delete /TN $legacyTaskName /F *> $null
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
         Where-Object {
             $_.ExecutablePath -eq $fixture -and
@@ -167,9 +170,9 @@ try {
         '@echo off'
         ('"{0}" --config-dir "{1}" daemon >>"{2}" 2>>"{3}"' -f $fixture, $legacyConfigDir, $legacyStdout, $legacyStderr)
     ) | Set-Content -LiteralPath $legacyWrapper -Encoding Ascii
-    & schtasks /Create /TN $taskName /SC ONLOGON /TR $legacyWrapper /RL LIMITED /F | Write-Host
+    & schtasks /Create /TN $legacyTaskName /SC ONLOGON /TR $legacyWrapper /RL LIMITED /F | Write-Host
     if ($LASTEXITCODE -ne 0) { throw "Failed to register legacy task: $LASTEXITCODE" }
-    & schtasks /Run /TN $taskName | Write-Host
+    & schtasks /Run /TN $legacyTaskName | Write-Host
     if ($LASTEXITCODE -ne 0) { throw "Failed to start legacy task: $LASTEXITCODE" }
     Wait-Until -Description 'legacy wrapper, daemon, and descendant startup' -TimeoutSeconds 90 -Condition {
         $legacyWrapperProcess = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
@@ -194,27 +197,32 @@ try {
         $null -ne $process -and $process.CommandLine -like "*$legacyWrapper*"
     }
 
+    # The shared task is running. This build has its own task name, so installing beside it must
+    # succeed without touching it.
     $legacyInstallOutput = & $fixture --config-dir $ConfigDir service install 2>&1
     $legacyInstallExit = $LASTEXITCODE
     $legacyInstallOutput | Write-Host
-    if ($legacyInstallExit -eq 0 -or $legacyInstallOutput -notmatch 'Cannot safely replace the Windows scheduled task') {
-        throw "Active legacy reinstall did not fail with the expected guidance: exit=$legacyInstallExit"
+    $installedName = [regex]::Match(($legacyInstallOutput -join "`n"), 'Installed Windows scheduled task: (.+)').Groups[1].Value.Trim()
+    if ($legacyInstallExit -ne 0 -or $installedName -notlike 'Local Agent *' -or $installedName -eq $legacyTaskName) {
+        throw "Install beside the active shared task did not register its own task: exit=$legacyInstallExit name='$installedName'"
     }
-    $evidence.active_legacy_reinstall_refused = $true
-    $legacyTask = Get-ScheduledTask -TaskName $taskName
+    $taskName = $installedName
+    $evidence.service_task_name = $taskName
+    $evidence.install_beside_active_legacy_succeeded = $true
+    $legacyTask = Get-ScheduledTask -TaskName $legacyTaskName
     $legacyAction = $legacyTask.Actions | Select-Object -First 1
     $legacyExecute = [string]$legacyAction.Execute
     if (-not $legacyExecute.Trim('"').EndsWith('.cmd', [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Active legacy reinstall replaced the existing task registration'
+        throw 'Install replaced the shared task registration'
     }
     $evidence.active_legacy_registration_preserved = $true
     $legacyProcessesPreserved =
         ($null -ne (Get-Process -Id $legacyWrapperProcess.ProcessId -ErrorAction SilentlyContinue)) -and
         ($null -ne (Get-Process -Id $legacyDaemonPid -ErrorAction SilentlyContinue)) -and
         ($null -ne (Get-Process -Id $legacyDescendantPid -ErrorAction SilentlyContinue))
-    if (-not $legacyProcessesPreserved) { throw 'Active legacy reinstall terminated a process without proven ownership' }
+    if (-not $legacyProcessesPreserved) { throw 'Install terminated a shared-task process without proven ownership' }
     if ($null -eq (Get-Process -Id $legacyLookalike.Id -ErrorAction SilentlyContinue)) {
-        throw 'Reinstall killed an unrelated shell that only mentioned the legacy wrapper'
+        throw 'Install killed an unrelated shell that only mentioned the legacy wrapper'
     }
     $evidence.legacy_lookalike_survived_reinstall = $true
 
@@ -224,24 +232,11 @@ try {
         ($null -eq (Get-Process -Id $legacyWrapperProcess.ProcessId -ErrorAction SilentlyContinue)) -and
             ($null -eq (Get-Process -Id $legacyDaemonPid -ErrorAction SilentlyContinue)) -and
             ($null -eq (Get-Process -Id $legacyDescendantPid -ErrorAction SilentlyContinue)) -and
-            ([int](Get-ScheduledTask -TaskName $taskName).State -ne 4) -and
-            ([int](Get-ScheduledTask -TaskName $taskName).State -ne 2)
+            ([int](Get-ScheduledTask -TaskName $legacyTaskName).State -ne 4) -and
+            ([int](Get-ScheduledTask -TaskName $legacyTaskName).State -ne 2)
     }
-    $evidence.legacy_process_tree_stopped_before_reinstall = $true
+    $evidence.legacy_process_tree_stopped_after_install = $true
 
-    $readyInstallOutput = & $fixture --config-dir $ConfigDir service install 2>&1
-    $readyInstallExit = $LASTEXITCODE
-    $readyInstallOutput | Write-Host
-    if ($readyInstallExit -eq 0 -or $readyInstallOutput -notmatch 'Cannot safely replace the Windows scheduled task') {
-        throw "Ready legacy reinstall did not fail with the expected guidance: exit=$readyInstallExit"
-    }
-    $evidence.ready_legacy_reinstall_refused = $true
-    Disable-ScheduledTask -TaskName $taskName | Out-Null
-    Wait-Until -Description 'disabled legacy task before migration' -Condition {
-        [int](Get-ScheduledTask -TaskName $taskName).State -eq 1
-    }
-    Invoke-Fixture service install | Write-Host
-    $evidence.disabled_legacy_migration_succeeded = $true
     $task = Get-ScheduledTask -TaskName $taskName
     $action = $task.Actions | Select-Object -First 1
     $evidence.action = "$($action.Execute) $($action.Arguments)"
@@ -441,6 +436,7 @@ finally {
         }
     }
     try {
+        if ($null -eq $taskName) { throw 'service task was never registered' }
         $taskState = Get-ScheduledTask -TaskName $taskName
         $taskInfo = Get-ScheduledTaskInfo -TaskName $taskName
         [ordered]@{

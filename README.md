@@ -66,10 +66,13 @@ code-signed.
 > The `MVP-5.0` tag is a GitHub pre-release with a macOS aarch64 tarball and
 > checksums (`MVP-1.0` to `MVP-4.0` remain available).
 > The tarball is not code-signed or notarized. There is no installer or
-> package-manager distribution. The product brand is undecided; "Local Agent" is
+> package-manager distribution for it. MVP 6.0 is in development and is not
+> released; it adds a local archive install and uninstall script (see
+> [Getting Started](docs/book/src/local-agent/getting-started.md)), but nothing
+> about it is published. The product brand is undecided; "Local Agent" is
 > a working name, and the executable, crates and config directory still use
 > upstream names (`zeroclaw`, `~/.zeroclaw`). Only what is listed under
-> [What works in MVP 1.0](#what-works-in-mvp-10) is claimed; MVP 2.0 added MCP
+> [What works](#what-works) is claimed; MVP 2.0 added MCP
 > stdio environment hardening, a Skills trust boundary and a compatibility
 > matrix; MVP 3.0 adds a capability policy gate on most agent tool calls (Allow,
 > Ask, Deny; the strictest outcome wins and unknown capabilities are denied) and a
@@ -80,11 +83,13 @@ code-signed.
 > against a live AASM runtime ([AASM page](docs/book/src/local-agent/aasm.md));
 > the WASM plugin host is not included in this artifact.
 >
-> MVP 4.0 added opt-in browser, desktop-control and capture tools. They are compiled into the
-> MVP-4.0 artifact (built with `local-agent-minimal,local-browser,local-desktop`), but their
-> config switches default to off and they need a grant in the agent's risk profile; they are
-> not part of the `local-agent-minimal` source profile. What they do, their limits and
-> what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
+> MVP 4.0 added opt-in browser, desktop-control and capture tools (the B feature set,
+> `local-agent-minimal,local-browser,local-desktop`); the MVP-4.0 and MVP-5.0 artifacts and the
+> MVP-6.0 B candidates RC7 to RC10 were built with it, and that evidence stays as recorded. For
+> MVP 6.0 the shipped distribution is profile A, `local-agent-minimal` (RC11-A): B is deferred to a
+> later release and can still be built from source with those features. Their config switches
+> default to off and they need a grant in the agent's risk profile. What the tools do, their
+> limits and what has not been verified on real hardware: [Browser, desktop control and capture](docs/book/src/local-agent/browser-computer-use.md).
 
 ## North star
 
@@ -93,10 +98,10 @@ acts through governed tools, observes the result and remembers. You start every
 interaction yourself from the command line. This project does not offer, document
 or promise an inbound endpoint, a chat-platform listener or remote control.
 
-## What works in MVP 1.0
+## What works
 
-The `local-agent-minimal` build profile
-([profile page](docs/book/src/setup/local-agent-minimal.md)) contains:
+The MVP 6.0 Local Agent distribution is the `local-agent-minimal` profile
+([profile page](docs/book/src/setup/local-agent-minimal.md)), profile A. It contains:
 
 - the Agent Loop (plan, act, observe) through `zeroclaw agent`, interactive or
   single-message
@@ -104,6 +109,9 @@ The `local-agent-minimal` build profile
 - agent memory, managed with `zeroclaw memory`
 - MCP servers over stdio, granted per agent
 - Skills (`zeroclaw skills`)
+- not in MVP 6.0: opt-in browser automation (`browser`), scoped desktop input (`computer_use`)
+  and screenshot and recording (`capture`) belong to the deferred B feature set
+  ([details](docs/book/src/local-agent/browser-computer-use.md))
 - diagnostics and configuration commands (`config`, `doctor`, `status`,
   `self-test`, `auth`, `security`)
 
@@ -120,6 +128,11 @@ commands that install or start a unit are not compiled in or are refused at
 startup. There are **no install or quickstart instructions for them here**, by
 design. The exact list and behavior is in the
 [minimal profile page](docs/book/src/setup/local-agent-minimal.md#what-is-excluded).
+
+Leaving out inbound services does not leave out agent capabilities. The `zeroclaw desktop`
+command, the desktop companion application, needs the gateway and is refused. It is a
+different thing from desktop interaction (`computer_use`, `capture`), which the agent drives
+locally and which belongs to the deferred B feature set, not to MVP 6.0.
 
 ## User journeys
 
@@ -155,12 +168,15 @@ design. The exact list and behavior is in the
 
 ## Install and first run
 
-Build the minimal profile from a checkout:
+Build the distribution (profile A) from a checkout:
 
 ```sh
 cargo build --release --locked --bin zeroclaw \
   --no-default-features --features local-agent-minimal
 ```
+
+Adding `local-browser,local-desktop` to `--features` builds the deferred B feature set with the
+browser, desktop and capture tools. It is not an MVP 6.0 distribution.
 
 The binary is `zeroclaw` in your Cargo target directory. Then:
 

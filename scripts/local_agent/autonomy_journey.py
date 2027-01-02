@@ -20,12 +20,12 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from typing import Any, Mapping, Sequence
 
 import golden_journey as base
+from fixture_dir import fixture_directory
 
 # Autonomy modes are registered in golden_journey.AUTONOMY_MODES (the CLI choice
 # list); a case ships together with its runner branch in run_autonomy_case.
@@ -603,7 +603,7 @@ def run_crash_resume(binary: Path, fixture: Path, deadline: float) -> dict[str, 
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -733,7 +733,7 @@ def run_scheduled_crash_resume(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -843,7 +843,7 @@ def run_scheduled_due(binary: Path, fixture: Path, deadline: float) -> dict[str,
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -956,7 +956,7 @@ def run_scheduled_concurrent_once(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -1066,7 +1066,7 @@ def run_retry_budget_shared(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, fail_status=500)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -1171,7 +1171,7 @@ def run_scheduled_policy_deny(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL)
     server = thread = None
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -1286,7 +1286,7 @@ def _cost_run(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, usage_prompt_tokens=COST_PROMPT_TOKENS)
     server, thread = provider.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()
@@ -1396,7 +1396,7 @@ def _exit_no_orphans_run(
     provider = ScriptedProvider(CR_CALLS, CR_FINAL, slow_after_results=2, slow_seconds=3.0)
     server, thread = provider.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="local-agent-gj-") as directory:
+        with fixture_directory(prefix="local-agent-gj-") as directory:
             root = Path(directory)
             for name in ("home", "workspace", "config"):
                 (root / name).mkdir()

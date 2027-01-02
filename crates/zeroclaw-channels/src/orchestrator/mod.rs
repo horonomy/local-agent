@@ -100,7 +100,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -535,11 +534,6 @@ struct ConfigFileStamp {
     modified: SystemTime,
     len: u64,
 }
-
-const SYSTEMD_STATUS_ARGS: [&str; 3] = ["--user", "is-active", "zeroclaw.service"];
-const SYSTEMD_RESTART_ARGS: [&str; 3] = ["--user", "restart", "zeroclaw.service"];
-const OPENRC_STATUS_ARGS: [&str; 2] = ["zeroclaw", "status"];
-const OPENRC_RESTART_ARGS: [&str; 2] = ["zeroclaw", "restart"];
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)]
@@ -11982,7 +11976,7 @@ pub async fn bind_telegram_identity(config: &Config, identity: &str, alias: &str
     updated.save().await?;
     println!("✅ Bound Telegram identity {normalized} to telegram.{alias}");
     println!("   Saved to {}", updated.config_path.display());
-    match maybe_restart_managed_daemon_service() {
+    match maybe_restart_managed_daemon_service(config) {
         Ok(true) => {
             println!("🔄 Detected running managed daemon service; reloaded automatically.");
         }
@@ -12001,98 +11995,15 @@ pub async fn bind_telegram_identity(config: &Config, identity: &str, alias: &str
     Ok(())
 }
 
-fn maybe_restart_managed_daemon_service() -> Result<bool> {
-    if cfg!(target_os = "macos") {
-        let home = directories::UserDirs::new()
-            .map(|u| u.home_dir().to_path_buf())
-            .context("Could not find home directory")?;
-        let plist = home
-            .join("Library")
-            .join("LaunchAgents")
-            .join("com.zeroclaw.daemon.plist");
-        if !plist.exists() {
-            return Ok(false);
-        }
-
-        let list_output = Command::new("launchctl")
-            .arg("list")
-            .output()
-            .context("Failed to query launchctl list")?;
-        let listed = String::from_utf8_lossy(&list_output.stdout);
-        if !listed.contains("com.zeroclaw.daemon") {
-            return Ok(false);
-        }
-
-        let _ = Command::new("launchctl")
-            .args(["stop", "com.zeroclaw.daemon"])
-            .output();
-        let start_output = Command::new("launchctl")
-            .args(["start", "com.zeroclaw.daemon"])
-            .output()
-            .context("Failed to start launchd daemon service")?;
-        if !start_output.status.success() {
-            let stderr = String::from_utf8_lossy(&start_output.stderr);
-            anyhow::bail!("launchctl start failed: {}", stderr.trim());
-        }
-
-        return Ok(true);
+/// Reloads the managed daemon service of this product for this config directory, if it is running.
+/// It goes through the same ownership checks as `zeroclaw service restart`, so another
+/// ZeroClaw-derived product's service is never stopped or restarted.
+fn maybe_restart_managed_daemon_service(config: &Config) -> Result<bool> {
+    if !zeroclaw_runtime::service::is_running(config) {
+        return Ok(false);
     }
-
-    if cfg!(target_os = "linux") {
-        // OpenRC (system-wide) takes precedence over systemd (user-level)
-        let openrc_init_script = PathBuf::from("/etc/init.d/zeroclaw");
-        if openrc_init_script.exists()
-            && let Ok(status_output) = Command::new("rc-service").args(OPENRC_STATUS_ARGS).output()
-        {
-            // rc-service exits 0 if running, non-zero otherwise
-            if status_output.status.success() {
-                let restart_output = Command::new("rc-service")
-                    .args(OPENRC_RESTART_ARGS)
-                    .output()
-                    .context("Failed to restart OpenRC daemon service")?;
-                if !restart_output.status.success() {
-                    let stderr = String::from_utf8_lossy(&restart_output.stderr);
-                    anyhow::bail!("rc-service restart failed: {}", stderr.trim());
-                }
-                return Ok(true);
-            }
-        }
-
-        // Systemd (user-level)
-        let home = directories::UserDirs::new()
-            .map(|u| u.home_dir().to_path_buf())
-            .context("Could not find home directory")?;
-        let unit_path: PathBuf = home
-            .join(".config")
-            .join("systemd")
-            .join("user")
-            .join("zeroclaw.service");
-        if !unit_path.exists() {
-            return Ok(false);
-        }
-
-        let active_output = Command::new("systemctl")
-            .args(SYSTEMD_STATUS_ARGS)
-            .output()
-            .context("Failed to query systemd service state")?;
-        let state = String::from_utf8_lossy(&active_output.stdout);
-        if !state.trim().eq_ignore_ascii_case("active") {
-            return Ok(false);
-        }
-
-        let restart_output = Command::new("systemctl")
-            .args(SYSTEMD_RESTART_ARGS)
-            .output()
-            .context("Failed to restart systemd daemon service")?;
-        if !restart_output.status.success() {
-            let stderr = String::from_utf8_lossy(&restart_output.stderr);
-            anyhow::bail!("systemctl restart failed: {}", stderr.trim());
-        }
-
-        return Ok(true);
-    }
-
-    Ok(false)
+    zeroclaw_runtime::service::restart(config, zeroclaw_runtime::service::InitSystem::Auto)?;
+    Ok(true)
 }
 
 #[cfg(any(
@@ -15892,7 +15803,7 @@ pub async fn start_channels_with_authority_and_plugin_webhooks(
             .risk_profile_for_agent(agent_alias)
             .with_context(|| {
                 format!(
-                    "agents.{agent_alias}.risk_profile does not name a configured risk_profiles entry"
+                    "agents.{agent_alias}.risk_profile does not name a configured risk_profiles entry (set one with `zeroclaw config set agents.{agent_alias}.risk_profile <name>`; create it first with `zeroclaw config init risk_profiles.<name>`)"
                 )
             })?
             .clone();
@@ -48290,24 +48201,6 @@ This is an example JSON object for profile settings."#;
             healthy_join.is_ok(),
             "healthy sibling listener should stop on cancel"
         );
-    }
-
-    #[test]
-    fn maybe_restart_daemon_systemd_args_regression() {
-        assert_eq!(
-            SYSTEMD_STATUS_ARGS,
-            ["--user", "is-active", "zeroclaw.service"]
-        );
-        assert_eq!(
-            SYSTEMD_RESTART_ARGS,
-            ["--user", "restart", "zeroclaw.service"]
-        );
-    }
-
-    #[test]
-    fn maybe_restart_daemon_openrc_args_regression() {
-        assert_eq!(OPENRC_STATUS_ARGS, ["zeroclaw", "status"]);
-        assert_eq!(OPENRC_RESTART_ARGS, ["zeroclaw", "restart"]);
     }
 
     #[test]

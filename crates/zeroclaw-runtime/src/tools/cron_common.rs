@@ -1,7 +1,6 @@
 use crate::cron::{CronJob, CronJobPatch, Schedule, deserialize_maybe_stringified};
 use chrono::DateTime;
 use serde_json::{Value, json};
-use std::str::FromStr;
 
 pub(crate) const CRON_TZ_DESCRIPTION: &str = "Optional explicit IANA timezone name, e.g. 'America/New_York'. If omitted, the schedule uses the runtime local timezone. For user-facing schedules, pass an explicit IANA timezone.";
 
@@ -63,9 +62,8 @@ struct TimezoneConfirmationFields {
 fn timezone_confirmation_fields(job: &CronJob) -> TimezoneConfirmationFields {
     match &job.schedule {
         Schedule::Cron { tz: Some(tz), .. } => {
-            let next_run_local = chrono_tz::Tz::from_str(tz).map_or(Value::Null, |timezone| {
-                json!(job.next_run.with_timezone(&timezone).to_rfc3339())
-            });
+            let next_run_local = crate::cron::rfc3339_in_zone(tz, job.next_run)
+                .map_or(Value::Null, |text| json!(text));
             TimezoneConfirmationFields {
                 schedule_timezone: json!(tz),
                 timezone_source: json!("explicit"),

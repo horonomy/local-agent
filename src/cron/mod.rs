@@ -745,6 +745,132 @@ mod tests {
         config
     }
 
+    /// The minimal profile has no channel runtime, so announce delivery is refused. These tests
+    /// replace the announce-delivery CLI tests that are gated off it: the refusal is asserted
+    /// positively, and the same commands without delivery still work.
+    #[cfg(feature = "local-agent-minimal")]
+    const MINIMAL_REFUSAL: &str = "not available in the local-agent-minimal profile";
+
+    #[cfg(feature = "local-agent-minimal")]
+    fn announce_delivery() -> crate::CronDeliveryArgs {
+        crate::CronDeliveryArgs {
+            delivery_channel: Some("telegram".into()),
+            delivery_to: Some("12345".into()),
+            delivery_thread: None,
+            no_best_effort: true,
+            best_effort: false,
+        }
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    fn add_job(config: &Config, delivery: crate::CronDeliveryArgs) -> Result<()> {
+        handle_command(
+            crate::CronCommands::Add {
+                expression: "*/5 * * * *".into(),
+                agent_alias: "test-agent".into(),
+                tz: None,
+                prompt: false,
+                allowed_tools: vec![],
+                uses_memory: None,
+                delivery,
+                command: "echo test".into(),
+            },
+            config,
+        )
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    fn update_job(
+        config: &Config,
+        id: &str,
+        command: Option<&str>,
+        delivery: crate::CronDeliveryArgs,
+    ) -> Result<()> {
+        handle_command(
+            crate::CronCommands::Update {
+                id: id.to_string(),
+                agent_alias: "test-agent".into(),
+                expression: None,
+                tz: None,
+                command: command.map(str::to_string),
+                name: None,
+                allowed_tools: vec![],
+                uses_memory: None,
+                delivery,
+            },
+            config,
+        )
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_cli_add_refuses_announce_delivery_and_stores_no_job() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+
+        let error = add_job(&config, announce_delivery()).expect_err("announce must be refused");
+        assert!(error.to_string().contains(MINIMAL_REFUSAL), "{error}");
+        assert!(
+            list_jobs(&config).unwrap().is_empty(),
+            "a refused add must not leave a job behind"
+        );
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_cli_add_without_delivery_stores_a_job_with_no_announce() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+
+        add_job(&config, crate::CronDeliveryArgs::default()).unwrap();
+
+        let jobs = list_jobs(&config).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].command, "echo test");
+        assert_ne!(jobs[0].delivery.mode, "announce");
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_cli_update_refuses_announce_and_leaves_the_job_unchanged() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+        add_job(&config, crate::CronDeliveryArgs::default()).unwrap();
+        let id = list_jobs(&config).unwrap()[0].id.clone();
+
+        let error = update_job(&config, &id, Some("echo changed"), announce_delivery())
+            .expect_err("announce must be refused");
+        assert!(error.to_string().contains(MINIMAL_REFUSAL), "{error}");
+
+        let job = &list_jobs(&config).unwrap()[0];
+        assert_eq!(
+            job.command, "echo test",
+            "a refused update must change nothing"
+        );
+        assert_ne!(job.delivery.mode, "announce");
+    }
+
+    #[cfg(feature = "local-agent-minimal")]
+    #[test]
+    fn minimal_cli_update_without_delivery_still_patches_the_job() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+        add_job(&config, crate::CronDeliveryArgs::default()).unwrap();
+        let id = list_jobs(&config).unwrap()[0].id.clone();
+
+        update_job(
+            &config,
+            &id,
+            Some("echo changed"),
+            crate::CronDeliveryArgs::default(),
+        )
+        .unwrap();
+
+        let job = &list_jobs(&config).unwrap()[0];
+        assert_eq!(job.command, "echo changed");
+        assert_ne!(job.delivery.mode, "announce");
+    }
+
     #[test]
     fn cli_add_at_rejects_timestamp_without_explicit_offset_with_actionable_error() {
         let tmp = TempDir::new().unwrap();
@@ -773,6 +899,7 @@ mod tests {
         assert!(message.contains("2026-05-18T09:00:00-04:00"));
     }
 
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_add_persists_delivery_config() {
         let tmp = TempDir::new().unwrap();
@@ -807,6 +934,7 @@ mod tests {
         assert!(!jobs[0].delivery.best_effort);
     }
 
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_add_with_thread_persists_thread_id() {
         let tmp = TempDir::new().unwrap();
@@ -862,6 +990,7 @@ mod tests {
         assert_eq!(jobs[0].delivery.mode, "none");
     }
 
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_patches_delivery_config() {
         let tmp = TempDir::new().unwrap();
@@ -911,6 +1040,7 @@ mod tests {
         assert!(updated.delivery.best_effort);
     }
 
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_rejects_announce_without_recipient() {
         let tmp = TempDir::new().unwrap();
@@ -963,6 +1093,7 @@ mod tests {
     /// Delivery flags on `update` are a patch, not a replacement: changing the
     /// destination must not silently clear the thread id or reset the
     /// best-effort policy the job already had.
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_preserves_unspecified_delivery_fields() {
         let tmp = TempDir::new().unwrap();
@@ -1027,6 +1158,7 @@ mod tests {
 
     /// `--thread` alone amends the destination of an announcing job without
     /// restating the channel and recipient.
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_thread_alone_patches_existing_delivery() {
         let tmp = TempDir::new().unwrap();
@@ -1083,6 +1215,7 @@ mod tests {
 
     /// `--no-best-effort` alone is a real request. It must reach the job rather
     /// than being read as "no delivery flags given".
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_no_best_effort_alone_patches_policy() {
         let tmp = TempDir::new().unwrap();
@@ -1143,6 +1276,7 @@ mod tests {
 
     /// `--best-effort` restores the default after a `--no-best-effort`, so the
     /// policy is reversible from the CLI.
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_best_effort_restores_default() {
         let tmp = TempDir::new().unwrap();
@@ -1197,6 +1331,7 @@ mod tests {
 
     /// `--no-best-effort` on create is a delivery request with no destination.
     /// It must fail validation rather than be silently dropped.
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_add_no_best_effort_without_destination_is_rejected() {
         let tmp = TempDir::new().unwrap();
@@ -1235,6 +1370,7 @@ mod tests {
 
     /// A job with delivery off has nothing worth preserving, so a stale channel
     /// left in the stored row must not be resurrected by an unrelated flag.
+    #[cfg(not(feature = "local-agent-minimal"))] // announce delivery is refused in the minimal profile; see the minimal_* tests
     #[test]
     fn cli_update_does_not_resurrect_disabled_delivery() {
         let tmp = TempDir::new().unwrap();

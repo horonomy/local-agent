@@ -5,7 +5,11 @@ mod acp_retry_stop_notice_stdio;
 #[cfg(feature = "channel-acp-server")]
 mod acp_session_cwd_stdio;
 mod agents_export_cli;
-#[cfg(all(feature = "agent-core", not(feature = "gateway")))]
+#[cfg(all(
+    feature = "agent-core",
+    not(feature = "gateway"),
+    not(feature = "local-agent-minimal")
+))]
 mod cli_only_build;
 #[cfg(feature = "agent-core")]
 mod config_dir_locale_regression;

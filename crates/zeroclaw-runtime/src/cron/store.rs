@@ -5437,6 +5437,8 @@ mod tests {
         assert!(!recurring.delete_after_run);
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[test]
     fn add_shell_job_persists_delivery() {
         let tmp = TempDir::new().unwrap();
@@ -5471,6 +5473,8 @@ mod tests {
         assert_eq!(stored.delivery.to.as_deref(), Some("1234567890"));
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[test]
     fn add_agent_job_rejects_invalid_announce_delivery() {
         let tmp = TempDir::new().unwrap();
@@ -5503,6 +5507,8 @@ mod tests {
         assert!(err.to_string().contains("delivery.to is required"));
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[test]
     fn update_job_rejects_invalid_announce_delivery() {
         let tmp = TempDir::new().unwrap();

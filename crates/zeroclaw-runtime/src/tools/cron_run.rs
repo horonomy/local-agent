@@ -529,6 +529,8 @@ mod tests {
         assert!(cron::list_runs(&cfg, &job.id, 10).unwrap().is_empty());
     }
 
+    // Announce delivery needs a channel runtime, which the minimal profile lacks.
+    #[cfg(not(feature = "local-agent-minimal"))]
     #[tokio::test]
     async fn best_effort_delivery_failure_records_degraded_history() {
         cron::scheduler::register_delivery_fn(Box::new(
